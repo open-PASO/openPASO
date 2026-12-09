@@ -76,27 +76,16 @@ KNOWLEDGE = {
         "(P2 vector + P1 scalar), MINI (P1+bubble + P1). "
         "Unstable: equal-order P1/P1 (saddle-point breaks). "
         "Signal: equal-order pair produces checkerboard "
-        "pressure mode visible in the VTX/XDMF output, with norm "
+        "pressure mode visible in DataOut, with norm "
         "growing as h decreases.",
         "[API] Solver: pure direct (petsc_options "
         "{'ksp_type': 'preonly', 'pc_type': 'lu', "
         "'pc_factor_mat_solver_type': 'mumps'}) for small. "
         "For large, use PCFieldSplit with AMG on velocity. "
-        "Signal: passing 'pc_type': 'gamg' or 'hypre' in "
-        "LinearProblem's petsc_options on the full mixed (u, p) "
-        "system does not raise; solve() returns and only "
-        "problem.solver.getConvergedReason(), the iteration "
-        "count and the solution show it. With the default "
-        "GMRES, GAMG at nu=0.4999 stagnates and ends "
-        "DIVERGED_MAX_IT (-3) after the default 10000 "
-        "iterations, and at nu=0.49 it needs thousands of "
-        "iterations to reach CONVERGED_RTOL (2); hypre at "
-        "nu=0.4999 gives "
-        "DIVERGED_NANORINF (-9) at 0 iterations with a zero "
-        "solution, and at nu=0.49 it reports CONVERGED_RTOL (2) "
-        "after 1 iteration on the preconditioned residual while "
-        "the true residual has not dropped and u is ~0 — PETSc's "
-        "GAMG/BoomerAMG "
+        "Signal: passing 'pc_type': 'gamg' or 'hypre' to "
+        "LinearProblem.solve() on the full mixed (u, p) "
+        "system raises 'KSPConvergedReason DIVERGED_INDEFINITE_PC' "
+        "or stalls without progress — PETSc's GAMG/BoomerAMG "
         "cannot coarsen the off-diagonal pressure-divergence "
         "block. Use FieldSplit (pc_type='fieldsplit') with "
         "pc_fieldsplit_type='schur' instead.",
@@ -104,6 +93,9 @@ KNOWLEDGE = {
 }
 
 VARIANTS = ["2d"]
+
+
+from ..._placeholders import as_float, count, is_placeholder, setting, value as _v
 
 
 def generate(variant: str, params: dict) -> str:
@@ -121,15 +113,21 @@ def generate(variant: str, params: dict) -> str:
 
 def _nearly_incomp_2d(params: dict) -> str:
     """FORMAT TEMPLATE — Taylor-Hood u-p elasticity on a
-    unit square. Bottom fixed, top loaded with traction.
+    rectangle [0, lx] x [0, ly]. Bottom fixed, top loaded with traction.
     Mu and lambda from (E, nu) via Lame conversion."""
-    nx = params.get("nx", 16)
-    E = params.get("E", 1.0)
-    nu = params.get("nu", 0.49)
+    nx = _v(params, "nx")
+    E = _v(params, "E")
+    nu = _v(params, "nu")
     mu = E / (2.0 * (1.0 + nu))
     lam = E * nu / ((1.0 + nu) * (1.0 - 2.0 * nu))
+    k = _v(params, "degree", count)                         # Taylor-Hood: displacement degree k, pressure k - 1
+    if not is_placeholder(k) and k < 2:
+        raise ValueError(f"Taylor-Hood takes degree >= 2 (displacement P{k}, pressure P{k - 1}); got {k}")
+    fx, fy = _v(params, "fx"), _v(params, "fy")          # the body force
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # the rectangle [0, lx] x [0, ly]
+    u_bottom_x, u_bottom_y = _v(params, "u_bottom_x"), _v(params, "u_bottom_y")   # the support: the bottom edge's displacement
     return f'''\
-"""Nearly-incompressible elasticity — Taylor-Hood P2/P1 — FEniCSx"""
+"""Nearly-incompressible elasticity — Taylor-Hood P{k}/P{k - 1} — FEniCSx"""
 from mpi4py import MPI
 from dolfinx import mesh, fem, default_scalar_type
 from dolfinx.fem.petsc import LinearProblem
@@ -137,8 +135,8 @@ import basix.ufl
 import ufl
 import numpy as np
 
-domain = mesh.create_unit_square(MPI.COMM_WORLD, {nx}, {nx},
-                                 mesh.CellType.triangle)
+domain = mesh.create_rectangle(MPI.COMM_WORLD, [[0.0, 0.0], [{lx}, {ly}]], [{nx}, {nx}],
+                               mesh.CellType.triangle)
 gdim = domain.geometry.dim
 tdim = domain.topology.dim
 fdim = tdim - 1
@@ -147,10 +145,10 @@ domain.topology.create_connectivity(fdim, tdim)
 mu_val  = {mu}
 lam_val = {lam}
 
-# Taylor-Hood: P2 vector velocity + P1 scalar pressure
-P2 = basix.ufl.element("Lagrange", domain.basix_cell(), 2,
+# Taylor-Hood: P{k} vector velocity + P{k - 1} scalar pressure
+P2 = basix.ufl.element("Lagrange", domain.basix_cell(), {k},
                        shape=(gdim,))
-P1 = basix.ufl.element("Lagrange", domain.basix_cell(), 1)
+P1 = basix.ufl.element("Lagrange", domain.basix_cell(), {k - 1})
 TH = basix.ufl.mixed_element([P2, P1])
 W = fem.functionspace(domain, TH)
 
@@ -165,10 +163,10 @@ a = (2.0 * mu_val * ufl.inner(eps(u), eps(v)) * ufl.dx
      - ufl.div(u) * q * ufl.dx
      - (1.0 / lam_val) * p * q * ufl.dx)
 L = ufl.inner(fem.Constant(domain,
-                           default_scalar_type((0.0, -0.1))),
+                           default_scalar_type(({fx}, {fy}))),
               v) * ufl.dx
 
-# Fix bottom (u = 0) — Dirichlet on the velocity sub-space
+# The support: the bottom edge, its displacement given — Dirichlet on the displacement sub-space
 W0 = W.sub(0)
 V0, _ = W0.collapse()
 def bottom(x):
@@ -176,7 +174,7 @@ def bottom(x):
 bottom_facets = mesh.locate_entities_boundary(
     domain, fdim, bottom)
 fixed_u = fem.Function(V0)
-fixed_u.x.array[:] = 0.0
+fixed_u.interpolate(lambda x: (np.full_like(x[0], {u_bottom_x}), np.full_like(x[0], {u_bottom_y})))
 bc = fem.dirichletbc(
     fixed_u,
     fem.locate_dofs_topological(
@@ -198,6 +196,11 @@ p_sol = sol.sub(1).collapse()
 # openPASO backend converts result.xdmf/.h5 into a standard result.vtu after
 # the run (the same route the Poisson template uses). Higher-order or
 # non-Lagrange functions are interpolated into P1 for output first.
+# THAT P1 FILE IS FOR VIEWING ONLY: it is not the P2 field. Values at points
+# come from u_sol itself, in this script, by the bb_tree route
+# (geometry.bb_tree, compute_collisions_points, compute_colliding_cells, then
+# u_sol.eval(points, cells)); u_sol's array belongs to its collapsed space,
+# whose dof order is its own, so it is never loaded into another space.
 import json
 from dolfinx.io import XDMFFile
 _Vvis = fem.functionspace(domain, basix.ufl.element("Lagrange", domain.basix_cell(), 1, shape=(domain.geometry.dim,)))

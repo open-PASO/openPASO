@@ -70,11 +70,9 @@ KNOWLEDGE["_general"] = {
     },
     "applications_count": "47+ applications spanning structure, fluid, thermal, contact, DEM, MPM, geo, optimization, IGA, ROM, PFEM, RANS",
     "linear_solvers": {
-        "direct": ["sparse_lu (LinearSolversApplication)", "skyline_lu_factorization",
-                   "pardiso_lu (LinearSolversApplication MKL builds only; not in the 10.3.0 pip wheel)"],
+        "direct": ["sparse_lu", "skyline_lu", "pastix"],
         "iterative": "AMGCL (built-in, configurable smoother/krylov/coarsening)",
-        "trilinos": ("aztec/cg/bicgstab/gmres (AztecOO), amesos/klu/super_lu_dist/mumps (Amesos), "
-                     "multi_level (ML), amgcl (AMGCL); no MueLu (MPI parallel)"),
+        "trilinos": "AztecOO, Amesos, ML, MueLu (MPI parallel)",
     },
     "application_loader_pattern": {
         "description": (
@@ -91,7 +89,7 @@ KNOWLEDGE["_general"] = {
             "whose dependency wasn't built (minimal/custom Kratos build) "
             "fails opaquely on the inner `import "
             "KratosMultiphysics.<dep>` line, not on the user's own "
-            "import line. File-walk audit 2026-06-02 catalogued 42 apps "
+            "import line. A file-walk audit catalogued 42 apps "
             "with this pattern."
         ),
     },

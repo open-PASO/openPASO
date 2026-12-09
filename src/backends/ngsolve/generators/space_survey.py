@@ -20,6 +20,11 @@ have listed all three as working.
 from string import Template
 
 
+# The survey's PASS/FAIL bounds are derived (batch 10G item 4), no number of its own: an exact identity within the
+# rounding bound of the sums it compares (Higham 2002, eq. 3.5, with openPASO's stated floating-point zero
+# REL_FLOOR in place of gamma_n), (cond(M) + 1) times that for a field solved with a mass matrix M; symmetry and
+# positivity at the rounding bound of the assembled entries and quadratic forms. Its probe meshes and test
+# problems are the survey's design, not a problem to copy.
 _SURVEY = Template(r"""
 '''$title
 
@@ -34,9 +39,8 @@ CONSTANT. The constant (1, the vector of ones, or the identity matrix,
 restricted to the component the space carries) is L2-projected onto the
 space through the same measure that assembled the mass matrix, and the
 distance from the constant is measured on a RICHER integration rule. That
-distance must be zero, and each space prints it as a VERDICT line in the
-coverage harness's grammar (scripts/coverage_harness/definitions.py):
-  VERDICT ngsolve <space> exact_identity ref=0.000000e+00 got=<distance> tol=1.000000e-10 PASS|FAIL
+distance must be zero, and each space prints it as a VERDICT line:
+  VERDICT ngsolve <space> exact_identity ref=0.000000e+00 got=<distance> tol=<derived bound> PASS|FAIL
 
 The split between the tables IS the lesson. A volume space integrates
 with dx. A FACET space cannot: it has no degrees of freedom in the element
@@ -66,7 +70,15 @@ from netgen.csg import unit_cube
 
 MAXH = $maxh
 ORDER = $order
-EXACT_TOL = 1e-10          # the harness's ceiling for an exact identity
+# THE BOUNDS ARE DERIVED (no number of the survey's own). A value computed as a sum is exact within the rounding
+# bound of that sum, REL_FLOOR x the magnitudes it adds (Higham 2002, Accuracy and Stability of Numerical
+# Algorithms, eq. 3.5, with openPASO's stated floating-point zero REL_FLOOR in place of gamma_n). An assembled
+# symmetric mass matrix is symmetric within that bound of its entries' sums, which Cauchy-Schwarz puts below
+# REL_FLOOR x max|M| (nonnegative weights); x^T M x is positive above REL_FLOOR |x|^T |M| |x|; a field solved with
+# the mass matrix (backward error REL_FLOOR) is off by at most REL_FLOOR cond_2(M) times its L2 norm (the solve's
+# error in the M-norm, Higham 2002, sec. 7.1-7.2): its identity holds within REL_FLOOR (cond_2(M) + 1) times the
+# magnitudes compared.
+REL_FLOOR = 1e-14
 MUTATE = os.environ.get("SURVEY_MUTATE", "") == "1"
 mesh = Mesh(unit_square.GenerateMesh(maxh=MAXH))
 mesh3 = Mesh(unit_cube.GenerateMesh(maxh=0.5))   # the 2-D manifold spaces live on its boundary
@@ -81,11 +93,13 @@ def spd_report(a, ndof, trials=3):
     asym = abs(M - M.T).max() if M.nnz else float("nan")
     scale = abs(M).max() if M.nnz else 1.0
     rng = np.random.default_rng(0)
-    quots = []
+    quots, above = [], True
     for _ in range(trials):
         x = rng.standard_normal(ndof)
-        quots.append(float(x @ (M @ x)) / float(x @ x))
-    return asym / max(scale, 1e-300), min(quots)
+        q = float(x @ (M @ x))
+        above = above and q > REL_FLOOR * float(abs(x) @ (abs(M) @ abs(x)))   # positive above its rounding bound
+        quots.append(q / float(x @ x))
+    return asym / max(scale, 1e-300), min(quots), above
 
 
 def constant_target(name, u, msh):
@@ -140,8 +154,20 @@ def projection_error(name, fes, measure, measure_hi, msh=None, trace=False):
     a.Assemble(); l.Assemble()
     gf = GridFunction(fes)
     gf.vec.data = a.mat.Inverse(fes.FreeDofs(), inverse="sparsecholesky") * l.vec
-    d = component(name, gf.Trace() if trace else gf, msh) - cc
-    return sqrt(abs(Integrate(InnerProduct(d, d) * measure_hi, msh)))
+    g = component(name, gf.Trace() if trace else gf, msh)
+    d = g - cc
+    err = sqrt(abs(Integrate(InnerProduct(d, d) * measure_hi, msh)))
+    # the derived bound: REL_FLOOR (cond_2(M) + 1) (||Pi c|| + ||c||), M the mass matrix on the free dofs
+    rows, cols, vals = a.mat.COO()
+    import scipy.sparse as sp
+    M = sp.coo_matrix((np.asarray(vals), (np.asarray(rows), np.asarray(cols))),
+                      shape=(fes.ndof, fes.ndof)).tocsr()
+    free = np.array([bool(fes.FreeDofs()[i]) for i in range(fes.ndof)])
+    ev = np.linalg.eigvalsh(M[free][:, free].toarray())
+    kap = float(ev[-1] / ev[0]) if ev[0] > 0 else float('inf')
+    nrm = (sqrt(abs(Integrate(InnerProduct(g, g) * measure_hi, msh)))
+           + sqrt(abs(Integrate(InnerProduct(cc, cc) * measure_hi, msh))))
+    return err, REL_FLOOR * (kap + 1.0) * nrm
 
 
 # A space whose controlled component this survey could not identify gets no
@@ -181,13 +207,13 @@ def survey(entries, measure_name, make_measure, make_measure_hi, msh=None, trace
             except Exception:
                 a += InnerProduct(u, v) * make_measure()
             a.Assemble()
-            asym, rq = spd_report(a, fes.ndof)
-            ok = (asym < 1e-10) and (rq > 0.0)
+            asym, rq, above = spd_report(a, fes.ndof)
+            ok = (asym <= REL_FLOOR) and above
         except Exception as exc:
             N_CHECKED += 1
             if n not in NO_REFERENCE:
                 N_VERDICT += 1
-                print(f"VERDICT ngsolve {n} exact_identity ref=0.000000e+00 got=nan tol={EXACT_TOL:.6e} FAIL")
+                print(f"VERDICT ngsolve {n} exact_identity ref=0.000000e+00 got=nan tol=nan FAIL")
             print(f"  {n:28s} {'-':>7s} {'-':>11s} {'-':>13s}  "
                   f"FAILED with {measure_name}: {type(exc).__name__}")
             continue
@@ -201,18 +227,18 @@ def survey(entries, measure_name, make_measure, make_measure_hi, msh=None, trace
             # both the projection and its error use the space's own rules
             if n.startswith("IntegrationRuleSpace"):
                 own = (ds if measure_name == "ds" else dx)(intrules=fes.GetIntegrationRules())
-                err = projection_error(n, fes, own, own, msh, trace)
+                err, tol = projection_error(n, fes, own, own, msh, trace)
             else:
-                err = projection_error(n, fes, make_measure(), make_measure_hi(), msh, trace)
+                err, tol = projection_error(n, fes, make_measure(), make_measure_hi(), msh, trace)
             note = ""
         except Exception as exc:
-            err = float("nan")
+            err, tol = float("nan"), float("nan")
             note = f"  projection failed: {type(exc).__name__}"
-        okc = bool(err <= EXACT_TOL)     # nan compares False
+        okc = bool(err <= tol)           # nan compares False
         N_VERDICT += 1
         N_PASS += int(okc)
         print(f"VERDICT ngsolve {n} exact_identity ref=0.000000e+00 got={err:.6e} "
-              f"tol={EXACT_TOL:.6e} {'PASS' if okc else 'FAIL'}")
+              f"tol={tol:.6e} {'PASS' if okc else 'FAIL'}")
         print(f"  {n:28s} {fes.ndof:7d} {asym:11.2e} {rq:13.3e}  "
               f"{'SPD    ' if ok else 'NOT SPD'}  {err:12.1e}  {'PASS' if okc else 'FAIL'}{note}")
 
@@ -257,12 +283,17 @@ _MANIFOLD_FACET = '[("NormalFacetSurface", lambda m, o: NormalFacetSurface(m, or
 _SURFACE = '[("SurfaceL2", lambda m, o: SurfaceL2(m, order=o)), ("VectorSurfaceL2", lambda m, o: VectorSurfaceL2(m, order=o)), ("IntegrationRuleSpaceSurface", lambda m, o: IntegrationRuleSpaceSurface(m, order=o)), ("TangentialSurfaceL2", lambda m, o: TangentialSurfaceL2(m, order=o))]'
 
 
+from ..._placeholders import setting
+
+
 def _space_survey(params: dict) -> str:
     """Assemble a mass form on every space and check it is SPD."""
+    # settings (not problem values): the survey's own probe mesh and order; they decide what the survey
+    # assembles on, not any problem an agent solves
     return _SURVEY.substitute(
         title=params.get("title", "NGSolve function-space survey"),
-        maxh=params.get("maxh", 0.3),
-        order=params.get("order", 1),
+        maxh=setting(params, "maxh", 0.3),
+        order=setting(params, "order", 1),
         volume=params.get("volume_spaces", _VOLUME),
         facet=params.get("facet_spaces", _FACET),
         surface=params.get("surface_spaces", _SURFACE),
@@ -286,8 +317,8 @@ KNOWLEDGE = {
             "through the same measure, measuring its distance from the "
             "constant on a richer rule: one VERDICT line per space in the "
             "coverage harness's grammar. Which space, which measure it needs, "
-            "and whether it holds what you think it holds. Measured "
-            "2026-09-24, NGSolve 6.2.2606: all 31 declared spaces are walked "
+            "and whether it holds what you think it holds. Measured on "
+            "NGSolve 6.2.2606: all 31 declared spaces are walked "
             "-- volume, facet, surface, surface-facet, and the 2-D manifold "
             "spaces on a unit cube's boundary through Trace() -- and 28 "
             "reproduce their constant to 1e-14; HDivDivFacetSpace, "
@@ -305,7 +336,7 @@ KNOWLEDGE = {
             "Signal: a mass matrix whose asymmetry is nan and whose Rayleigh "
             "quotient is exactly zero -- both are what an empty matrix gives, "
             "and neither looks like an error. Check a property of the matrix, "
-            "never the return of Assemble(). (Measured 2026-09-19, NGSolve "
+            "never the return of Assemble(). (Measured on NGSolve "
             "6.2.2606.)",
 
             "[API] THE MEASURE MUST MATCH THE SPACE, and choosing wrong is "

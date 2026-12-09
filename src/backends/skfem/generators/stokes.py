@@ -1,8 +1,11 @@
 """scikit-fem Stokes flow generators and knowledge."""
 
 
+from ..._placeholders import as_float, count, expression, is_placeholder, setting, value as _v
+
+
 def _stokes_2d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values for your specific problem.
+    """FORMAT TEMPLATE — every problem value is a SET_<name> placeholder unless params give it; determine each one for your specific problem.
 
     Stokes flow with Taylor-Hood P2/P1.
 
@@ -20,16 +23,25 @@ def _stokes_2d(params: dict) -> str:
         0 to remove the constant-pressure null space
         (without this, spsolve raises a singular-matrix
         error even with the correct BC).
-      * Driven-cavity BC: u = (1, 0) on top edge, no-slip
-        elsewhere — replaces the prior all-zero BC which
+      * Driven-cavity BC: the lid velocity on the top edge, the wall
+        velocity elsewhere — replaces the prior all-zero BC which
         gave the trivial u=0 solution.
     """
-    nx_refine = int(params.get("refine", 4))
+    nx_refine = _v(params, "refine", count)
+    k = _v(params, "degree", count)                         # Taylor-Hood: velocity P{k}, pressure P{k - 1}
+    u_lid_x, u_lid_y = _v(params, "u_lid_x"), _v(params, "u_lid_y")   # the lid velocity (x along the lid)
+    u_wall_x, u_wall_y = _v(params, "u_wall_x"), _v(params, "u_wall_y")   # the wall velocity (left, right, bottom)
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # the cavity [0, lx] x [0, ly]
+    fx, fy = _v(params, "fx"), _v(params, "fy")          # the body force
+    if not is_placeholder(k) and not 2 <= k <= 4:
+        raise ValueError(f"Taylor-Hood here takes degree 2, 3 or 4 (ElementTriP1..P4); got {k}")
+    # the element class names carry the degree; without it they are named placeholders the import refuses
+    ku, kp = (k, k - 1) if not is_placeholder(k) else (expression(f"_{k}"), expression(f"_{k}_minus_1"))
     return f'''\
-"""Stokes flow — Taylor-Hood P2/P1 — scikit-fem"""
+"""Stokes flow — Taylor-Hood P{k}/P{k - 1} — scikit-fem"""
 from skfem import (
-    MeshTri, Basis, BilinearForm,
-    ElementVector, ElementTriP1, ElementTriP2,
+    MeshTri, Basis, BilinearForm, LinearForm,
+    ElementVector, ElementTriP{kp}, ElementTriP{ku},
     asm, condense, solve,
 )
 from skfem.helpers import grad, ddot
@@ -42,10 +54,10 @@ import json
 # Trial / test bases must share quadrature for the mixed
 # divergence(basis_u, basis_p) bilinear form. Default
 # intorder differs between P2 and P1 → ValueError
-# 'Quadrature mismatch'. Force intorder=4 on both.
-m = MeshTri().refined({nx_refine})
-basis_u = Basis(m, ElementVector(ElementTriP2()), intorder=4)
-basis_p = Basis(m, ElementTriP1(), intorder=4)
+# 'Quadrature mismatch'. Force intorder={2 * k} on both.
+m = MeshTri().scaled(({lx}, {ly})).refined({nx_refine})
+basis_u = Basis(m, ElementVector(ElementTriP{ku}()), intorder={2 * k})
+basis_p = Basis(m, ElementTriP{kp}(), intorder={2 * k})
 
 
 @BilinearForm
@@ -60,17 +72,25 @@ K_block = asm(stiffness, basis_u)
 B_block = -asm(divergence, basis_u, basis_p)
 
 A = bmat([[K_block, B_block.T], [B_block, None]], format='csr')
-F = np.zeros(A.shape[0])
 
-# Driven-cavity BC: u = (1, 0) on top edge, no-slip elsewhere.
+
+@LinearForm
+def body_force(v, w):
+    return {fx} * v[0] + {fy} * v[1]
+
+
+F = np.zeros(A.shape[0])
+F[:basis_u.N] = asm(body_force, basis_u)   # body force ({fx}, {fy})
+
+# Driven-cavity BC: u = ({u_lid_x}, {u_lid_y}) on the top edge, ({u_wall_x}, {u_wall_y}) elsewhere.
 # ElementVector interleaves x/y dofs at each node:
 # dof[2i]=x-component, dof[2i+1]=y-component.
 doflocs_u = basis_u.doflocs
 by = doflocs_u[1]
-top_x = np.isclose(by[0::2], 1.0)
+top_x = np.isclose(by[0::2], {as_float(ly)})
 u_bc = np.zeros(basis_u.N)
-u_bc[0::2] = np.where(top_x, 1.0, 0.0)
-u_bc[1::2] = 0.0
+u_bc[0::2] = np.where(top_x, {u_lid_x}, {u_wall_x})
+u_bc[1::2] = np.where(top_x, {u_lid_y}, {u_wall_y})
 
 # Pin a single pressure DOF (closest to the origin)
 # to fix the constant-pressure null space.
@@ -94,6 +114,14 @@ print(f"Stokes Taylor-Hood: total DOFs = {{A.shape[0]}}")
 print(f"  ||u_x||_inf = {{np.abs(u_h[0::2]).max():.4f}}")
 print(f"  ||u_y||_inf = {{np.abs(u_h[1::2]).max():.4f}}")
 print(f"  ||p||_inf   = {{np.abs(p_h).max():.4f}}")
+
+# THE VELOCITY AT POINTS (columns of pts, shape (2, n)): the dof vector u_h is INTERLEAVED (u_h[0::2] the x
+# components at the nodes, as above), and the probes product is BLOCKED by component: u_x at every point, then u_y.
+pts = np.asarray({_v(params, "points")}, dtype=float).T   # your points as rows [x, y]; pts has them as columns
+u_at = basis_u.probes(pts) @ u_h               # shape (2 n,): [u_x(p_1..p_n), u_y(p_1..p_n)]
+ux_at, uy_at = u_at[:pts.shape[1]], u_at[pts.shape[1]:]
+# the same values as (2, n): basis_u.interpolator(u_h)(pts)
+p_at = basis_p.probes(pts) @ p_h               # a scalar basis: shape (n,)
 
 summary = {{
     "n_dofs": int(A.shape[0]),
@@ -136,9 +164,8 @@ KNOWLEDGE = {
             "reports as converged. The nullity of the condensed "
             "block and the count of its negative eigenvalues are "
             "both computable without solving at all. (Verified "
-            "empirically 2026-08-06 on skfem 12.0.1 / scipy "
-            "1.15.3 — indefiniteness confirmed, the stated cg "
-            "signal falsified.)",
+            "empirically on skfem 12.0.1 / scipy "
+            "1.15.3 .)",
             "[Numerical] Krylov-Uzawa (skfem example 30) splits "
             "the saddle-point: outer iteration on the pressure "
             "Schur complement, inner solve of the velocity block. "
@@ -162,13 +189,25 @@ KNOWLEDGE = {
             "want the outer factor to behave, precondition the "
             "Schur complement (a pressure mass matrix is the "
             "standard choice); the bare version is not "
-            "mesh-independent. (Verified empirically 2026-08-06 "
+            "mesh-independent. (Verified empirically "
             "on skfem 12.0.1 / scipy 1.15.3 — both quoted "
             "signals corrected.)",
             "[Physics] Enclosed-flow Stokes admits the constant "
             "pressure null space — pin pressure at one DoF "
             "(boundary_values[p_dof] = 0) or add a Lagrange "
-            "multiplier mean(p) = 0. Open flows with "
+            "multiplier mean(p) = 0. A MULTIPLIER IS ONE MORE "
+            "UNKNOWN: the system is bordered by one row and one "
+            "column, the vector c of the pressure basis "
+            "functions' integrals (c_i = int phi_i). Replacing "
+            "ONE pressure row of the unmodified system by "
+            "[0 ... 0 | c] is equivalent (the continuity rows sum "
+            "to int div u = 0, so that row is redundant); "
+            "writing c into a pressure's COLUMN as well is not: "
+            "every continuity row then reads (B u)_i + c_i p_last "
+            "= 0, and the velocity is no longer divergence-free "
+            "(measured on skfem 12.0.1, a test problem: off by "
+            "half of its maximum). After the solve B u is "
+            "round-off and c . p the mean imposed. Open flows with "
             "do-nothing (traction-free) outlet BCs determine "
             "pressure uniquely without pinning. Signal: "
             "spsolve(A_block, b_block) returns SUCCESSFULLY — "
@@ -179,9 +218,7 @@ KNOWLEDGE = {
             "the vector is finite, and the velocity matches the "
             "pinned solution to round-off. Only the pressure "
             "LEVEL is arbitrary, which is exactly why neither a "
-            "catch-warnings guard nor np.isfinite can see it — "
-            "see the same correction on hydraulic_resistance and "
-            "navier_stokes. The observable that IS produced: "
+            "catch-warnings guard nor np.isfinite can see it — see the same point on hydraulic_resistance and navier_stokes. The observable that IS produced: "
             "take the nullity of the condensed block (exactly "
             "one, its null vector zero on the velocity block and "
             "constant on the pressure block), or solve twice "
@@ -189,7 +226,7 @@ KNOWLEDGE = {
             "check that the velocities agree to round-off while "
             "the two pressures differ by an exact constant. Same "
             "family as fenics poisson#3 (pure Neumann). "
-            "(Verified empirically 2026-08-06 on skfem 12.0.1 / "
+            "(Verified empirically on skfem 12.0.1 / "
             "scipy 1.15.3 — previously carried as an inherited, "
             "unverified claim.)",
             "[Syntax] 3D Stokes (skfem example 32): use "
@@ -214,12 +251,10 @@ KNOWLEDGE = {
             "regularised solve: bounded and converging for "
             "Taylor-Hood, growing by an order of magnitude per "
             "refinement for equal order. (Verified empirically "
-            "2026-08-06 on skfem 12.0.1 — the GridFunction "
-            "wording was foreign vocabulary and is removed; the "
-            "previous 'integral of div(u) is O(1) instead of "
-            "O(eps)' wording did NOT reproduce cleanly under a "
-            "regularised solve and has been replaced by the "
-            "mode-count signature.)",
+            "on skfem 12.0.1: under a regularised solve the "
+            "integral of div(u) does not come out cleanly O(1) "
+            "instead of O(eps); the mode count is the "
+            "signature.)",
             "[API] CRITICAL: skfem.Basis.Nbfun returns the "
             "PER-ELEMENT DOF count (3 for ElementTriP1, 6 for "
             "ElementTriP2), NOT the global DOF count. Use "
@@ -227,14 +262,13 @@ KNOWLEDGE = {
             "for the global count. Signal: basis.Nbfun on a "
             "refined MeshTri is 3 or 6 regardless of how many "
             "elements; basis.N grows with refinement. (Verified "
-            "empirically 2026-06-01: P1 Nbfun=3, P2 Nbfun=6 on "
+            "empirically: P1 Nbfun=3, P2 Nbfun=6 on "
             "MeshTri.refined(2), while N=25 and N=81 "
             "respectively. Using Nbfun for DOF splitting "
             "silently slices wrong.)",
             "[API] ElementVector DOF ordering IS reliable and IS "
-            "interleaved — the previous 'unreliable, depends on "
-            "element type' wording is wrong and was never "
-            "checked. Component 1 occupies the even global "
+            "interleaved, and it does not depend on the element "
+            "type. Component 1 occupies the even global "
             "indices and component 2 the odd ones, with "
             "dof(u^2) = dof(u^1) + 1 exactly, and that layout is "
             "IDENTICAL for ElementTriP1, ElementTriP2 and "
@@ -249,9 +283,17 @@ KNOWLEDGE = {
             "and ['u^2'] differ by exactly one at every entry. "
             "Do NOT slice a vector solution as [:N] and [N:] "
             "expecting components; that is the BLOCKED layout, "
-            "which skfem does not use, and it silently mixes the "
-            "two components. (Verified empirically 2026-08-06 on "
-            "skfem 12.0.1 — claim falsified.)",
+            "which the dof vector does not use, and it silently "
+            "mixes the two components. (Verified empirically on skfem 12.0.1.) THE "
+            "VALUES AT POINTS ARE BLOCKED: basis.probes(pts) of "
+            "an ElementVector basis is (dim*n_points, N), and its "
+            "product with the dof vector holds u_x at every point "
+            "and then u_y -- [:n_points], [n_points:], never "
+            "[0::2], [1::2]; basis.interpolator(u)(pts) gives the "
+            "same values as (dim, n_points). (Measured "
+            "on skfem 12.0.1, P1 and P2, with a field P1 represents "
+            "exactly: runs that sliced the product as "
+            "interleaved handed in a scrambled field.)",
             "[API] skfem.asm() with two bases of mismatched "
             "intorder raises ValueError 'Quadrature mismatch: "
             "trial and test functions should have same number "
@@ -260,7 +302,7 @@ KNOWLEDGE = {
             "BOTH bases. Signal: scipy ValueError text matches "
             "the exact wording above when asm(b_form, p2_basis, "
             "p1_basis) has different intorder. (Verified "
-            "empirically 2026-06-01 with intorder=2 vs 6.)",
+            "empirically with intorder=2 vs 6.)",
             "[Physics] The Stokes pressure SIGN is a property "
             "of the form YOU write, not of the library. "
             "scikit-fem ships no Stokes form at all, so the "
@@ -287,7 +329,7 @@ KNOWLEDGE = {
             "code, check that flipping the coupling leaves the "
             "velocity unchanged, which confirms you have "
             "isolated a sign convention rather than a bug. "
-            "(Cross-verified empirically 2026-08-06 on skfem "
+            "(Cross-verified empirically on skfem "
             "12.0.1 and NGSolve 6.2.2604.)",
         ],
     },

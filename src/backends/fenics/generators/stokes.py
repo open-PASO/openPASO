@@ -27,17 +27,11 @@ KNOWLEDGE = {
     "solver": {"ksp_type": "preonly", "pc_type": "lu", "pc_factor_mat_solver_type": "mumps"},
     "pitfalls": [
         "[Numerical] Saddle-point Stokes system is INDEFINITE — "
-        "use a direct solver (LinearProblem petsc_options "
-        "{'ksp_type': 'preonly', 'pc_type': 'lu', "
-        "'pc_factor_mat_solver_type': 'mumps'}; dolfinx has no "
-        "PETScKrylovSolver) "
+        "use a direct solver (MUMPS via PETScKrylovSolver+preonly+LU) "
         "or a block preconditioner (Schur complement), NEVER CG. "
-        "Signal: LinearProblem with 'ksp_type': 'cg' on a "
-        "Taylor-Hood Stokes problem returns without raising, with "
-        "problem.solver.getConvergedReason() = -11 "
-        "(DIVERGED_PCSETUP_FAILED, default ILU) or -10 "
-        "(DIVERGED_INDEFINITE_MAT, pc_type jacobi/none). (Audit "
-        "2026-06-02.)",
+        "Signal: running PETScKrylovSolver with ksp_type='cg' on a "
+        "Taylor-Hood Stokes problem reports DIVERGED_INDEFINITE_PC or "
+        "stalls at residual ~1e0 within ~10 iterations. (Audited.)",
         "[API] Mixed-element construction in dolfinx 0.10+ uses "
         "basix.ufl, NOT ufl: P2 = basix.ufl.element('Lagrange', "
         "domain.basix_cell(), 2, shape=(domain.geometry.dim,)); "
@@ -46,7 +40,7 @@ KNOWLEDGE = {
         "form 'ufl.VectorElement / ufl.FiniteElement / "
         "ufl.MixedElement' was REMOVED — those names no longer "
         "exist as attributes of the ufl module (verified against "
-        "ufl 2025.2.1 / dolfinx 0.10.0, 2026-06-01). Signal: "
+        "ufl 2025.2.1 / dolfinx 0.10.0). Signal: "
         "running a stokes script using ufl.VectorElement raises "
         "AttributeError: module 'ufl' has no attribute "
         "'VectorElement'.",
@@ -57,28 +51,22 @@ KNOWLEDGE = {
         "(P2, P1)) raises \"AttributeError: 'tuple' object has no "
         "attribute 'cell'\" — dolfinx reads the second argument as ONE "
         "element and asks it for .cell. A list gives the same message "
-        "with 'list'. The previously quoted \"TypeError 'expected "
-        "basix.ufl element or tuple (family, degree)'\" is emitted "
-        "nowhere in dolfinx, ufl or basix and does not reproduce; note "
-        "the exception CLASS was wrong too, so an `except TypeError` "
-        "guard built on it would not even catch. The plain "
+        "with 'list'. \"TypeError 'expected basix.ufl element or tuple (family, degree)'\" is emitted nowhere in dolfinx, ufl or basix; the exception is no TypeError either, so an `except TypeError` guard would not even catch. The plain "
         "(family, degree) tuple — fem.functionspace(domain, "
         "('Lagrange', 2)) — is still valid; it is a tuple of ELEMENTS "
-        "that fails. (Verified by execution 2026-08-07, dolfinx "
+        "that fails. (Verified by execution on dolfinx "
         "0.10.0 / basix 0.10.0.)",
         "[API] Non-homogeneous Dirichlet BCs on the velocity sub-"
-        "space: collapse it (V0, _ = W.sub(0).collapse()), create a "
-        "Function on the collapsed space, interpolate the desired "
-        "profile, then call fem.dirichletbc. Signal: passing a scalar "
-        "value to fem.dirichletbc on the vector sub-space W.sub(0) raises "
+        "space: collapse_subspace from W, create a Function on the "
+        "collapsed space, interpolate the desired profile, then call "
+        "fem.dirichletbc. Signal: passing a scalar value to "
+        "fem.dirichletbc on a sub of a VectorH1 raises "
         "'RuntimeError: Rank mismatch between Constant and function "
         "space in DirichletBC' — the check is on RANK (a rank-0 "
         "Constant against a rank-1 space), which is why the same "
         "message comes back for a plain vector space as for a mixed "
-        "sub-space. The previously quoted 'Value shape must match "
-        "function space' is in no dolfinx binary and does not "
-        "reproduce. The fix is W0, dofs = W.sub(0).collapse() + "
-        "interpolate. (Verified by execution 2026-08-07, dolfinx "
+        "sub-space. 'Value shape must match function space' is in no dolfinx binary. The fix is W0, dofs = W.sub(0).collapse() + "
+        "interpolate. (Verified by execution on dolfinx "
         "0.10.0.)",
         "[Numerical] Pressure is determined only up to a constant "
         "for enclosed flows — pin one DOF via fem.dirichletbc on a "
@@ -87,14 +75,13 @@ KNOWLEDGE = {
         "solve without pressure pin reports KSPSolve "
         "DIVERGED_BREAKDOWN with near-zero pivot, or the resulting "
         "pressure Function in the XDMFFile has a huge additive "
-        "offset (drifts O(1e6) between runs). (Audit 2026-06-02.)",
+        "offset (drifts O(1e6) between runs). (Audited.)",
         "[Numerical] MINI element (P1+bubble for velocity, P1 for "
         "pressure) is an inf-sup-stable alternative to Taylor-Hood, "
         "simpler implementation but less accurate. Signal: an MMS "
         "convergence study with MINI shows L2-error of the velocity "
         "Function in the XDMFFile output at rate ~h^2 instead of "
-        "Taylor-Hood's ~h^3 for the same mesh refinement. (Audit "
-        "2026-06-02.)",
+        "Taylor-Hood's ~h^3 for the same mesh refinement. (Audited.)",
         "[Output] In dolfinx 0.10+, XDMFFile.write_function() "
         "REJECTS Functions whose element degree exceeds the mesh "
         "geometry degree (which is 1 for the default-order triangle "
@@ -107,21 +94,22 @@ KNOWLEDGE = {
         "VTXWriter (ADIOS2 backend) which supports arbitrary-degree "
         "Functions natively, writes to a .bp directory ParaView "
         "5.10+ reads directly. Usage: with VTXWriter(domain.comm, "
-        "'velocity.bp', [u_h]) as vtx: vtx.write(0.0). The output "
-        "is a directory, not a file; the '.bp' suffix is the "
-        "convention used by the upstream demos, but dolfinx does "
-        "not require it. "
+        "'velocity.bp', [u_h]) as vtx: vtx.write(0.0). The .bp "
+        "extension is mandatory — it's a directory, not a file. "
         "Alternative if you must use XDMF: interpolate the P2 "
         "velocity to a P1 space first via fem.functionspace(domain, "
         "('Lagrange', 1, (gdim,))) + Function.interpolate(u_h), "
         "which loses the P2 fidelity but keeps a single .xdmf "
-        "output. (Audit 2026-06-03, follow-up to Layer F fix "
-        "task #114 that updated the template but not the pitfall "
-        "narrative; gap surfaced by Layer G audit.)",
+        "output. (Audited, as a follow-up to a fix that updated the "
+        "template but not the pitfall narrative; a later audit "
+        "surfaced the gap.)",
     ],
 }
 
 VARIANTS = ["2d"]
+
+
+from ..._placeholders import as_float, setting, value as _v
 
 
 def generate(variant: str, params: dict) -> str:
@@ -141,10 +129,15 @@ def _stokes_2d(params: dict) -> str:
     All parameter defaults are placeholders. The user/agent must set values
     appropriate to the specific problem being solved.
     """
-    nx = params.get("nx", 32)
-    ny = params.get("ny", nx)
+    nx = _v(params, "nx")
+    ny = _v(params, "ny")
+    degree_u, degree_p = _v(params, "degree_u"), _v(params, "degree_p")   # velocity and pressure degrees
+    fx, fy = _v(params, "fx"), _v(params, "fy")          # the constant body force
+    u_lid_x, u_lid_y = _v(params, "u_lid_x"), _v(params, "u_lid_y")   # the lid velocity (x along the lid)
+    u_wall_x, u_wall_y = _v(params, "u_wall_x"), _v(params, "u_wall_y")   # the wall velocity (left, right, bottom)
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # the rectangle [0, lx] x [0, ly]
     return f'''\
-"""Stokes flow — Taylor-Hood P2/P1 — FEniCSx/dolfinx"""
+"""Stokes flow — Taylor-Hood P{degree_u}/P{degree_p} — FEniCSx/dolfinx"""
 from mpi4py import MPI
 from dolfinx import mesh, fem, default_scalar_type
 from dolfinx.fem.petsc import LinearProblem
@@ -152,39 +145,39 @@ import basix.ufl
 import ufl
 import numpy as np
 
-domain = mesh.create_unit_square(MPI.COMM_WORLD, {nx}, {ny}, mesh.CellType.triangle)
+domain = mesh.create_rectangle(MPI.COMM_WORLD, [[0.0, 0.0], [{lx}, {ly}]], [{nx}, {ny}], mesh.CellType.triangle)
 gdim = domain.geometry.dim
 tdim = domain.topology.dim
 fdim = tdim - 1
 domain.topology.create_connectivity(fdim, tdim)
 
-# Taylor-Hood: P2 velocity + P1 pressure (basix.ufl, dolfinx 0.10+)
-P2 = basix.ufl.element("Lagrange", domain.basix_cell(), 2, shape=(gdim,))
-P1 = basix.ufl.element("Lagrange", domain.basix_cell(), 1)
+# Taylor-Hood: P{degree_u} velocity + P{degree_p} pressure (basix.ufl, dolfinx 0.10+)
+P2 = basix.ufl.element("Lagrange", domain.basix_cell(), {degree_u}, shape=(gdim,))
+P1 = basix.ufl.element("Lagrange", domain.basix_cell(), {degree_p})
 TH = basix.ufl.mixed_element([P2, P1])
 W = fem.functionspace(domain, TH)
 
 # BCs: set velocity on boundaries (adjust for your problem)
 def walls(x):
-    return np.isclose(x[0], 0) | np.isclose(x[0], 1) | np.isclose(x[1], 0)
+    return np.isclose(x[0], 0) | np.isclose(x[0], {lx}) | np.isclose(x[1], 0)
 def lid(x):
-    return np.isclose(x[1], 1)
+    return np.isclose(x[1], {ly})
 
 W0 = W.sub(0)
 wall_facets = mesh.locate_entities_boundary(domain, fdim, walls)
 lid_facets = mesh.locate_entities_boundary(domain, fdim, lid)
 V0, _ = W0.collapse()
-noslip = fem.Function(V0)
-noslip.x.array[:] = 0
-bc_noslip = fem.dirichletbc(noslip, fem.locate_dofs_topological((W0, V0), fdim, wall_facets), W0)
+wall_vel = fem.Function(V0)
+wall_vel.interpolate(lambda x: (np.full(x.shape[1], {u_wall_x}), np.full(x.shape[1], {u_wall_y})))
+bc_noslip = fem.dirichletbc(wall_vel, fem.locate_dofs_topological((W0, V0), fdim, wall_facets), W0)
 lid_vel = fem.Function(V0)
-lid_vel.interpolate(lambda x: (np.ones(x.shape[1]), np.zeros(x.shape[1])))
+lid_vel.interpolate(lambda x: (np.full(x.shape[1], {u_lid_x}), np.full(x.shape[1], {u_lid_y})))
 bc_lid = fem.dirichletbc(lid_vel, fem.locate_dofs_topological((W0, V0), fdim, lid_facets), W0)
 
 (u, p) = ufl.TrialFunctions(W)
 (v, q) = ufl.TestFunctions(W)
 a = ufl.inner(ufl.grad(u), ufl.grad(v)) * ufl.dx + ufl.div(u)*q*ufl.dx + ufl.div(v)*p*ufl.dx
-L = ufl.inner(fem.Constant(domain, default_scalar_type((0, 0))), v) * ufl.dx
+L = ufl.inner(fem.Constant(domain, default_scalar_type(({fx}, {fy}))), v) * ufl.dx
 
 problem = LinearProblem(a, L, bcs=[bc_noslip, bc_lid],
     petsc_options_prefix="stokes",

@@ -1,12 +1,11 @@
 """DUNE-fem participant for the openPASO `couple` driver — 3-D scalar conduction
 across a PLANAR interface.  Serves either side of the split.
 
-CONTRACT (do not change): runs in its work_dir with no arguments, reads
+CONTRACT (do not change): runs in its work_dir with no arguments; a coupled side reads
 imports.json (written every iteration; it is `{}` on iteration 1, so an
 iteration-1 fallback is mandatory), writes exports.json LAST and exits 0.
-Needs dune-fem importable in the interpreter named in `command` (`pip install
-dune-fem` from PyPI; conda-forge has no dune-fem package).  DUNE JIT-COMPILES
-ITS UFL FORMS ON FIRST USE, AND THIS FILE'S
+Needs dune-fem importable in the interpreter named in `command` (conda-forge
+`dune-fem`).  DUNE JIT-COMPILES ITS UFL FORMS ON FIRST USE, AND THIS FILE'S
 FORMS TAKE SEVERAL MINUTES COLD: measured 7 to 12 minutes for its first run on
 this install (16 form modules), and 4 to 6 minutes more when the 3-D grid and
 its space are not yet in DUNE's cache.  That is not a hang, and a timeout
@@ -19,8 +18,8 @@ grid module alone took 2.5 minutes), and a number written INTO a UFL
 expression is part of its module (moving only the interface plane recompiled
 three of this file's modules, 67 s).
 
-Physics: steady conduction  -div(K grad T) = f  on one BOX subdomain of a box
-split by a plane.  Structured cube grid, Q1 Lagrange; the interface carries
+Physics: steady conduction  -div(K grad T) + c T = f  on one BOX subdomain of a box
+split by a plane (c: config.json "reaction", 0 where it states none).  Structured cube grid, Q1 or Q2 (DEGREE) Lagrange; the interface carries
 either a Dirichlet trace or a natural (flux) load.
 
 ======================================================================
@@ -39,27 +38,33 @@ quietly:
    iteration against a DIFFERENT physical point of the last one.  Here the
    order is a tolerance-quantised `lexsort` over BOTH in-plane coordinates.
 
-2. RESAMPLING A NON-MATCHING PARTNER.  In 2-D `np.interp` over the tangential
-   coordinate is exact for a P1 trace.  In 3-D the partner's interface nodes
+2. RESAMPLING A NON-MATCHING PARTNER.  In 3-D the partner's interface nodes
    are a 2-D point set: `np.interp` on either axis alone sorts that cloud by
    one coordinate and averages across the other, producing a smooth,
-   plausible, WRONG boundary condition.  `resample_plane` below does real 2-D
-   interpolation, and CUBIC rather than bilinear where it can — see the
-   measurement in `_bicubic`, which is worth half an order of the exported
-   flux.
+   plausible, WRONG boundary condition.  `resample_plane` below reads it as
+   the partner's own field on the face cells its exports.json declares
+   (triangles or quadrilaterals of its "degree", or one value per cell at
+   degree 0) and carries it by openpaso_interface.apply_trace on both sides'
+   face cells: the temperature this side imposes is that field evaluated at
+   its nodes by the partner's own shape functions, the flux it applies the
+   field's L2 projection onto its trace space (a field of degree 0 projected
+   for both), the integrals exact on the common refinement of the two sides'
+   cells.  Measured on the problem of the MEASURED section below, this file
+   the Neumann half (m = 8/16/32) against participant_kratos_3d.py at DEGREE 1
+   (P1 tetrahedra, triangle faces, 3m/4) as the Dirichlet half: converged in
+   36 / 35 / 35 iterations, L2(T) over the whole box 3.85e-03, 9.79e-04,
+   2.46e-04 (order 1.98, 1.99), the applied flux's integral the partner's to
+   7.1e-16 relative or better.  From the face of a P2 tetrahedral partner
+   (6-node triangles, 3m/4 against m = 4/8/16 here, Q2), the temperature this
+   side imposes converges at 2.74, 2.91 and the flux it applies at 2.96, 2.99.
 
-3. QUADRATURE WEIGHTS.  The consistent-flux recovery divides the nodal
-   reaction by  w_i = int_Gamma phi_i ds.  In 2-D those are EDGE LENGTHS.  In
-   3-D they are FACE AREAS.  DUNE gets them right for free — `assemble` of
-   `v*ds` restricted to the interface IS that integral, whatever the cell
-   shape — which is precisely why this file assembles them instead of writing
-   down a formula, as the 2-D Kratos participant has to.  For scale: carrying
-   the 2-D edge-length formula over to a unit-square interface gives an
-   exported int_Gamma q ds of -0.923 against an exact -22.026 at n=24, on a
-   flux field that is still smooth and still the right shape (it is scaled by
-   ~h) — and the error GROWS under refinement.  `assemble` cannot make that
-   mistake; the print below reports w.sum(), which must equal the interface
-   area, as the standing check that it did not.
+3. THE DENSITY LIVES ON FACES.  The export solves M q = -r with M the mass
+   matrix of this side's interface FACE cells (in 2-D they are line segments):
+   openpaso_density.trace_density reads the cells' node positions, so no area
+   or length formula is written down here.  A rim line an outer Dirichlet face
+   holds is dropped and extended along the lattice (below).  The print reports
+   w.sum(), w_i = int_Gamma phi_i ds assembled, which must equal the interface
+   area.
 
 THE SIGN, WHICH IS THE ONLY THING A NEUMANN PARTICIPANT CAN GET SILENTLY WRONG.
 Every participant exports its outward normal flux density with respect to ITS
@@ -72,11 +77,11 @@ anywhere.  If you ever flip that sign to "make the temperatures look right",
 you have built a coupling that drives heat the wrong way across the interface
 and still converges.  The self-check printed at the end is the guard: it
 evaluates the discrete divergence theorem on this subdomain and must come out
-at round-off.
+near zero (7.6e-09 relative or less in the runs below).
 
 `main()` returns a dict of everything a verification script needs (grid view,
-space, solution, interface dofs, in-plane points, area weights, guarded and
-UNGUARDED fluxes, the edge mask) so the participant can be imported and graded
+space, solution, interface dofs, in-plane points, area weights, the flux, the
+rim mask) so the participant can be imported and checked
 against a manufactured solution.  The coupling itself only ever needs the file
 handshake.
 
@@ -89,33 +94,48 @@ faces of each half, so the whole RIM of the interface plane is an outer
 Dirichlet edge — the 3-D corner case made as large as it can be.
 
 AS THE NEUMANN HALF, in a real Dirichlet-Neumann coupling through
-src/core/coupling_driver.run_coupling against participant_kratos_3d.py, on
-DELIBERATELY NON-MATCHING interface grids (m here against 3m/4 there).  Aitken,
-theta0 = 0.7, tol = 1e-9: converged in 31 / 31 / 32 iterations, both
-participants "responsive".  L2(T) over the WHOLE box (both subdomains)
-converges at the expected second order over n = 6/12/24.
+src/core/coupling_driver.run_coupling against a second copy of this file as the
+Dirichlet half (k = 1.7 against 2.9 here), on DELIBERATELY NON-MATCHING
+interface grids (m = 8/16/32 cells per unit length here against 3m/4 there),
+Q1, the driver's default (Anderson), tol = 1e-9: converged in 21 / 22 / 22
+iterations, both participants "responsive".  L2(T) over the WHOLE box (both
+subdomains) 3.06e-03, 7.66e-04, 1.91e-04: order 2.00, 2.00.
 
-AS THE DIRICHLET HALF, handed the exact interface trace on a non-matching
-partner grid, m = 8/16/32:
+AS THE DIRICHLET HALF, handed the exact interface trace on a partner lattice,
+m = 8/16/32 (L2 over the interface; middle = 0.25 <= y, z <= 0.75):
 
-  L2(T) this subdomain   2.281e-01  5.751e-02  1.441e-02   order 1.99  2.00
-  flux, iface INTERIOR   1.751e+00  4.427e-01  1.110e-01   order 1.98  2.00
-  flux, WHOLE interface  2.549e+00  6.489e-01  1.883e-01   order 1.97  1.79
-  flux, WHOLE unguarded  3.090e+01  2.202e+01  1.561e+01   order 0.49  0.50
-  int_Gamma q ds        +24.2476   +22.5220   +22.1466     (exact +22.02642)
+  partner 3m/4 (non-matching)
+  L2(T) this subdomain   2.123e-03  5.253e-04  1.306e-04   order 2.01  2.01
+  flux, middle           2.766e-02  1.176e-02  5.684e-03   order 1.23  1.05
+  flux, WHOLE interface  6.038e-02  2.559e-02  1.168e-02   order 1.24  1.13
+  int_Gamma q ds         -6.16952   -6.20059   -6.21066    (exact -6.21494)
+  partner m (matching)
+  flux, middle           3.828e-03  1.016e-03  2.548e-04   order 1.91  2.00
+  flux, WHOLE interface  1.208e-02  2.497e-03  5.593e-04   order 2.27  2.16
 
-The whole-interface number is dragged down by the RIM, exactly as the two end
-nodes do it in 2-D — see the edge guard below.  Quote the INTERIOR order when
-grading the recovery and the WHOLE one when grading what the partner receives;
-they are different questions.
+On the non-matching lattice the temperature this side holds is the partner's
+own Q1 field, whose error is a kink at each partner line, of amplitude O(h^2),
+and the discrete Dirichlet-to-Neumann map differentiates it into an O(h) flux
+error; the temperature keeps its order.  Match the interface lattices when the
+flux is the quantity of interest.
 
-CONSERVATION: interface area recovered as exactly 1.000000 at every level; the
-discrete divergence theorem at round-off (1.6e-13 to 4.3e-12 — looser than the
-Kratos side because `scheme` solves with CG, not a direct solve); and the
-EXCHANGE balance against the partner converging at second order.
-That one is NOT zero and cannot be: resampling between non-matching interface
-grids is accurate, not conservative.  If you need it at round-off, match the
-interface meshes.
+CONSERVATION: interface area 1 at every level (the print's w.sum()); the
+discrete divergence theorem to 2.4e-11 to 7.6e-09 relative on both halves
+(`scheme` solves with CG, not a direct solve); the flux transfer keeps the
+integral (the L2 projection: 1.4e-15 relative or better).  The EXCHANGE
+balance against the partner, |int q_D + int q_N| over the larger integral, is
+the difference of the two sides' flux-integral errors (each exported integral
+against the exact one), so it has no order of its own; it is bounded by their
+sum, which falls with h.  Measured with this file the Neumann half against
+participant_kratos_3d.py at DEGREE 1 (item 2 above): balance 6.5e-05,
+1.5e-06, 1.1e-06, while each side's error was 3.1e-03, 5.3e-04, 8.1e-05 of the
+integral, of opposite signs, their sum 6.2e-03, 1.0e-03, 1.6e-04 (order 2.6,
+2.7).  The Neumann half's error includes its rim rule: it drops its rim rows
+and extends their values, so its density's integral differs from that of the
+flux it applied by a discretisation amount.  On a Q2 pair with matching faces
+(Kratos Q2 Dirichlet, this file Q2 Neumann, a polynomial solution) the two
+errors were 3e-11 to 2e-08 against an integral of 0.0215 at every level, and
+the balance read 1.7e-08, 9.0e-07, 5.5e-07: no trend.
 """
 import json
 import os
@@ -126,29 +146,36 @@ import numpy as np
 from dune.grid import structuredGrid
 from dune.fem import assemble
 from dune.fem.space import lagrange
-from dune.fem.scheme import galerkin
+import dune.fem.scheme as _schemes
+
+
+def _with_its_lines(scheme):
+    """DUNE-fem's own console lines, on in every scheme built here (served): a scheme prints them only where it is told to
+    (measured; no global switch does it), and this script's console is what shows which code ran the side."""
+    def build(*forms, parameters=None, **kw):
+        return scheme(*forms, parameters={"linear.verbose": True, **(parameters or {})}, **kw)
+    return build
+
+
+_schemes.galerkin = _with_its_lines(_schemes.galerkin)
+from dune.fem.scheme import galerkin  # noqa: E402
 from dune.fem.operator import galerkin as operator_galerkin
 from dune.ufl import DirichletBC, Constant
 from ufl import (TrialFunction, TestFunction, SpatialCoordinate,
                  conditional, dot, ds, dx, grad, gt, lt)
 
-# ── EDIT THIS BLOCK ─ every number below is an ARBITRARY PLACEHOLDER.
-#    Replace ALL of them with your problem's geometry, material and BCs.
-SIDE       = "neumann"       # "dirichlet" (import T, export flux) | "neumann"
-PARTNER    = "left"          # the partner's `name` in your couple(...) call
-
-X0, X1     = 0.5, 1.0        # this subdomain's box
-Y0, Y1     = 0.0, 1.0
-Z0, Z1     = 0.0, 1.0
-
-IFACE_AXIS = 0               # interface plane normal: 0=x, 1=y, 2=z
-IFACE_POS  = 0.5             # its position; must equal this box's lo or hi on that axis
-
-K          = 2.9             # conductivity of THIS subdomain (constant)
-NX, NY, NZ = 8, 8, 8         # this subdomain's OWN mesh; need NOT match the partner
+# ── EDIT THIS BLOCK ─ YOUR SETTINGS, each one yours to choose. No value of the problem is here: its data (the
+#    box, k, the source, the outer data) come from config.json alone, read by the served block THE PROBLEM'S DATA
+#    below, and a datum config.json does not state stops this script before it solves, naming the key.
+SIDE       = "neumann"       # SETTING: "dirichlet" (import T, export flux) | "neumann"
+PARTNER    = "left"          # SETTING: the partner's `name` in your couple(...) call
+NX, NY, NZ = 8, 8, 8         # SETTING: this subdomain's OWN mesh; need NOT match the partner (nx, ny, nz per level)
+T_INIT     = 295.0           # SETTING: iteration-1 fallback interface temperature (no partner export yet)
+Q_INIT     = 0.0             # SETTING: iteration-1 fallback interface flux density
+# ─────────────────────────────────────────────────────────────────────────
 
 # ── THE PER-LEVEL RULE (served). A ./config.json {"level": k, "nx": .., "ny": ..,
-#    "nz": ..} next to this script overrides the mesh knobs and names the level.
+#    "nz": .., "degree": ..} next to this script overrides the mesh knobs and DEGREE and names the level.
 #    The dumps beside exports.json carry that level in their NAME, so a mesh
 #    study leaves one file per level instead of the fine mesh overwriting the
 #    coarse ones.
@@ -164,63 +191,81 @@ for _src, _txt in (("config.json", Path("config.json").read_text() if Path("conf
         NZ = int(_cfg.get("nz", NZ))
     except (ValueError, TypeError) as _e:
         raise SystemExit(f"{_src} could not be read ({_e}); nothing was solved")
-
-
-# Which outer faces carry a Dirichlet condition.  Names are "<axis><0|1>" with
-# 0 = the low face and 1 = the high face, e.g. "x1" is the plane x = X1.  Every
-# face NOT listed here (and not the interface) is natural, i.e. insulated.
-# The interface face itself must not appear.
-DIRICHLET_FACES = ("x1",)
-
-
-
-def F_SRC(x, y, z):
-    """Volumetric source f in  -div(K grad T) = f, as a function of position.
-
-    Returns zero as shipped, which is a PLACEHOLDER like every number above.
-    A CONSTANT CANNOT REPRESENT A POLYNOMIAL SOURCE: if your problem states
-    one, or you derived it from a manufactured solution, a single number here
-    silently solves a different problem. With the whole outer boundary
-    prescribed and no source, the answer degenerates to the profile between
-    the outer values.
-
-    `x`, `y` and `z` are NumPy arrays of the node coordinates, so build the
-    answer with NumPy and return an array of the same shape:
-
-        return 3.0 * np.pi**2 * np.sin(np.pi * x) * np.sin(np.pi * y) \
-               * np.sin(np.pi * z)
-    """
-    return np.zeros_like(x)
-
-T_INIT     = 295.0           # iteration-1 fallback interface temperature
-Q_INIT     = 0.0             # iteration-1 fallback interface flux density
+from openpaso_interface import retired_stop      # one name per datum: a datum under a retired key stops the script
+if retired_stop(_cfg):
+    raise SystemExit(retired_stop(_cfg))
+# ── THE PROBLEM'S DATA COME FROM config.json ALONE (served) ─ keep this block. openpaso_interface.problem_data is
+#    the one reader: each datum under the problem file's key, in its form; a datum this contract needs that
+#    config.json does not state stops it here, naming the key. It sets the names your solve uses: X0 .. Z1 (the box
+#    x0 .. z1), K (k: one number, THIS subdomain's one material; a coupled side's interface file takes it), REACTION
+#    (the c of + c T: 0 where config.json states no "reaction", the equation's term absent) and C_UFL, its UFL constant,
+#    the one your form takes (a bare float in a form folds: 0.0 * u * v * dx is a domainless Zero the scheme cannot
+#    integrate), F_SRC (source_expr: a function of NumPy arrays x, y, z of the node coordinates, returning an array of
+#    their shape; source_function below carries it as a discrete function) and T_OUTER (outer, read by THE OUTER DATA
+#    below).
+#    A DATUM'S FUNCTION MADE FROM AN EXPRESSION OF config.json (the source, a coefficient, an outer piece's datum)
+#    EVALUATES ON THE COORDINATES IT IS GIVEN: on numbers and NumPy arrays with NumPy's functions, returning their
+#    shape; on a code's own symbolic coordinates (NGSolve's x, y; the components of UFL's SpatialCoordinate) with that
+#    code's functions, returning the datum in that code's symbolic type. A datum stated per region chooses its region
+#    by the point and takes numbers and arrays only.
+from openpaso_interface import NO_REGIONS_NODAL_SOURCE, problem_data   # NO_REGIONS_NODAL_SOURCE: why it takes no regions
+try:
+    _D = problem_data(_cfg, dim=3, need=("box", "k", "source_expr", "outer"), regions=NO_REGIONS_NODAL_SOURCE)
+except ValueError as _e:
+    raise SystemExit(f"PROBLEM DATA: config.json {_e}. Nothing was solved")
+(X0, X1), (Y0, Y1), (Z0, Z1) = _D["box"]
+K, REACTION, F_SRC, T_OUTER = _D["k"], _D["reaction"], _D["source"], _cfg.get("outer")
+C_UFL = Constant(REACTION, name="c")
+if _D.get("k_note"):
+    print(_D["k_note"])
+print(_D["said"])
+from openpaso_interface import declared_degree   # the element is the problem's, declared in config.json
+DEGREE, _why_deg = declared_degree(_cfg)        # ("element" or "degree", read as the checks read it)
+if DEGREE is None:
+    raise SystemExit(f"ELEMENT: {_why_deg}; the element is the problem's, and this contract takes it from "
+                     f"config.json. Nothing was solved")
+if DEGREE not in (1, 2):
+    raise SystemExit(f"DEGREE = {DEGREE}: this contract serves 1 (Q1) and 2 (Q2)")
+from openpaso_interface import refuse_unserved_element
+refuse_unserved_element(_cfg)
+# ── THE INTERFACE IS DECLARED ONCE, IN config.json (served) ─ keep this block. "interface" (planar faces, the
+#    format of "boundary": {"vertices": [[x, y, z], ..], "faces": [[i, j, k, l]]}) or "iface" (a face of the box
+#    config.json states: left, right, bottom, top, back, front) names it, and openPASO's checks judge the same
+#    declaration (openpaso_interface.interface_geometry, the one reader). This contract couples on one whole face of
+#    its box (box_face): IFACE_AXIS its normal axis, IFACE_POS its position.
+#    NO DECLARATION IS THE n = 1 CASE: a single-code result run through this same contract. It reads no imports.json
+#    and writes no exports.json and no interface file; its export self-check does not apply and prints NO_INTERFACE
+#    in its place; it writes field_level<k>.csv and cells_level<k>.json at every level, and every other self-check
+#    runs as on a coupled side.
+from openpaso_interface import NO_INTERFACE, box_face, interface_geometry
+try:
+    _GAMMA = interface_geometry(_cfg, dim=3)
+except ValueError as _e:
+    raise SystemExit(f"INTERFACE: config.json declares an interface that cannot be read: {_e}. Nothing was solved")
+COUPLED = _GAMMA is not None
+IFACE_AXIS, IFACE_POS = 0, None                       # the interface plane (normal axis, position): a coupled side's
+if COUPLED:
+    try:
+        IFACE_AXIS, IFACE_POS = box_face(_GAMMA, ((X0, X1), (Y0, Y1), (Z0, Z1)), _cfg.get("print_digits"))
+    except ValueError as _e:
+        raise SystemExit(f"{_e}. Nothing was solved")
 
 
 def source_function(space, xd):
     """Carry F_SRC as a DISCRETE FUNCTION, the way the 2-D sibling does.
 
-    Not a UFL expression: a zero source built symbolically folds to a bare 0,
-    and `0*v*dx` is a domainless UFL Zero that assemble() refuses. Dofs are
-    run-time data, so editing F_SRC never re-triggers the C++ JIT. Sampling at
-    the nodes is the P1 interpolant of the source, an O(h^2) load error — the
-    same order as the discretization error itself.
+    A discrete function for a DUNE-specific reason: its dofs are run-time
+    data, so editing F_SRC never re-triggers the C++ JIT, where a UFL
+    expression of the source is compiled into the form. Sampling at the nodes
+    is the source's interpolant in this space, a load error of the same order
+    as the discretization error itself. F_SRC called on the components of
+    SpatialCoordinate is the other route (the served block above): the source
+    itself as a UFL expression.
     """
     ffun = space.interpolate(0, name="f_src")
     ffun.as_numpy[:] = np.broadcast_to(
         np.asarray(F_SRC(xd[0], xd[1], xd[2]), float), xd[0].shape)
     return ffun
-
-
-def outer_value(x, y, z):
-    """Dirichlet value on the faces listed in DIRICHLET_FACES.
-
-    x, y, z are NUMPY arrays of dof coordinates (this one is evaluated
-    pointwise into a discrete function, not assembled symbolically, so that the
-    FORM never changes between iterations and DUNE never re-JITs).  Return a
-    scalar for a constant temperature or any expression for a graded one.
-    """
-    return 300.0 + 0.0 * x
-# ─────────────────────────────────────────────────────────────────────────
 
 LO = np.array([X0, Y0, Z0], float)
 HI = np.array([X1, Y1, Z1], float)
@@ -228,15 +273,37 @@ NE = [int(NX), int(NY), int(NZ)]
 AX = int(IFACE_AXIS)
 TAN = [a for a in (0, 1, 2) if a != AX]          # the two IN-PLANE axes
 LEN = HI - LO
-TOL = 1e-9 * float(np.max(LEN))
-EPS = 1e-8 * float(np.max(LEN))                  # boundary-indicator tolerance
+from openpaso_interface import coord_tol   # two points are one at the coordinate identity of the print digits
+TOL = coord_tol(_cfg.get("print_digits"), float(np.max(LEN)), [LO, HI])   # config.json declares
+EPS = TOL                                        # the boundary indicators': the same identity
 AXN = "xyz"
 
 # Is the interface this box's HIGH face on AX?  The outward normal there is
-# +e_AX, on the LOW face it is -e_AX.
-ON_HI = abs(IFACE_POS - HI[AX]) < abs(IFACE_POS - LO[AX])
-S = 1.0 if ON_HI else -1.0
-IFACE_FACE = f"{AXN[AX]}{1 if ON_HI else 0}"
+# +e_AX, on the LOW face it is -e_AX (a coupled side only).
+ON_HI = S = IFACE_FACE = None
+if COUPLED:
+    ON_HI = abs(IFACE_POS - HI[AX]) < abs(IFACE_POS - LO[AX])
+    S = 1.0 if ON_HI else -1.0
+    IFACE_FACE = f"{AXN[AX]}{1 if ON_HI else 0}"
+
+# ── THE OUTER DATA (served) ─ keep this block. "outer" (T_OUTER): a number or an expression in x, y, z for every
+#    outer face, or per face {"left": .., "back": null, ..} (x = X0/X1 left/right, y bottom/top, z back/front), null
+#    natural. OUTER[face] is its data, None natural (openpaso_interface.outer_data); DIRICHLET_FACES, outer_value too.
+from openpaso_interface import box_pieces, held_faces, outer_at, outer_data
+OUTER_PIECES, _ON_GAMMA = box_pieces(((X0, X1), (Y0, Y1), (Z0, Z1)), _GAMMA, _cfg.get("print_digits"))
+try:
+    OUTER = outer_data(T_OUTER, OUTER_PIECES, names=("x", "y", "z"), key="outer",
+                       interface=_ON_GAMMA)
+except ValueError as _e:
+    raise SystemExit(f"{_e}. Nothing was solved")
+print("OUTER DATA IN USE: " + "; ".join(f"{_p} " + ("natural" if _g is None else "held") for _p, _g in OUTER.items())
+      + " (from config.json)")
+DIRICHLET_FACES = held_faces(OUTER)
+
+
+def outer_value(x, y, z):
+    """The outer data at points of the held faces (openpaso_interface.outer_at)."""
+    return outer_at(OUTER, ((X0, X1), (Y0, Y1), (Z0, Z1)), TOL, x, y, z)
 
 
 # ── driver handshake ────────────────────────────────────────────────────────
@@ -263,7 +330,9 @@ def _partner_block(imp):
 
 def read_imports():
     """imports.json is {partner_name: InterfaceData}; `{}` on iteration 1,
-    so the caller must fall back to an initial guess."""
+    so the caller must fall back to an initial guess. InterfaceData is the partner's exports.json block: "coordinates" (its interface nodes), "values" and
+    "normal_fluxes" (one row per node), "degree" and "cells" (node index lists into "coordinates", VTK order:
+    a degree-2 cell [end, end, middle]; the cells tile the interface from its first node to its last)."""
     p = Path("imports.json")
     if not p.is_file():
         return None
@@ -273,109 +342,15 @@ def read_imports():
         return None
 
 
-def _unique_tol(a, tol):
-    """Sorted unique values of `a`, merging entries closer together than tol."""
-    s = np.sort(np.asarray(a, float))
-    keep = [s[0]]
-    for v in s[1:]:
-        if v - keep[-1] > tol:
-            keep.append(v)
-    return np.asarray(keep)
-
-
-def _bilinear(u, v, G, q):
-    """Bilinear interpolation of grid values G[iu, iv] at the points q (M,2).
-    Points outside the grid are CLAMPED to its border: the two sides nominally
-    cover the same plane, so an excursion is round-off or a partner whose mesh
-    stops a hair short, and extrapolating there is worse than clamping."""
-    iu = np.clip(np.searchsorted(u, q[:, 0]) - 1, 0, u.size - 2)
-    iv = np.clip(np.searchsorted(v, q[:, 1]) - 1, 0, v.size - 2)
-    tu = np.clip((q[:, 0] - u[iu]) / (u[iu + 1] - u[iu]), 0.0, 1.0)
-    tv = np.clip((q[:, 1] - v[iv]) / (v[iv + 1] - v[iv]), 0.0, 1.0)
-    return ((1 - tu) * (1 - tv) * G[iu, iv] + tu * (1 - tv) * G[iu + 1, iv]
-            + (1 - tu) * tv * G[iu, iv + 1] + tu * tv * G[iu + 1, iv + 1])
-
-
-def _lag4(nodes, xq):
-    """Cubic Lagrange weights (M,4) for query xq (M,) on stencils nodes (M,4)."""
-    d = xq[:, None] - nodes
-    wts = np.empty_like(d)
-    for a in range(4):
-        num = np.ones(len(xq))
-        den = np.ones(len(xq))
-        for b in range(4):
-            if b == a:
-                continue
-            num *= d[:, b]
-            den *= nodes[:, a] - nodes[:, b]
-        wts[:, a] = num / den
-    return wts
-
-
-def _bicubic(u, v, G, q):
-    """Tensor-product CUBIC interpolation of grid values G at points q (M,2).
-
-    WHY NOT BILINEAR — this is the single measurement that mattered most in
-    building the 3-D pair.  Same participant, same manufactured problem, same
-    non-matching partner grid, ONLY the tensor route swapped (measured orders
-    over meshes 6/12/24, and the L2 error at 24):
-
-        route      volume L2(T)   flux INTERIOR      flux WHOLE plane
-        cubic      1.98           1.97  (1.32e-01)   1.82  (2.06e-01)
-        bilinear   1.98           1.32  (2.18e-01)   1.44  (2.67e-01)
-
-    The mechanism: a bilinear interpolant of a smooth trace is off by O(h^2),
-    but its error is a KINK-SHAPED bump on the scale of one partner cell.  The
-    discrete Dirichlet-to-Neumann map differentiates the boundary data, so an
-    h-scale wiggle of amplitude h^2 comes back as a flux error of amplitude
-    h^2/h = O(h).  Read the table again: the temperature field does not notice
-    AT ALL — a high-frequency, mean-zero boundary perturbation is strongly
-    damped inside the domain, so the volume order is 1.98 either way.  That is
-    exactly what makes this failure quiet.  The field looks right, every
-    residual converges, and the only thing that has changed is the order of the
-    number the partner actually consumes.
-
-    A cubic tensor interpolant is O(h^4) with a smooth error, so the amplified
-    part is O(h^3) and the flux keeps its second order.  It does NOT invent
-    accuracy: the partner's nodal values are still only as good as the
-    partner's own mesh, and this only stops the TRANSFER from being the
-    limiting error.  Needs >= 4 lines per direction; below that the caller
-    falls back to bilinear.
-    """
-    qu = np.clip(q[:, 0], u[0], u[-1])
-    qv = np.clip(q[:, 1], v[0], v[-1])
-    bu = np.clip(np.searchsorted(u, qu) - 2, 0, u.size - 4)
-    bv = np.clip(np.searchsorted(v, qv) - 2, 0, v.size - 4)
-    su = bu[:, None] + np.arange(4)[None, :]
-    sv = bv[:, None] + np.arange(4)[None, :]
-    wu = _lag4(u[su], qu)
-    wv = _lag4(v[sv], qv)
-    stencil = G[su[:, :, None], sv[:, None, :]]          # (M,4,4)
-    return np.einsum("ma,mb,mab->m", wu, wv, stencil)
-
-
-def resample_plane(imp, key, fallback, pts):
-    """Map a partner's interface samples onto THIS participant's points.
-
-    `pts` is (N,2): the two IN-PLANE coordinates of this side's interface
-    dofs.  The driver does no interpolation — non-matching meshes are handled
-    here, and in 3-D that means a genuine 2-D interpolation (item 2 of the
-    header).  Routes, in order of preference:
-
-      1. TENSOR PRODUCT — the partner's points are exactly unique(u) x
-         unique(v).  True whenever the partner meshes a box, which is the
-         normal case.  CUBIC on that rectilinear grid (bilinear if either
-         direction has fewer than 4 lines).
-      2. scipy LinearNDInterpolator on the Delaunay triangulation of the
-         partner's points; the few points outside its convex hull are filled
-         from the nearest partner point.  This route is piecewise linear and
-         carries the order penalty described in `_bicubic` — an unstructured
-         partner on a coupling that must deliver a second-order FLUX is a real
-         limitation, not a formality.
-      3. NEAREST NEIGHBOUR, with a loud warning.  Only O(h): it caps the
-         coupled solution itself at first order.  It exists so an exotic
-         partner mesh degrades instead of crashing.
-    """
+def resample_plane(imp, key, fallback, pts, cells):
+    """The partner's interface data at THIS side's interface nodes `pts` ((N,2), their two in-plane coordinates), by
+    the transfer principle (item 2 of the header; openpaso_interface.apply_trace on both sides' declared face cells):
+    `values` (the data this side imposes) are the partner's own field, its "degree" on its exports.json "cells",
+    evaluated at the nodes; `normal_fluxes` (data entering as a functional) are its L2 projection onto this side's
+    degree-DEGREE trace space on its own interface cells `cells` (index lists into pts, VTK order), the integrals
+    exact on the common refinement of the two sides' cells. A partner of degree 0 (one value per cell) is projected
+    for both. Nothing is interpolated linearly, extrapolated or read from the nearest point: a node beyond the
+    partner's cells is refused."""
     n = len(pts)
     if not imp or not imp.get("coordinates"):
         return np.full(n, float(fallback))
@@ -390,38 +365,12 @@ def resample_plane(imp, key, fallback, pts):
     # explicit null gets [] here instead of a TypeError out of np.asarray, and
     # falls through to the fallback like any other unusable import.
     vs = np.asarray(imp.get(key) or [], float).ravel()
-    if vs.size != co.shape[0]:
+    # its rows: one per point, or (degree 0, a field constant on each cell) one per cell
+    if vs.size != (len(imp.get("cells") or []) if imp.get("degree") == 0 else co.shape[0]):
         return np.full(n, float(fallback))
-    src = co[:, TAN]
-
-    u = _unique_tol(src[:, 0], TOL)
-    v = _unique_tol(src[:, 1], TOL)
-    if u.size >= 2 and v.size >= 2 and u.size * v.size == src.shape[0]:
-        iu = np.abs(src[:, 0][:, None] - u[None, :]).argmin(1)
-        iv = np.abs(src[:, 1][:, None] - v[None, :]).argmin(1)
-        G = np.full((u.size, v.size), np.nan)
-        G[iu, iv] = vs
-        if not np.isnan(G).any():
-            p = np.asarray(pts, float)
-            if u.size >= 4 and v.size >= 4:
-                return _bicubic(u, v, G, p)
-            return _bilinear(u, v, G, p)
-
-    try:
-        from scipy.interpolate import LinearNDInterpolator, NearestNDInterpolator
-        lin = LinearNDInterpolator(src, vs)
-        out = lin(pts)
-        bad = ~np.isfinite(out)
-        if bad.any():
-            out[bad] = NearestNDInterpolator(src, vs)(np.asarray(pts)[bad])
-        return out
-    except Exception as e:                                    # noqa: BLE001
-        print(f"[dune3d {SIDE}] WARNING: 2-D interpolation unavailable ({e}); "
-              f"falling back to NEAREST NEIGHBOUR on the interface. That is "
-              f"O(h) and WILL flatten the convergence rate — match the meshes "
-              f"or install scipy before believing any order measured this way.")
-        d = ((np.asarray(pts)[:, None, :] - src[None, :, :]) ** 2).sum(-1)
-        return vs[d.argmin(1)]
+    from openpaso_interface import apply_trace     # served: imposed data evaluated, functional data projected
+    return np.asarray(apply_trace(np.asarray(pts, float).tolist(), co[:, TAN].tolist(), vs.tolist(), DEGREE,
+                                  imp["degree"], key == "values", cells, imp["cells"]), float)
 
 
 def order_plane(pts):
@@ -431,10 +380,14 @@ def order_plane(pts):
     round-off into an order that changes with the grid manager's mood.  The
     driver relaxes entry by entry, so this order IS part of the contract.
     """
-    q = np.round(np.asarray(pts, float) / max(TOL, 1e-300))
+    q = np.round(np.asarray(pts, float) / TOL)
     return np.lexsort((q[:, 1], q[:, 0]))
 
 
+# Uses: AXN, LO, HI and EPS.
+# Leaves: no name the served lines read.
+# The lines after it stop when on a coupled side IFACE_POS is not a face of the box along its axis, when on a coupled
+# side DIRICHLET_FACES lists the interface's face, or when NX, NY or NZ is less than one.
 # ── SOLVE ─ openPASO DOES NOT SERVE THIS ─ begin
 def face_indicator(x, name):
     """UFL 0/1 indicator of the named box face, e.g. "y1" -> the plane y = Y1."""
@@ -445,36 +398,73 @@ def face_indicator(x, name):
 
 
 def main():
-    if abs(IFACE_POS - LO[AX]) > TOL and abs(IFACE_POS - HI[AX]) > TOL:
+    if COUPLED and abs(IFACE_POS - LO[AX]) > TOL and abs(IFACE_POS - HI[AX]) > TOL:
         sys.exit(f"IFACE_POS={IFACE_POS} is not a {AXN[AX]}-face of this box "
                  f"[{LO[AX]},{HI[AX]}] — nothing is shared with the partner")
-    if IFACE_FACE in DIRICHLET_FACES:
+    if COUPLED and IFACE_FACE in DIRICHLET_FACES:
         sys.exit(f"DIRICHLET_FACES lists '{IFACE_FACE}', which IS the interface. "
                  f"The outer condition would overwrite the coupling and the run "
                  f"would still exit 0 with a plausible export.")
     if min(NE) < 1:
         sys.exit(f"NX,NY,NZ = {tuple(NE)}: need at least one element per axis")
 
+    # Uses: the box LO..HI, NE (the cells per axis) and DEGREE.
+    # Leaves:
+    #   `gridView`  the grid of the box with NE cells per axis, hexahedra (a structuredGrid builds them): the served
+    #     lines read its elements.
+    #   `space`  the Lagrange space of degree DEGREE on gridView: the served lines read each cell's dofs through its
+    #     mapper.
+    #   `x`  the SpatialCoordinate of space: the served lines write the faces' indicators on it.
+    #   `xd`  an array of shape (3, number of dofs), row a the a-th coordinate of every dof of space.
+    # The lines after it stop when this side's space has no node on the declared interface plane, or when an element of
+    # the grid is not a hexahedron.
 # ── SOLVE ─ openPASO DOES NOT SERVE THIS ─ begin
     gridView = structuredGrid(list(LO), list(HI), NE)
-    space = lagrange(gridView, order=1)
+    space = lagrange(gridView, order=DEGREE)
     x = SpatialCoordinate(space)
 
     # dof -> coordinate map: nodal interpolation of the coordinate functions
     xd = np.array([np.array(space.interpolate(x[a], name=f"c{a}").as_numpy)
                    for a in range(3)])                       # (3, ndof)
-
-    iface_dofs = np.where(np.abs(xd[AX] - IFACE_POS) < TOL)[0]
-    if iface_dofs.size == 0:
-        sys.exit(f"no interface dofs at {AXN[AX]}={IFACE_POS}: this subdomain "
-                 f"spans [{LO[AX]},{HI[AX]}], nothing is shared with the partner")
-    pts_all = xd[:, iface_dofs].T                            # (n,3)
 # ── SOLVE ─ openPASO DOES NOT SERVE THIS ─ end
-    order = order_plane(pts_all[:, TAN])
-    iface_dofs = iface_dofs[order]
-    pts3 = pts_all[order]
-    pts = pts3[:, TAN]
+    # THE INTERFACE NODES, SERVED (openpaso_interface.interface_nodes): which dofs
+    # lie on the interface plane is the coupling's bookkeeping, not the solve's, so they are read here from the
+    # space's own dofs (xd), never built in a hole: every dof on the plane x[AX] = IFACE_POS, once, ordered on the
+    # plane below; a mesh with no dof on it stops there.
+    if COUPLED:                                       # the n = 1 case has no interface
+        from openpaso_interface import interface_nodes
+        _rows, _pts = interface_nodes(xd.T, TOL, AX, IFACE_POS, dim=3)
+        iface_dofs, pts_all = np.asarray(_rows, dtype=np.intp), np.asarray(_pts, float)   # (n,), (n, 3)
+        order = order_plane(pts_all[:, TAN])
+        iface_dofs = iface_dofs[order]
+        pts3 = pts_all[order]
+        pts = pts3[:, TAN]
 
+    # THE CELLS IN VTK ORDER. DUNE-fem's Lagrange space numbers an element's dofs at the lattice points j/k of its
+    # reference cube [0, 1]^3 lexicographically, x fastest, then y (dune/fem/space/lagrange/genericlagrangepoints.hh:
+    # a product of lines, its first factor fastest, a line's points 0, 1/k, .., 1 in order); vtk_permutation puts
+    # that order into VTK's. In that order an element's dofs on one of its faces are that face's lattice points,
+    # its lower in-plane axis fastest: the same order on the face's square.
+    from openpaso_interface import vtk_permutation
+    if any(not _e.type.isCube for _e in gridView.elements):
+        sys.exit("the cells below read DUNE-fem's Lagrange order on hexahedra (the cube grid structuredGrid builds); "
+                 "this grid has other elements")
+    _r = [_j / DEGREE for _j in range(DEGREE + 1)]
+    _lex3 = vtk_permutation([(_x, _y, _z) for _z in _r for _y in _r for _x in _r])
+    _lex2 = vtk_permutation([(_x, _y) for _y in _r for _x in _r])
+    _map = space.mapper()
+    own_cells = [[int(_m[_a]) for _a in _lex3] for _m in (list(_map(_e)) for _e in gridView.elements)]
+    # the interface cells: each element's dofs on the interface plane, where they form a face of it, as positions
+    # in iface_dofs, in VTK's quadrilateral order
+    _pos = {int(_d): _i for _i, _d in enumerate(iface_dofs)} if COUPLED else {}
+    iface_cells = [[_c[_a] for _a in _lex2]
+                   for _c in ([_pos[int(_d)] for _d in _map(_e) if int(_d) in _pos] for _e in gridView.elements)
+                   if len(_c) == (DEGREE + 1) ** 2] if COUPLED else []
+
+    # Uses: xd, DIRICHLET_FACES, AXN, LO, HI and TOL.
+    # Leaves:
+    #   `outer_mask`  a boolean array over the dofs of space, True at every dof on a face DIRICHLET_FACES names.
+    # The lines after it make no stop.
 # ── SOLVE ─ openPASO DOES NOT SERVE THIS ─ begin
     outer_mask = np.zeros(xd.shape[1], bool)
     for name in DIRICHLET_FACES:
@@ -483,11 +473,18 @@ def main():
         outer_mask |= np.abs(xd[a] - pos) < TOL
     outer_dofs = np.where(outer_mask)[0]
 # ── SOLVE ─ openPASO DOES NOT SERVE THIS ─ end
-    edge = outer_mask[iface_dofs]        # interface dofs ALSO on an outer face
+    edge = outer_mask[iface_dofs] if COUPLED else np.zeros(0, bool)   # interface dofs ALSO on an outer face
 
+    # Uses: space, xd, K, C_UFL (the reaction, 0 where the problem declares none) and source_function.
+    # Leaves:
+    #   `v`  the test function of space: the Neumann role's lines add the partner's flux with it.
+    #   `a_form`  the bilinear form of conduction with K and the reaction C_UFL, a UFL form with no condition in it.
+    #   `b_vol`  the linear form of the source alone, in v: the recovery subtracts it.
+    #   `b_form`  the right-hand side the solve uses, b_vol: the Neumann role's lines add the interface term to it.
+    # The lines after it stop when imports.json holds several blocks and none is PARTNER's.
 # ── SOLVE ─ openPASO DOES NOT SERVE THIS ─ begin
     u, v = TrialFunction(space), TestFunction(space)
-    a_form = Constant(K, name="k_cond") * dot(grad(u), grad(v)) * dx
+    a_form = Constant(K, name="k_cond") * dot(grad(u), grad(v)) * dx + C_UFL * u * v * dx
     fsrc = source_function(space, xd)
     # THE VOLUME LOAD ALONE, kept under its own name.  The Neumann branch below
     # adds the partner's interface term into `b_form`; the flux recovery
@@ -497,8 +494,13 @@ def main():
     b_form = b_vol
 # ── SOLVE ─ openPASO DOES NOT SERVE THIS ─ end
 
-    imp = read_imports()
+    imp = read_imports() if COUPLED else None         # the n = 1 case reads no imports
 
+    # Uses: space, xd, outer_mask and outer_value.
+    # Leaves:
+    #   `gd`  the writable dof array of the one discrete function hole 6's DirichletBC imposes, holding the outer data at
+    #     every dof outer_mask marks: the Dirichlet role's lines write the partner's trace into it.
+    # The lines after it stop when the partner's exported coordinates have fewer than three components.
 # ── SOLVE ─ openPASO DOES NOT SERVE THIS ─ begin
     # ── ONE Dirichlet carrier for BOTH the outer faces and (on the Dirichlet
     # side) the interface.  Two overlapping DirichletBCs would leave the RIM of
@@ -513,17 +515,26 @@ def main():
     gd[:] = 0.0
     gd[outer_dofs] = outer_value(xd[0][outer_dofs], xd[1][outer_dofs],
                                  xd[2][outer_dofs])
-
-    ind = None
-    for name in DIRICHLET_FACES:
-        t = face_indicator(x, name)
-        ind = t if ind is None else ind + t
-    iface_ind = conditional(lt(abs(x[AX] - float(IFACE_POS)), EPS), 1.0, 0.0)
 # ── SOLVE ─ openPASO DOES NOT SERVE THIS ─ end
 
-    if SIDE == "dirichlet":
+    # ── THE HELD OUTER FACES AND THE INTERFACE, AS THE FORM READS THEM (served) ─ keep this block. ind is the sum of
+    #    the 0/1 indicators of the outer faces the outer data hold (DIRICHLET_FACES), None where none is held; iface_ind
+    #    the indicator of the interface plane (None in the n = 1 case, which has none); both written on x at the
+    #    coordinate identity EPS. They are the outer data's and the interface's, so they are served here, and no
+    #    hole defines them.
+    ind = None
+    for _f in DIRICHLET_FACES:
+        _a = AXN.index(_f[0])
+        _t = conditional(lt(abs(x[_a] - float(HI[_a] if _f[1] == "1" else LO[_a])), EPS), 1.0, 0.0)
+        ind = _t if ind is None else ind + _t
+    iface_ind = (conditional(lt(abs(x[AX] - float(IFACE_POS)), EPS), 1.0, 0.0)
+                 if COUPLED else None)             # the n = 1 case has no interface plane
+
+    if not COUPLED:
+        pass                                          # the n = 1 case: no partner, nothing applied at an interface
+    elif SIDE == "dirichlet":
         free = iface_dofs[~edge]
-        gd[free] = resample_plane(imp, "values", T_INIT, pts[~edge])
+        gd[free] = resample_plane(imp, "values", T_INIT, pts, iface_cells)[~edge]
         ind = iface_ind if ind is None else ind + iface_ind
     else:
         # APPLY the partner's number UNCHANGED: + int_Gamma g v ds  (see the
@@ -534,11 +545,22 @@ def main():
         gflx = space.interpolate(0, name="iface_flux")
         gf = gflx.as_numpy
         gf[:] = 0.0
-        q_in = resample_plane(imp, "normal_fluxes", Q_INIT, pts)
+        q_in = resample_plane(imp, "normal_fluxes", Q_INIT, pts, iface_cells)
         gf[iface_dofs] = q_in
         b_form = b_form + conditional(lt(abs(x[AX] - float(IFACE_POS)), EPS),
                                       gflx * v, 0.0) * ds
 
+    # Uses: a_form, b_form, space, the discrete function whose dofs gd holds, and ind (the held faces' indicators
+    #   summed, with the interface's on the Dirichlet role, None where nothing is held).
+    # Leaves:
+    #   `scheme`  the scheme solved with, its one DirichletBC holding that discrete function where ind is above 0.5:
+    #     the served lines read which dofs it holds, its dirichletBlocks.
+    #   `uh`  the solved temperature, a discrete function of space.
+    # The lines after it stop when a node is held or free otherwise than the data say, or held at another value than the
+    # outer data there, when a value of the solved field is not finite, when an exported value or flux is not finite,
+    # when on the Neumann role the recovered interface load is zero in floating point at every interface node no outer
+    # value holds, while the import's own load there is not, when on the Dirichlet role the exported flux is the
+    # partner's array negated, bit for bit, or when the export's coordinates are empty.
 # ── SOLVE ─ openPASO DOES NOT SERVE THIS ─ begin
     if ind is None:
         sys.exit("no Dirichlet condition anywhere: a pure-Neumann conduction "
@@ -546,16 +568,43 @@ def main():
                  "constant offset with no error raised")
     bcs = [DirichletBC(space, gdir, conditional(gt(ind, 0.5), 1, 0))]
 
-    scheme = galerkin([a_form == b_form] + bcs, solver="cg")
+    # THE SOLVE IS DIRECT (SuiteSparse UMFPACK): a Krylov solve at dune-fem's default tolerance, which no declaration states,
+    # left the elastic side's exact Q2 traction 4.9e-9 off (17 times the readiness check's bound; a direct solve: 4.9e-15)
+    scheme = galerkin([a_form == b_form] + bcs, solver=("suitesparse", "umfpack"))
     uh = space.interpolate(0, name="temperature")
     scheme.solve(target=uh)
 # ── SOLVE ─ openPASO DOES NOT SERVE THIS ─ end
+    # WHAT THE SOLVE HOLDS IS WHAT THE DATA SAY (openpaso_interface.held_boundary_reason, one rule for every field held
+    #   on outer data config.json states): a node is held when it lies on a piece that is held, and free otherwise. An
+    #   outer piece the outer data hold is held, with its corners and with an end of the interface on it; the interface
+    #   is held on the Dirichlet role and free on the Neumann role; a node that lies only on pieces the outer data state
+    #   natural, or inside the domain, is free. Every component of a vector field follows its node's piece. With no
+    #   interface declared (the n = 1 case) every piece of the boundary is an outer piece. Read here, after the hole
+    #   that builds the scheme and solves, and before anything is recovered, exported or written, from the scheme
+    #   itself: DUNE-fem keeps the dofs a scheme's DirichletBCs hold in scheme.dirichletBlocks, one block per node with
+    #   one entry per component, above 0 where held (measured on dune-fem 2.12.0: there from the scheme's construction
+    #   on, the same after the solve; a scheme with no DirichletBC has none), and a held dof carries the value the
+    #   solved field has there. Held values are imposed values: a dof held on an outer face carries that face's data at
+    #   its own point, to the floating-point zero.
+    from openpaso_interface import held_boundary_reason
+    _blk = getattr(scheme, "dirichletBlocks", None)
+    _why = held_boundary_reason(xd.T, [[_c > 0 for _c in _b] for _b in _blk] if _blk is not None
+                                else [[False]] * xd.shape[1], OUTER, ((X0, X1), (Y0, Y1), (Z0, Z1)), TOL, _GAMMA,
+                                SIDE == "dirichlet", values=np.asarray(uh.as_numpy, float), cfg=_cfg)
+    if _why:
+        raise SystemExit(f"OUTER BOUNDARY: {_why}. A held dof is one a DirichletBC of your scheme holds "
+                         f"(scheme.dirichletBlocks): its DirichletBCs must hold exactly the faces the outer data hold"
+                         + (", and the interface" if COUPLED and SIDE == "dirichlet" else
+                            ", and not the interface" if COUPLED else "") + ". Nothing was exported or written.")
+    from openpaso_interface import refuse_non_finite
+    # served: a solved field that is not finite stops every side here, with one code too
+    refuse_non_finite(uh.as_numpy)
 
-    # w_i = int_Gamma phi_i ds — FACE AREAS in 3-D, and this assembly is why
-    # this file does not have to know that: `v*ds` restricted to the interface
-    # IS the integral, whatever the cell shape.
-    wfun = assemble(conditional(lt(abs(x[AX] - float(IFACE_POS)), EPS), v, 0.0) * ds)
-    w = np.array(wfun.as_numpy)[iface_dofs]
+    # w_i = int_Gamma phi_i ds, for the print's area = w.sum(): `v*ds`
+    # restricted to the interface IS the integral, whatever the cell shape.
+    if COUPLED:
+        wfun = assemble(conditional(lt(abs(x[AX] - float(IFACE_POS)), EPS), v, 0.0) * ds)
+        w = np.array(wfun.as_numpy)[iface_dofs]
 
     # THE UNCONSTRAINED RESIDUAL r = A u_h - b_vol, assembled ONCE: BOTH sides'
     # interface flux and BOTH sides' conservation check are the same vector read
@@ -573,20 +622,17 @@ def main():
     # WHY NOT AN L2 PROJECTION OF THE GRADIENT.  The gradient of a Q1/P1
     # solution is only O(h) accurate ON the boundary — the superconvergence
     # points are interior — and the boundary trace is exactly what the coupling
-    # reads.  Measured against the manufactured solution, a projection converges
-    # at ~1 while this recovery converges at ~2.
+    # reads.  This recovery is second order there, the rim included (THE ORDER,
+    # below).
     #
     # From  a(u,v) - (f,v) = int_dOmega (K grad u . n) v ds
     #                      = -int_Gamma qn v ds
     # it follows that for every basis function phi_i on the interface
     #     int_Gamma qn phi_i ds = -r_i,   r = A u_h - b_vol
-    # with r the UNCONSTRAINED residual assembled just above.  Dividing by the
-    # FACE-AREA weight w_i turns the functional into a density the partner can
-    # interpolate pointwise.
+    # with r the UNCONSTRAINED residual assembled just above; the export is the
+    # density whose functional this is (M qn = -r, M the face's mass).
     #
-    # THE LOAD IS THE VOLUME ONE, AND THAT IS THE WHOLE DIFFERENCE.  An earlier
-    # version used this reaction on the Dirichlet side only and an L2-projected
-    # gradient on the Neumann side, reasoning that the Neumann interface dofs
+    # THE LOAD IS THE VOLUME ONE, AND THAT IS THE WHOLE DIFFERENCE.  Using this reaction on the Dirichlet side only and an L2-projected gradient on the Neumann side rests on the reasoning that the Neumann interface dofs
     # are free, so r comes out ~0 there.  That holds only when the residual is
     # taken against a load that ALREADY CONTAINS the interface term.  Against
     # b_vol those same free rows carry exactly the interface functional the
@@ -598,75 +644,44 @@ def main():
     # WHAT IS MEASURED, AND WHAT IS ONLY ALGEBRA. Handing the NEUMANN side a
     # flux and asking for it back is an ASSEMBLY IDENTITY, not a convergence
     # test: on free interface rows r = A u - b_vol IS M_Gamma g, so the export
-    # is -(M_Gamma g)/(M_Gamma 1) and its offset from -g is -(h^2/6) g''(y) for
-    # ANY correct assembly of ANY equation. The "order 2.00" that used to stand
-    # here was read off that fixture; it is a property of the P1 boundary mass
-    # matrix, not of this code — a bare NumPy mass matrix reproduces the same
-    # numbers with no PDE, no solver and no material in it. That fixture is
-    # kept (tests/test_interface_flux_recovery.py) for what it really tests:
+    # is the L2 projection of -g onto the trace space for ANY correct assembly
+    # of ANY equation: no evidence of an order. That fixture is kept (tests/test_interface_flux_recovery.py) for what it really tests:
     # sign convention, interface weight, facet set, blocked dofs.
     #
     # THE ORDER is measured on the DIRICHLET side against an ANALYTIC interface
-    # flux the participant is never handed
-    # (tests/test_interface_flux_converges_to_a_known_exact_flux.py). FEniCSx,
-    # the 2-D version of this same formulation, 8/16/32/64 uniform meshes, max
-    # error over interior interface nodes:
-    #   2.889e-01  7.243e-02  1.814e-02  4.556e-03   ORDER 1.996 1.998 1.993
-    # and only first order (1.10, 1.06, 1.04) at the interface ends — in 3-D
-    # that boundary is the whole rim, handled by the edge guard below. There is
-    # NO 3-D measurement of this order, and none is claimed here.
+    # flux the participant is never handed: this file on the MEASURED block's
+    # problem, handed the exact trace on a matching partner lattice, Q1,
+    # m = 8/16/32, max error over every interface node, the rim included:
+    #   8.289e-02  2.064e-02  5.143e-03   ORDER 2.01 2.01
     #
-    # THE RETIRED L2-PROJECTED GRADIENT, in the norms it was measured in: order
-    # ~1 in the interior AWAY FROM THE ENDS (0.93), 0.50 in rms, and
-    # non-convergent in the max norm that includes the near-end nodes, where it
-    # stalls at 2.6 against a true flux of size 2 to 5. It was written up as a
-    # flat "order 0.00, it never converges", which was true of one norm only.
+    # THE RETIRED L2-PROJECTED GRADIENT was about first order away from the
+    # ends and did not converge in a max norm that includes the near-end nodes.
     # Not re-measured since the branch was deleted.
-    r = rv[iface_dofs]
+    if COUPLED:                                      # the n = 1 case recovers no interface flux
+        r = rv[iface_dofs]
 
-    Q = np.zeros(len(iface_dofs))
-    ok = np.abs(w) > 1e-14 * max(1.0, float(np.max(np.abs(w))))
-    Q[ok] = -r[ok] / w[ok]
-    Q_raw = Q.copy()
+        # THE CONSISTENT DENSITY on the face's lattice: int Q phi_i ds = -r_i at every
+        # interface dof. A rim line lying wholly on an outer Dirichlet face carries that
+        # face's reaction too (BOTH sides: the outer condition wins there): its rows are
+        # dropped, its values the degree-k polynomial through the next k + 1 lines
+        # (openpaso_density.trace_density), on the interface cells above.
+        from openpaso_density import trace_density
+        Q = np.asarray(trace_density([tuple(p) for p in pts], iface_cells, -r, edge))
 
-    # ── THE EDGE GUARD — in 3-D the "corner" is a whole EDGE ────────────────
-    # An interface dof that ALSO lies on an outer Dirichlet face carries the
-    # OUTER reaction as well, so its residual is not this interface's flux.
-    # That is true on BOTH sides: the rim is Dirichlet-constrained whichever
-    # role this subdomain plays, because the outer condition wins there.  In
-    # 2-D the affected set is TWO nodes.  In 3-D the interface is a plane and
-    # it is the entire RIM: 4n of (n+1)^2 dofs — 96 of 625 (15%) at n=24,
-    # against 2 of 25 (8%) in 2-D at the same n.  MEASURED on the manufactured
-    # problem, leaving them raw costs the whole-interface flux its order
-    # outright (0.50 instead of 1.8) and inflates its L2 error by 83x at n=24
-    # (15.6 against 0.188).  They are replaced by the nearest interior
-    # interface dof — nearest in the PLANE, over both coordinates, not along
-    # one of them.
-    suspect = edge | ~ok
-    good = np.where(~suspect)[0]
-    if len(good):
-        gp = pts[good]
-        for i in np.where(suspect)[0]:
-            d = ((gp - pts[i]) ** 2).sum(1)
-            Q[i] = Q[good[int(d.argmin())]]
-    elif suspect.any():
-        print(f"[dune3d {SIDE}] WARNING: every interface dof is also on an "
-              f"outer Dirichlet face; no clean reaction exists anywhere on "
-              f"this interface and the exported flux is the raw one.")
-
-    T = np.array(uh.as_numpy)[iface_dofs]
+        T = np.array(uh.as_numpy)[iface_dofs]
 
     # ── CONSERVATION SELF-CHECK: the discrete divergence theorem ─────────────
     # Summing the unconstrained residual of the FULL system, A u - b_form, over
-    # ALL dofs gives -sum_i (b_form)_i, because sum_i A_ij = int K grad(sum_i
-    # phi_i) . grad phi_j = 0 (the phi_i are a partition of unity).  That
-    # residual vanishes on free rows, so over the CONSTRAINED rows alone
-    #     sum_{fixed} r_i + int_Omega f dOmega + int_Gamma q_applied ds = 0
+    # ALL dofs gives int_Omega c u_h - sum_i (b_form)_i, because sum_i a(phi_i, v)
+    # = int K grad(sum_i phi_i) . grad v + int c (sum_i phi_i) v = int c v (the
+    # phi_i are a partition of unity; c = 0 without a reaction).  That residual
+    # vanishes on free rows, so over the CONSTRAINED rows alone
+    #     sum_{fixed} r_i + int_Omega f dOmega + int_Gamma q_applied ds - int_Omega c u_h dOmega = 0
     # exactly, at round-off, for ANY mesh — the interface term being present
     # only on the Neumann side (on the Dirichlet side those rows are themselves
     # fixed and already counted).  It is not a discretisation check: it fails
-    # only if the flux was applied with the wrong sign or magnitude, if the
-    # area weights are wrong, or if the load was never assembled.
+    # only if the flux was applied with the wrong sign or magnitude, or if the
+    # load was never assembled.
     #
     # `rv` above is taken against the VOLUME load, which is what makes the flux
     # recovery work on both sides, so the applied interface load has to be put
@@ -675,42 +690,46 @@ def main():
     # that also carries part of that load.  On the Dirichlet side there is no
     # interface term and `gvec` is zero, so this is the same statement as ever.
     gvec = np.zeros_like(rv)
-    if SIDE != "dirichlet":
+    if COUPLED and SIDE != "dirichlet":
         gvec = np.array(assemble(
             conditional(lt(abs(x[AX] - float(IFACE_POS)), EPS), gflx * v, 0.0)
             * ds).as_numpy)
     fixed = outer_mask.copy()
-    if SIDE == "dirichlet":
+    if COUPLED and SIDE == "dirichlet":
         fixed[iface_dofs] = True
     react = float((rv - gvec)[fixed].sum())
-    load_vol = float(np.array(assemble(b_vol).as_numpy).sum())
+    bvol = np.array(assemble(b_vol).as_numpy)
+    load_vol = float(bvol.sum())
     load_if = float(gvec.sum())
-    imb = abs(react + load_vol + load_if)
-    scale = max(abs(react), abs(load_vol), abs(load_if))
-    # With no volumetric source and no applied interface flux every term in the
-    # identity is separately zero — heat may still be FLOWING, but it flows in
-    # and out through Dirichlet faces whose reactions cancel — so the identity
-    # reads 0 = 0 and proves nothing.  A RATIO of round-off to round-off is
-    # O(1) while meaning nothing, so say so instead of printing a 1.0 that
-    # reads as a 100% conservation error.
-    if scale <= 1e-10 * K * max(1.0, float(np.max(np.abs(T)))) * float(np.max(LEN)):
-        bal = (f"balance trivially satisfied (no source and no applied "
-               f"interface flux: the identity reads 0 = 0 and proves nothing "
+    load_c = float(np.array(assemble(C_UFL * uh * v * dx).as_numpy).sum())   # int c u_h: the reaction's share
+    imb = abs(react + load_vol + load_if - load_c)
+    scale = max(abs(react), abs(load_vol), abs(load_if), abs(load_c))
+    # With no volumetric source, no applied interface flux and no reaction (all data
+    # zero: no number decides it) the identity has no load term — heat may still be
+    # FLOWING, but it flows in and out through Dirichlet faces whose reactions cancel —
+    # so it reads 0 = 0 and proves nothing about the coupling.  The RATIO is then
+    # |imbalance| / |imbalance| = 1 while meaning nothing, so say so instead of
+    # printing a 1.0 that reads as a 100% conservation error.
+    if not np.any(bvol) and not np.any(gvec) and load_c == 0.0:
+        bal = (f"balance trivially satisfied (no source, no applied "
+               f"interface flux and no reaction: the identity reads 0 = 0 and proves nothing "
                f"about the coupling; |imbalance|={imb:.3e})")
     else:
         bal = f"balance {imb:.3e} abs / {imb / scale:.3e} rel"
 
-    print(f"[dune3d {SIDE}] interface n={len(iface_dofs)} area={w.sum():.6g} "
-          f"edge_dofs={int(edge.sum())} T=[{T.min():.6g},{T.max():.6g}] "
-          f"q=[{Q.min():.6g},{Q.max():.6g}] {bal}")
+    if COUPLED:
+        print(f"[dune3d {SIDE}] interface n={len(iface_dofs)} area={w.sum():.6g} "
+              f"edge_dofs={int(edge.sum())} T=[{T.min():.6g},{T.max():.6g}] "
+              f"q=[{Q.min():.6g},{Q.max():.6g}] {bal}")
+    else:
+        print(f"[dune3d] {bal}")
 
     # THE RUN-LOG CONTRACT LINE: `NDOF = <integer>` on a line of its OWN.
     # The audit reads that exact shape, and they read it PER
     # LEVEL: it is how anyone checking the result tells a refined mesh from the same mesh run
     # three times. A number inside a prose sentence does not count, and a
-    # wrong number is worse than none -- one coupled run that was right in
-    # every other respect reported NDOF = 1 at all three levels, and its
-    # refined mesh could not be told from an unrefined one.
+    # wrong number is worse than none: an NDOF that is the same at every level
+    # cannot tell a refined mesh from an unrefined one.
     try:
         print(f"\nNDOF = {int(len(np.array(uh.as_numpy)))}")
     except Exception as _ndof_exc:
@@ -729,20 +748,28 @@ def main():
         _uh = np.array(uh.as_numpy)
         with open(f"field_level{LEVEL}.csv", "w") as _f:
             _f.write("x,y,z,u\n")
+            from openpaso_interface import number_format   # the digits config.json declares (17 where none)
+            _num = number_format(_cfg.get("print_digits"))
             for _i in range(len(_uh)):
-                _f.write(f"{float(xd[0][_i]):.11e},{float(xd[1][_i]):.11e},"
-                         f"{float(xd[2][_i]):.11e},{float(_uh[_i]):.11e}\n")
-        with open(f"interface_level{LEVEL}.csv", "w") as _f:
-            _f.write("x,y,z,u,qn\n")
-            for _p, _t, _q in zip(pts3, T, Q):
-                _f.write(f"{float(_p[0]):.11e},{float(_p[1]):.11e},{float(_p[2]):.11e},"
-                         f"{float(_t):.11e},{float(_q):.11e}\n")
+                _f.write(f"{_num(xd[0][_i])},{_num(xd[1][_i])},{_num(xd[2][_i])},{_num(_uh[_i])}\n")
+        # THE LEVEL'S CELLS (cells_level<k>.json beside the field file): every element, its dofs (the rows of the
+        # field file) in VTK order
+        from openpaso_interface import OwnElements3D, write_cells, write_side_interface_3d
+        write_cells(f"cells_level{LEVEL}.json", own_cells, DEGREE)
+        # THE INTERFACE FILE (the contract): this side's own trace and own outward conormal flux at the
+        # interface points (config.json "interface_points", else every node of its interface faces), each from an
+        # element of its own grid containing the point -- not the flux it exports.
+        if COUPLED:                                   # the n = 1 case has no interface file
+            write_side_interface_3d(f"interface_level{LEVEL}.csv",
+                                    OwnElements3D(list(zip(*xd)), own_cells, DEGREE),
+                                    [float(_v) for _v in _uh],
+                                    (AX, IFACE_POS, (LO[TAN[0]], HI[TAN[0]]), (LO[TAN[1]], HI[TAN[1]])), _cfg, k=K)
     except Exception as _dump_exc:
         # AND KEEP BOTH FILES OR NEITHER. A dump that failed part-way can leave a
         # truncated file, a whole field file with no interface file, or a file an
         # earlier run wrote, and any of them could be read as this level's result.
-        # So both of this level's files go, whatever they hold.
-        for _partial in (f"field_level{LEVEL}.csv", f"interface_level{LEVEL}.csv"):
+        # So every file of this level goes, whatever it holds.
+        for _partial in (f"field_level{LEVEL}.csv", f"cells_level{LEVEL}.json", f"interface_level{LEVEL}.csv"):
             try:
                 Path(_partial).unlink(missing_ok=True)
             except OSError:
@@ -755,11 +782,15 @@ def main():
     #    check above. That one tests the discrete divergence theorem, and it says
     #    so itself when there is no source and no applied load: the identity
     #    reads 0 = 0 and proves nothing. So it passes exactly the case this
-    #    catches -- a Neumann side whose imported load never entered the
-    #    assembled system, which returns the no-load answer and a flux of ~0
-    #    against a nonzero partner. Also a non-finite field, and a flux that is
+    #    catches -- a Neumann side whose recovered load is zero in floating
+    #    point where one was imported: the no-load answer and a flux of ~0.
+    #    Also a non-finite field, and a flux that is
     #    the partner's array negated rather than recovered from this side's own
     #    system.
+    if not COUPLED:                                   # the n = 1 case: nothing is exported
+        print(NO_INTERFACE)
+        return {"gridView": gridView, "space": space, "uh": uh, "x": x,
+                "imbalance": imb, "imbalance_rel": imb / scale if scale > 0 else 0.0}
     _chk_vals = np.asarray(T, float).ravel()
     _chk_flux = np.asarray(Q, float).ravel()
     if not (np.isfinite(_chk_vals).all() and np.isfinite(_chk_flux).all()):
@@ -771,13 +802,60 @@ def main():
     _chk_qin = (np.concatenate([np.asarray(_d.get("normal_fluxes") or [], float).ravel()
                                 for _d in _chk_imp.values()])
                 if _chk_imp else np.zeros(0))
-    if SIDE == "neumann" and _chk_qin.size and np.abs(_chk_qin).max() > 0 \
-            and np.abs(_chk_flux).max() < 1e-9 * np.abs(_chk_qin).max():
-        raise SystemExit("EXPORT SELF-CHECK: the recovered interface flux is ~0 "
-                         "against a nonzero imported flux: the imported load "
-                         "never entered the assembled system (the facet term / "
-                         "boundary condition that integrates it is missing). "
-                         "Fix the application; do not couple on")
+    # THE IMPORTED LOAD ENTERED THE SYSTEM. A COMPUTED residual is zero when |r_i| <= REL_FLOOR (|A||u| + |b|)_i, the
+    # scale of a computed residual (Higham 2002, the componentwise bound for a computed residual; REL_FLOOR openPASO's
+    # floating-point zero): its round-off scales with |A||u|, not with the flux. On the interface rows no outer value
+    # holds, r = A u - b_vol is the load the import made there. Zero at every such row, while the import's own load on
+    # this side's interface cells, int g phi_i ds, is not zero by the same rule: A u equals the volume load there, and
+    # the stop says what its vectors show (one measured cause: an interface measure covering no facet). An import
+    # whose own load is zero by that rule cannot be told from round-off, and nothing is said (measured: a flux of
+    # 1e-15).
+    def _face_load(P, cells, q):
+        """int g_h phi_i dA at every interface node of a plane interface: g_h the function of the nodal values q on this
+        side's own interface cells (index lists into P, the nodes' two in-plane coordinates): P1 triangles (3 nodes,
+        exactly), or axis-aligned quadrilaterals of (k + 1)^2 nodes, phi_i the tensor-product Lagrange basis on the
+        cell's node lattice (a node's lattice index its position in the cell's box), by the cell's (k + 1) x (k + 1)-point
+        Gauss rule (exact: the integrand has degree 2k in each direction)."""
+        P, q = np.asarray(P, float), np.asarray(q, float)
+        f = np.zeros_like(q)
+        for c in cells:
+            c = np.asarray(c, int)
+            if len(c) == 3:                              # a P1 triangle: int g_h phi_i = |T| (2 g_i + g_j + g_k) / 12
+                e1, e2 = P[c[1]] - P[c[0]], P[c[2]] - P[c[0]]
+                f[c] += 0.5 * abs(e1[0] * e2[1] - e1[1] * e2[0]) * (q[c] + q[c].sum(axis=0)) / 12.0
+                continue
+            X, k = P[c], int(round(len(c) ** 0.5)) - 1
+            lo_, hi_ = X.min(axis=0), X.max(axis=0)
+            ij = np.rint((X - lo_) / (hi_ - lo_) * k).astype(int)
+            xg, wg = np.polynomial.legendre.leggauss(k + 1)
+            tg, ref = 0.5 * (xg + 1.0), np.linspace(0.0, 1.0, k + 1)
+            L1 = np.array([np.prod([(tg - ref[m]) / (ref[a] - ref[m]) for m in range(k + 1) if m != a], axis=0)
+                           for a in range(k + 1)])
+            phi = np.einsum("ap,bq->abpq", L1, L1)[ij[:, 0], ij[:, 1]].reshape(len(c), -1)
+            wq = np.outer(0.5 * wg, 0.5 * wg).ravel() * float(np.prod(hi_ - lo_))
+            gq = phi.T @ q[c]
+            f[c] += phi @ (gq * wq.reshape(-1, *([1] * (gq.ndim - 1))))
+        return f
+
+
+    if SIDE == "neumann" and _chk_qin.size:
+        from openpaso_interface import REL_FLOOR
+        from dune.fem.operator import linear as _chk_linear
+        _chk_A = _chk_linear(op_free)                 # the unconstrained operator op_free applies, assembled
+        op_free.jacobian(uh, _chk_A)
+        _chk_on = np.where(~np.asarray(edge, bool))[0]          # the interface dofs no outer value holds
+        _chk_ids = np.asarray(iface_dofs, int)[_chk_on]
+        _chk_zr = REL_FLOOR * (abs(_chk_A.as_numpy) @ np.abs(np.asarray(uh.as_numpy, float))
+                               + np.abs(np.asarray(assemble(b_vol).as_numpy, float)))[_chk_ids]
+        _chk_ri = np.abs(np.asarray(rv, float)[_chk_ids])
+        _chk_fi = np.abs(_face_load(pts, iface_cells, q_in)[_chk_on])
+        if _chk_on.size and (_chk_ri <= _chk_zr).all() and (_chk_fi > _chk_zr).any():
+            _chk_x, _chk_y = float(_chk_ri.max()), float(_chk_fi.max())   # magnitudes
+            raise SystemExit(f"EXPORT SELF-CHECK: the recovered interface flux is zero in floating point: r = A u - b_vol is "
+                             f"within its floating-point zero, REL_FLOOR (|A||u| + |b_vol|), at the "
+                             f"{_chk_on.size} interface nodes no outer value holds (|r_i| at most {_chk_x:.1e}), while the "
+                             f"imported flux makes a load int g phi_i ds there of up to {_chk_y:.1e}, above that zero: at "
+                             f"those nodes A u equals the volume load b_vol. Do not couple on")
     if SIDE == "dirichlet" and _chk_qin.shape == _chk_flux.shape and _chk_flux.size \
             and np.array_equal(_chk_flux, -_chk_qin):
         raise SystemExit("EXPORT SELF-CHECK: the exported flux is the partner's "
@@ -785,17 +863,21 @@ def main():
                          "from this side's own assembled system")
 
     # exports.json LAST: the driver takes its existence as proof of success.
-    Path("exports.json").write_text(json.dumps({
+    from openpaso_interface import refuse_empty_interface
+    Path("exports.json").write_text(json.dumps(refuse_empty_interface({
         "field_name": "temperature",
+        "degree": DEGREE,               # the trace's Lagrange degree along the interface
         "n_points": int(len(iface_dofs)),
         "coordinates": [[float(p[0]), float(p[1]), float(p[2])] for p in pts3],
+        "cells": iface_cells,           # the interface cells: node index lists into `coordinates`
+        "cell_dim": 2,                  # face cells: the plane interface of a 3-D side
         "values": [float(t) for t in T],
         "normal_fluxes": [float(q) for q in Q],
-    }, indent=2))
+    }), indent=2))
 
     return {"gridView": gridView, "space": space, "uh": uh, "x": x,
             "iface_dofs": iface_dofs, "coords": pts3, "pts": pts,
-            "weights": w, "T": T, "q": Q, "q_raw": Q_raw, "edge": edge,
+            "weights": w, "T": T, "q": Q, "edge": edge,
             "imbalance": imb, "imbalance_rel": imb / scale if scale > 0 else 0.0}
 
 

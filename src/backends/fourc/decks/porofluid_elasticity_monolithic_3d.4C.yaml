@@ -1,6 +1,8 @@
+# Settings kept as written (not problem values; each decides how 4C solves, never the problem): THETA 1 and theta 1 (One-Step-Theta with theta = 1: backward Euler; theta = 1/2 would be Crank-Nicolson, Crank & Nicolson 1947); coupling_scheme twoway_monolithic; the nonlinear_solver's global_tolerance entries (the Newton stops); SOLVER 1 UMFPACK (a direct solve).
+# Structure, not problem values: MAT 125's VALUE 1 is the single phase's relative permeability, 1 by definition; the VOL PORO DIRICH VAL 1 scales FUNCT1, the prescribed pressure history; PROBLEM SIZE counts the mesh's elements and nodes; MATERIALS is structure; initial_condition by_function with function_id 2 (the porous fluid) and the Velocity INITIAL FIELD condition on DVOL 1 (every node) name the FUNCTs that hold the initial state (values); the structure's initial displacement is its reference configuration: this coupling reads no INITIALDISP (measured: a nonzero one changed no output).
 TITLE:
   - "Pressure-based porous-media flow coupled monolithically to an elastic"
-  - "solid skeleton, on a single HEX27 element. One fluid phase."
+  - "solid skeleton, on HEX27 elements. One fluid phase."
   - "NOTE: 4C's own RESULT DESCRIPTION block is deliberately absent. That"
   - "block is how a 4C regression deck asserts expected nodal values, and"
   - "shipping it would hand you the answer for this exact configuration."
@@ -14,10 +16,10 @@ STRUCTURAL DYNAMIC:
 STRUCTURAL DYNAMIC/ONESTEPTHETA:
   THETA: 1
 porofluid_elasticity_dynamic:
-  total_simulation_time: 2.5
+  total_simulation_time: <end_time>
   time_integration:
-    number_of_time_steps: 25
-    time_step_size: 0.1
+    number_of_time_steps: <number_of_steps>
+    time_step_size: <timestep>
     theta: 1
   coupling_scheme: twoway_monolithic
 porofluid_elasticity_dynamic/monolithic:
@@ -29,7 +31,8 @@ porofluid_elasticity_dynamic/monolithic:
       global_tolerance: 1e-06
 porofluid_dynamic:
   initial_condition:
-    type: zero
+    type: by_function
+    function_id: 2
 SOLVER 1:
   SOLVER: "UMFPACK"
   NAME: "Solver"
@@ -37,14 +40,14 @@ MATERIALS:
   - MAT: 1
     MAT_FluidPoroMultiPhase:
       LOCAL: false
-      PERMEABILITY: 0.001
+      PERMEABILITY: <porofluid_permeability>
       NUMMAT: 1
       MATIDS: [12]
       NUMFLUIDPHASES_IN_MULTIPHASEPORESPACE: 1
   - MAT: 12
     MAT_FluidPoroSinglePhase:
       DENSITYLAWID: 122
-      DENSITY: 1e-09
+      DENSITY: <fluid_phase_density>
       RELPERMEABILITYLAWID: 125
       VISCOSITY_LAW_ID: 124
       DOFTYPEID: 121
@@ -53,12 +56,12 @@ MATERIALS:
       PHASELAWID: 123
   - MAT: 122
     MAT_PoroDensityLawExp:
-      BULKMODULUS: 1e+12
+      BULKMODULUS: <fluid_density_law_bulkmodulus>
   - MAT: 123
     MAT_PhaseLawConstraint: {}
   - MAT: 124
     MAT_FluidPoroViscosityLawConstant:
-      VALUE: 1.5e-08
+      VALUE: <fluid_viscosity_law_value>
   - MAT: 125
     MAT_FluidPoroRelPermeabilityLawConstant:
       VALUE: 1
@@ -66,18 +69,18 @@ MATERIALS:
     MAT_StructPoro:
       MATID: 3
       POROLAWID: 4
-      INITPOROSITY: 0.4
+      INITPOROSITY: <poro_initporosity>
   - MAT: 3
     MAT_Struct_StVenantKirchhoff:
-      YOUNG: 10
-      NUE: 0.35
-      DENS: 1e-06
+      YOUNG: <skeleton_young>
+      NUE: <skeleton_nue>
+      DENS: <skeleton_dens>
   - MAT: 4
     MAT_PoroLawDensityDependent:
       DENSITYLAWID: 5
   - MAT: 5
     MAT_PoroDensityLawExp:
-      BULKMODULUS: 1e+16
+      BULKMODULUS: <skeleton_density_law_bulkmodulus>
 CLONING MATERIAL MAP:
   - SRC_FIELD: "structure"
     SRC_MAT: 2
@@ -85,7 +88,17 @@ CLONING MATERIAL MAP:
     TAR_MAT: 1
 FUNCT1:
   - COMPONENT: 0
-    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "2.5e-1*(1-cos(pi*t*0.4))"
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<pressure_history>"
+FUNCT2:
+  - COMPONENT: 0
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<porofluid_initial_0>"
+FUNCT3:
+  - COMPONENT: 0
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_velocity_x>"
+  - COMPONENT: 1
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_velocity_y>"
+  - COMPONENT: 2
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_velocity_z>"
 DESIGN VOL PORO DIRICH CONDITIONS:
   - E: 1
     NUMDOF: 1
@@ -96,87 +109,26 @@ DESIGN SURF DIRICH CONDITIONS:
   - E: 1
     NUMDOF: 3
     ONOFF: [1, 1, 1]
-    VAL: [0, 0, 0]
+    VAL: [<base_displacement_x>, <base_displacement_y>, <base_displacement_z>]
     FUNCT: [0, 0, 0]
 PROBLEM SIZE:
-  ELEMENTS: 1
-  NODES: 27
+  ELEMENTS: <number_of_elements>
+  NODES: <number_of_nodes>
   MATERIALS: 9999
+# the structure's initial velocity (FUNCT holds it, a value) on the set of every structure node
+DESIGN VOL INITIAL FIELD CONDITIONS:
+  - E: 1
+    FIELD: "Velocity"
+    FUNCT: 3
 DSURF-NODE TOPOLOGY:
-  - "NODE 4 DSURFACE 1"
-  - "NODE 1 DSURFACE 1"
-  - "NODE 25 DSURFACE 1"
-  - "NODE 16 DSURFACE 1"
-  - "NODE 3 DSURFACE 1"
-  - "NODE 20 DSURFACE 1"
-  - "NODE 13 DSURFACE 1"
-  - "NODE 2 DSURFACE 1"
-  - "NODE 12 DSURFACE 1"
-  - "NODE 15 DSURFACE 2"
-  - "NODE 5 DSURFACE 2"
-  - "NODE 23 DSURFACE 2"
-  - "NODE 10 DSURFACE 2"
-  - "NODE 18 DSURFACE 2"
-  - "NODE 14 DSURFACE 2"
-  - "NODE 8 DSURFACE 2"
-  - "NODE 7 DSURFACE 2"
-  - "NODE 6 DSURFACE 2"
+  # one line per node of each set, "NODE i DSURFACE k"
+  <dsurf_topology>
 DVOL-NODE TOPOLOGY:
-  - "NODE 1 DVOL 1"
-  - "NODE 2 DVOL 1"
-  - "NODE 3 DVOL 1"
-  - "NODE 4 DVOL 1"
-  - "NODE 5 DVOL 1"
-  - "NODE 6 DVOL 1"
-  - "NODE 7 DVOL 1"
-  - "NODE 8 DVOL 1"
-  - "NODE 9 DVOL 1"
-  - "NODE 10 DVOL 1"
-  - "NODE 11 DVOL 1"
-  - "NODE 12 DVOL 1"
-  - "NODE 13 DVOL 1"
-  - "NODE 14 DVOL 1"
-  - "NODE 15 DVOL 1"
-  - "NODE 16 DVOL 1"
-  - "NODE 17 DVOL 1"
-  - "NODE 18 DVOL 1"
-  - "NODE 19 DVOL 1"
-  - "NODE 20 DVOL 1"
-  - "NODE 21 DVOL 1"
-  - "NODE 22 DVOL 1"
-  - "NODE 23 DVOL 1"
-  - "NODE 24 DVOL 1"
-  - "NODE 25 DVOL 1"
-  - "NODE 26 DVOL 1"
-  - "NODE 27 DVOL 1"
+  # one line per node of each set, "NODE i DVOL k"
+  <dvol_topology>
 NODE COORDS:
-  - "NODE 1 COORD 0.0 0.0 0.0"
-  - "NODE 2 COORD 0.0 1.0 0.0"
-  - "NODE 3 COORD 0.0 0.0 1.0"
-  - "NODE 4 COORD 0.0 1.0 1.0"
-  - "NODE 5 COORD 1.0 0.0 0.0"
-  - "NODE 6 COORD 1.0 1.0 0.0"
-  - "NODE 7 COORD 1.0 0.0 1.0"
-  - "NODE 8 COORD 1.0 1.0 1.0"
-  - "NODE 9 COORD 0.5 0.0 0.0"
-  - "NODE 10 COORD 1.0 0.5 0.0"
-  - "NODE 11 COORD 0.5 1.0 0.0"
-  - "NODE 12 COORD 0.0 0.5 0.0"
-  - "NODE 13 COORD 0.0 0.0 0.5"
-  - "NODE 14 COORD 1.0 0.0 0.5"
-  - "NODE 15 COORD 1.0 1.0 0.5"
-  - "NODE 16 COORD 0.0 1.0 0.5"
-  - "NODE 17 COORD 0.5 0.0 1.0"
-  - "NODE 18 COORD 1.0 0.5 1.0"
-  - "NODE 19 COORD 0.5 1.0 1.0"
-  - "NODE 20 COORD 0.0 0.5 1.0"
-  - "NODE 21 COORD 0.5 0.5 0.0"
-  - "NODE 22 COORD 0.5 0.0 0.5"
-  - "NODE 23 COORD 1.0 0.5 0.5"
-  - "NODE 24 COORD 0.5 1.0 0.5"
-  - "NODE 25 COORD 0.0 0.5 0.5"
-  - "NODE 26 COORD 0.5 0.5 1.0"
-  - "NODE 27 COORD 0.5 0.5 0.5"
+  # one line per node, "NODE i COORD x y z"
+  <node_coordinates>
 STRUCTURE ELEMENTS:
-  - "1 SOLIDPORO_PRESSURE_BASED HEX27 1 5 6 2 3 7 8 4 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25
-    26 27 MAT 2 KINEM nonlinear"
+  # one line per element, "e SOLIDPORO_PRESSURE_BASED HEX27 n1 .. n27 MAT 2 KINEM nonlinear"
+  <structure_elements>

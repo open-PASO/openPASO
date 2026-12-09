@@ -1,14 +1,24 @@
 """DUNE-fem adaptive Poisson generators and knowledge."""
 
+from ..._placeholders import as_float, setting, value as _v
+
 
 def _adaptive_poisson_2d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values for your specific problem.
+    """FORMAT TEMPLATE — every problem value is a SET_<name> placeholder unless params give it; determine each one for your specific problem.
 
     h-adaptive Poisson with residual-based error estimator."""
-    order = params.get("order", 1)
-    max_level = params.get("max_refinement_level", 8)
-    tol = params.get("tolerance", 1e-6)
-    n_adapt_steps = params.get("adapt_steps", 10)
+    order = _v(params, "order")
+    # settings (not problem values): max_level and tol are read for callers that pass them and enter no text;
+    # n_adapt_steps is the number of solve-mark-refine cycles, it decides when the adaptive loop stops
+    max_level = setting(params, "max_refinement_level", 8)
+    tol = setting(params, "tolerance", 1e-6)
+    n_adapt_steps = setting(params, "adapt_steps", 10)
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # domain [0, lx] x [0, ly]
+    nx, ny = _v(params, "nx"), _v(params, "ny")          # cells of the initial grid
+    u_boundary = _v(params, "u_boundary")                # Dirichlet value on the boundary
+    # source: f_in inside the disc |x - (f_xc, f_yc)|^2 < f_r2, f_out outside
+    f_xc, f_yc, f_r2 = _v(params, "f_xc"), _v(params, "f_yc"), _v(params, "f_r2")
+    f_in, f_out = _v(params, "f_in"), _v(params, "f_out")
     return f'''\
 """Adaptive Poisson: -Δu = f with h-refinement — DUNE-fem (ALUGrid)"""
 import dune.fem
@@ -29,7 +39,7 @@ import json
 # PLAIN ALUGrid leaf view dune.fem.adapt raises "the grid views for all
 # discrete functions need to support adaptivity".
 gridView = adaptiveLeafGridView(
-    aluConformGrid(cartesianDomain([0, 0], [1, 1], [8, 8]), dimgrid=2))
+    aluConformGrid(cartesianDomain([0, 0], [{lx}, {ly}], [{nx}, {ny}]), dimgrid=2))
 
 space = lagrange(gridView, order={order})
 x = SpatialCoordinate(space)
@@ -38,14 +48,14 @@ v = TestFunction(space)
 
 # Source term with sharp feature to drive adaptivity — set for your problem
 f_expr = conditional(
-    lt((x[0]-0.5)**2 + (x[1]-0.5)**2, 0.01),
-    100.0, 1.0
+    lt((x[0]-{f_xc})**2 + (x[1]-{f_yc})**2, {f_r2}),
+    {f_in}, {f_out}
 )
 
 a = dot(grad(u), grad(v)) * dx
 b = f_expr * v * dx
 
-dbc = DirichletBC(space, 0)
+dbc = DirichletBC(space, {u_boundary})
 scheme = galerkin([a == b, dbc], solver="cg")
 uh = space.interpolate(0, name="solution")
 
@@ -166,14 +176,13 @@ KNOWLEDGE = {
             "which ZEROES live discrete functions."),
         "solver": "galerkin scheme on adaptive grid with mark/refine/coarsen cycle",
         "spaces": "lagrange(gridView, order=k) on adaptiveLeafGridView",
-        "mesh": ("ALUGrid (dune-alugrid from PyPI, installed as a "
-                 "dependency of dune-fem) for local h-refinement"),
+        "mesh": "ALUGrid (conda-forge dune-alugrid) for local h-refinement",
         "exit_code_warning": (
             "Adaptive DUNE runs frequently exit 134 AFTER printing "
             "every correct result: the abort happens in ALUGrid "
             "destructors during interpreter teardown, and the "
             "restrict-prolong path (globalRefine(level, uh) on an "
-            "adaptive ALUGrid view) did it on 7 of 7 runs with "
+            "adaptive ALUGrid view) did it on all 7 runs with "
             "byte-identical stdout. Judge such a run by its results "
             "file and by the terminal sentinel line the templates "
             "print, not by the return code."),
@@ -183,7 +192,7 @@ KNOWLEDGE = {
                 "refinement; structuredGrid (YaspGrid) "
                 "supports only GLOBAL refinement. Signal: "
                 "the failure is an AttributeError, not a "
-                "grid diagnostic — measured 2026-08-03, "
+                "grid diagnostic — measured, "
                 "hasattr(structuredGrid(...), 'mark') is "
                 "False, so gridView.mark(...) dies on the "
                 "PYTHON attribute lookup before any grid "
@@ -194,18 +203,10 @@ KNOWLEDGE = {
                 "that local refinement will happen; use "
                 "aluConformGrid / aluCubeGrid / "
                 "aluSimplexGrid for real adaptivity. "
-                "CORRECTED by adversarial audit 2026-08-03: "
-                "an earlier revision of this Signal quoted "
-                "the message 'grid does not support local "
-                "refinement', which occurs NOWHERE under "
-                "site-packages/dune or include/dune, and "
-                "told the reader to switch to 'alucubeGrid' "
-                "or 'alusimplexGrid', neither of which "
-                "exists — the factories are camelCase "
+                "The message 'grid does not support local refinement' occurs NOWHERE under site-packages/dune or include/dune, and neither 'alucubeGrid' nor 'alusimplexGrid' exists — the factories are camelCase "
                 "(hasattr(dune.alugrid,'alusimplexGrid') "
                 "is False, aluSimplexGrid is True). "
-                "(Audit 2026-06-02; Signal re-measured "
-                "2026-08-03.)"
+                "(Audited; Signal re-measured.)"
             ),
             (
                 "[Numerical] Error estimator: eta_K^2 = "
@@ -217,7 +218,7 @@ KNOWLEDGE = {
                 "that signal under-resolved interior "
                 "layers. Use the full residual + jump "
                 "estimator for reliable adaptivity. "
-                "(Audit 2026-06-02.)"
+                "(Audited.)"
             ),
             (
                 "[API] There is no space.update() in "
@@ -231,12 +232,8 @@ KNOWLEDGE = {
                 "False and no \"update\" binding exists "
                 "under include/dune/fempy/, so a tutorial "
                 "line calling it dies with AttributeError "
-                "rather than the 'function and space "
-                "mismatch' the older catalog text "
-                "predicted. (Audit 2026-06-02; "
-                "space.update() FALSIFIED by execution "
-                "2026-08-03 on dune-fem 2.12.0.2, where "
-                "the working cycle measured 32 -> 48 "
+                "rather than with a function-and-space mismatch. (Audited; "
+                "executed on dune-fem 2.12.0.2, which has no space.update(): the working cycle measured 32 -> 48 "
                 "elements and lagrange(order=1).size "
                 "25 -> 33 with uh prolonged "
                 "automatically.)"
@@ -264,7 +261,7 @@ KNOWLEDGE = {
                 "adaptation'. dune.fem.markNeighbors "
                 "forwards the same kwarg and was measured to "
                 "raise the identical GridMarker "
-                "AttributeError. (Executed 2026-08-03.)"
+                "AttributeError. (Executed.)"
             ),
             (
                 "[API] dune.fem.mark() RETURNS THE MARKING "
@@ -281,8 +278,7 @@ KNOWLEDGE = {
                 "it as the first discrete function. Write "
                 "the two statements independently: "
                 "dune.fem.mark(ind, tol); "
-                "dune.fem.adapt([uh]). (Executed "
-                "2026-08-03.)"
+                "dune.fem.adapt([uh]). (Executed.)"
             ),
             (
                 "[API] Adaptivity needs "
@@ -300,7 +296,7 @@ KNOWLEDGE = {
                 "the LIST form — passing a SINGLE discrete "
                 "function skips it, which is why "
                 "globalRefine(level, uh) can fail silently. "
-                "(Executed 2026-08-03.)"
+                "(Executed.)"
             ),
             (
                 "[Numerical] Doerfler marking: refine the "
@@ -313,7 +309,7 @@ KNOWLEDGE = {
                 "target tolerance); theta > 0.7 refines "
                 "almost-uniformly (defeats the adaptive "
                 "benefit). 0.3 is a common default. "
-                "(Audit 2026-06-02.)"
+                "(Audited.)"
             ),
             (
                 "[Numerical] For COARSENING: mark elements "
@@ -324,7 +320,7 @@ KNOWLEDGE = {
                 "regions are over-resolved. Mark elements "
                 "with eta_K < theta_coarse * max(eta) for "
                 "coarsening (typical theta_coarse ~ 0.01-"
-                "0.05). (Audit 2026-06-02.)"
+                "0.05). (Audited.)"
             ),
             (
                 "[Numerical] Nested iteration: use coarse-"
@@ -337,7 +333,7 @@ KNOWLEDGE = {
                 "solution converges in 1-2 iterations "
                 "because the initial guess is already in "
                 "the convergence basin. "
-                "(Audit 2026-06-02.)"
+                "(Audited.)"
             ),
         ],
     },

@@ -2,15 +2,13 @@
 
 
 from ._structural_real import real_structural_script
+from ..._placeholders import setting, value as _v
 
 _OPT_DRIVER = '''\
 """Shape optimisation by finite-difference steepest descent, WITH EVERY
 ANALYSIS SOLVED BY KRATOS.
 
-The previous version of this template assembled and solved the elasticity
-problem itself with numpy/scipy while calling itself "Shape optimization -
-compliance minimization - Kratos (standalone)". It never imported
-KratosMultiphysics, so no result from it could be attributed to Kratos.
+A template that assembles and solves the elasticity problem itself with numpy/scipy never imports KratosMultiphysics, so no result from it can be attributed to Kratos.
 
 Each design evaluation here writes a Kratos script for the current geometry and
 runs it as a SUBPROCESS, so the analysis is Kratos's and its console output is
@@ -73,27 +71,34 @@ print("Kratos shape optimisation complete.")
 
 
 def _shape_optimization_2d_kratos(params: dict) -> str:
-    """FORMAT TEMPLATE - values are defaults, determine appropriate values for your specific problem.
+    """FORMAT TEMPLATE - every problem value is a SET_<name> placeholder unless params give it; determine each one for your specific problem.
 
     Shape optimisation whose every design evaluation is a real Kratos
     StructuralMechanics solve, run as a subprocess so it is attributable.
     """
-    nx = params.get("nx", 20)
-    ny = params.get("ny", 10)
+    nx = _v(params, "nx")
+    ny = _v(params, "ny")
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # domain [0, lx] x [0, ly]; ly is the initial design
     script = real_structural_script(
         title="Design evaluation for the shape optimisation, Kratos",
-        nx=nx, ny=ny, lx=params.get("lx", 2.0), ly=params.get("ly", 1.0),
-        young=params.get("E", 1000.0), nu=params.get("nu", 0.3),
-        traction=params.get("traction", (0.0, -1.0)),
+        nx=nx, ny=ny, lx=lx, ly=ly,
+        young=_v(params, "E"), nu=_v(params, "nu"),
+        rho=_v(params, "rho"),
+        traction=_v(params, "traction"),                  # [tx, ty] per unit length on the right edge
+        thickness=_v(params, "thickness"),
+        u_left=(_v(params, "u_left_x"), _v(params, "u_left_y")),   # the support: the left edge's displacement
         plane=params.get("plane", "strain"))
     # the design variable is the height, so make LY substitutable
-    script = script.replace(f"LX, LY = {params.get('lx', 2.0)}, "
-                            f"{params.get('ly', 1.0)}",
-                            f"LX, LY = {params.get('lx', 2.0)}, __LY__")
-    body = _OPT_DRIVER.format(n_steps=params.get("n_opt_steps", 5),
-                              step=params.get("step_size", 0.01),
-                              ly=params.get("ly", 1.0),
-                              fd_eps=params.get("fd_eps", 1e-3))
+    script = script.replace(f"LX, LY = {lx}, "
+                            f"{ly}",
+                            f"LX, LY = {lx}, __LY__")
+    # settings of the optimiser (not problem values): n_opt_steps is the descent-step cap (it decides when
+    # the optimisation stops), step_size the descent step length, fd_eps the finite-difference perturbation
+    # of the height (both decide how the optimiser moves, not the problem it optimises)
+    body = _OPT_DRIVER.format(n_steps=setting(params, "n_opt_steps", 5),
+                              step=setting(params, "step_size", 0.01),
+                              ly=ly,
+                              fd_eps=setting(params, "fd_eps", 1e-3))
     # repr() literal FIRST, for the same two reasons as the co-simulation
     # template: module-level code runs top to bottom, and the child script
     # carries its own docstring whose triple quote would end an embedded block.

@@ -34,12 +34,16 @@ two-phase (step-21/43 saddle), topology_opt (step-79 MMA), cg_dg_coupled
 (step-72, needs Sacado AD). See backend.supported_physics().
 """
 
+from ..._placeholders import count, setting, value as _v
+
 
 _SRC_MIXED_LAPLACIAN_2D = r"""/* Mixed Laplacian (Darcy) with Raviart-Thomas H(div) elements - deal.II
  * Based on step-20. Saddle-point system solved with SparseDirectUMFPACK.
  *   K^{-1} u + grad p = 0,   div u = -f
  * RT_k velocity + DGQ_k pressure. Self-contained, parameterized.
  */
+#include <deal.II/base/logstream.h>
+#include <deal.II/base/revision.h>
 #include <deal.II/base/quadrature_lib.h>
 #include <deal.II/base/function.h>
 #include <deal.II/lac/block_vector.h>
@@ -73,15 +77,20 @@ public:
   virtual double value(const Point<dim> &p, const unsigned int = 0) const override
   {
     (void)p;
-    return 1.0;
+    return @@SOURCE@@;
   }
 };
 
 int main()
 {
+  deallog.depth_console(2);   // and SolverControl at its defaults: a log flag adds a line per iteration
+  // the library's own line, its version and git revision from its headers, so the console shows
+  // which code ran whatever the solve (a direct one prints none)
+  deallog << DEAL_II_PACKAGE_NAME << ' ' << DEAL_II_PACKAGE_VERSION << ", git revision " << DEAL_II_GIT_REVISION
+          << std::endl;
   const int dim = 2;
   Triangulation<dim> triangulation;
-  GridGenerator::hyper_cube(triangulation, -1, 1);
+  GridGenerator::hyper_cube(triangulation, @@X_MIN@@, @@X_MAX@@);
   triangulation.refine_global(refinements);
 
   FESystem<dim> fe(FE_RaviartThomas<dim>(degree), 1, FE_DGQ<dim>(degree), 1);
@@ -183,6 +192,8 @@ _SRC_TIME_DEPENDENT_HEAT_2D = r"""/* Transient heat equation with adaptive mesh 
  * dT/dt - alpha lap(T) = f, theta time stepping; Kelly-driven AMR with
  * SolutionTransfer between meshes. Self-contained; writes .vtu per step + .pvd.
  */
+#include <deal.II/base/logstream.h>
+#include <deal.II/base/revision.h>
 #include <deal.II/base/quadrature_lib.h>
 #include <deal.II/base/function.h>
 #include <deal.II/lac/affine_constraints.h>
@@ -222,20 +233,25 @@ public:
   virtual double value(const Point<dim> &p, const unsigned int = 0) const override
   {
     // moving hot spot
-    const Point<dim> c(0.5 + 0.3 * std::cos(time), 0.5 + 0.3 * std::sin(time));
-    return ((p - c).norm_square() < 0.01) ? 50.0 : 0.0;
+    const Point<dim> c(@@F_XC@@ + @@F_ORBIT@@ * std::cos(time), @@F_YC@@ + @@F_ORBIT@@ * std::sin(time));
+    return ((p - c).norm_square() < @@F_R2@@) ? @@F_IN@@ : @@F_OUT@@;
   }
   double time = 0.0;
 };
 
 int main()
 {
+  deallog.depth_console(2);   // and SolverControl at its defaults: a log flag adds a line per iteration
+  // the library's own line, its version and git revision from its headers, so the console shows
+  // which code ran whatever the solve (a direct one prints none)
+  deallog << DEAL_II_PACKAGE_NAME << ' ' << DEAL_II_PACKAGE_VERSION << ", git revision " << DEAL_II_GIT_REVISION
+          << std::endl;
   const int dim = 2;
   Triangulation<dim> triangulation;
-  GridGenerator::hyper_cube(triangulation, 0, 1);
+  GridGenerator::hyper_cube(triangulation, 0, @@L@@);
   triangulation.refine_global(initial_refine);
 
-  FE_Q<dim> fe(1);
+  FE_Q<dim> fe(@@DEGREE@@);
   DoFHandler<dim> dof_handler(triangulation);
 
   SparsityPattern sparsity_pattern;
@@ -265,7 +281,7 @@ int main()
   setup_system();
   solution.reinit(dof_handler.n_dofs());
   old_solution.reinit(dof_handler.n_dofs());
-  solution = 0;
+  solution = @@T_INIT@@;
 
   std::cout << "Transient heat (AMR) initial DOFs: " << dof_handler.n_dofs() << std::endl;
   std::vector<std::pair<double, std::string>> pvd_records;
@@ -288,10 +304,10 @@ int main()
       system_matrix.copy_from(mass_matrix);
       system_matrix.add(theta * dt * alpha, laplace_matrix);
 
-      // Dirichlet T=0 on whole boundary
+      // Dirichlet T = @@T_BOUNDARY@@ on whole boundary
       std::map<types::global_dof_index, double> bv;
       VectorTools::interpolate_boundary_values(dof_handler, 0,
-        Functions::ZeroFunction<dim>(), bv);
+        Functions::ConstantFunction<dim>(@@T_BOUNDARY@@), bv);
       MatrixTools::apply_boundary_values(bv, system_matrix, solution, system_rhs);
       constraints.condense(system_matrix, system_rhs);
 
@@ -358,6 +374,8 @@ _SRC_TIME_DEPENDENT_WAVE_2D = r"""/* Wave equation with Newmark time integration
  * u_tt = c^2 lap(u); Newmark-beta (beta=1/4, gamma=1/2) implicit, energy-conserving.
  * Self-contained, parameterized; writes a .vtu per output step + a .pvd index.
  */
+#include <deal.II/base/logstream.h>
+#include <deal.II/base/revision.h>
 #include <deal.II/base/quadrature_lib.h>
 #include <deal.II/base/function.h>
 #include <deal.II/lac/vector.h>
@@ -390,19 +408,24 @@ class InitialValues : public Function<dim>
 public:
   virtual double value(const Point<dim> &p, const unsigned int = 0) const override
   {
-    const double r2 = (p - Point<dim>(0.5, 0.5)).norm_square();
-    return std::exp(-100.0 * r2);
+    const double r2 = (p - Point<dim>(@@U0_XC@@, @@U0_YC@@)).norm_square();
+    return @@U0_AMP@@ * std::exp(-@@U0_A@@ * r2);
   }
 };
 
 int main()
 {
+  deallog.depth_console(2);   // and SolverControl at its defaults: a log flag adds a line per iteration
+  // the library's own line, its version and git revision from its headers, so the console shows
+  // which code ran whatever the solve (a direct one prints none)
+  deallog << DEAL_II_PACKAGE_NAME << ' ' << DEAL_II_PACKAGE_VERSION << ", git revision " << DEAL_II_GIT_REVISION
+          << std::endl;
   const int dim = 2;
   Triangulation<dim> triangulation;
-  GridGenerator::hyper_cube(triangulation, 0, 1);
+  GridGenerator::hyper_cube(triangulation, 0, @@L@@);
   triangulation.refine_global(n_refine);
 
-  FE_Q<dim> fe(1);
+  FE_Q<dim> fe(@@DEGREE@@);
   DoFHandler<dim> dof_handler(triangulation);
   dof_handler.distribute_dofs(fe);
   std::cout << "Wave DOFs: " << dof_handler.n_dofs() << std::endl;
@@ -426,10 +449,10 @@ int main()
   Vector<double> system_rhs(dof_handler.n_dofs()), tmp(dof_handler.n_dofs());
 
   VectorTools::interpolate(dof_handler, InitialValues<dim>(), old_u);
-  old_v = 0;
+  old_v = @@V_INIT@@;
 
   const double c2 = wave_speed * wave_speed;
-  const double theta = 0.5; // Crank-Nicolson form of step-23
+  const double theta = @@THETA@@; // Crank-Nicolson form of step-23
 
   // matrix_u = M + theta^2 dt^2 c2 K  (for displacement update)
   matrix_u.copy_from(mass_matrix);
@@ -505,8 +528,10 @@ _SRC_TIME_DEPENDENT_NS_2D = r"""/* Transient buoyancy-driven flow (Boussinesq) -
  * iteration linearises the NS convection, and the buoyancy term
  * -beta*(T-T_ref)*g couples temperature into the momentum equation. The
  * temperature is advected/diffused by the current velocity (operator split).
- * Taylor-Hood Q2/Q1 for (u,p); Q2 for T. Self-contained; writes .vtu per step + .pvd.
+ * Taylor-Hood Q@@DEGREE_U@@/Q@@DEGREE@@ for (u,p); Q@@DEGREE_U@@ for T. Self-contained; writes .vtu per step + .pvd.
  */
+#include <deal.II/base/logstream.h>
+#include <deal.II/base/revision.h>
 #include <deal.II/base/quadrature_lib.h>
 #include <deal.II/base/function.h>
 #include <deal.II/lac/block_vector.h>
@@ -543,9 +568,14 @@ const unsigned int picard_iters = @@PICARD_ITERS@@;
 
 int main()
 {
+  deallog.depth_console(2);   // and SolverControl at its defaults: a log flag adds a line per iteration
+  // the library's own line, its version and git revision from its headers, so the console shows
+  // which code ran whatever the solve (a direct one prints none)
+  deallog << DEAL_II_PACKAGE_NAME << ' ' << DEAL_II_PACKAGE_VERSION << ", git revision " << DEAL_II_GIT_REVISION
+          << std::endl;
   const int dim = 2;
   Triangulation<dim> triangulation;
-  GridGenerator::hyper_cube(triangulation, 0, 1, true /*colorize: 0=left,1=right,...*/);
+  GridGenerator::hyper_cube(triangulation, 0, @@L@@, true /*colorize: 0=left,1=right,...*/);
   triangulation.refine_global(n_refine);
 
   // ---- Flow system (u, p): Taylor-Hood ----
@@ -569,24 +599,26 @@ int main()
   const FEValuesExtractors::Vector velocities(0);
   const FEValuesExtractors::Scalar pressure(dim);
 
-  // Flow constraints: no-slip on all walls, pin pressure at dof n_u.
+  // Flow constraints: the wall velocity on all walls (the pressure entry is masked out), pin pressure at dof
+  // n_u (a gauge: the pressure of this enclosed flow is fixed only up to a constant).
+  const Functions::ConstantFunction<dim> wall_velocity(std::vector<double>{@@U_WALL_X@@, @@U_WALL_Y@@, 0.0});
   AffineConstraints<double> flow_constraints;
   flow_constraints.clear();
   VectorTools::interpolate_boundary_values(dof_flow, 0,
-    Functions::ZeroFunction<dim>(dim + 1), flow_constraints, fe_flow.component_mask(velocities));
+    wall_velocity, flow_constraints, fe_flow.component_mask(velocities));
   for (types::boundary_id b = 1; b < 4; ++b)
     VectorTools::interpolate_boundary_values(dof_flow, b,
-      Functions::ZeroFunction<dim>(dim + 1), flow_constraints, fe_flow.component_mask(velocities));
+      wall_velocity, flow_constraints, fe_flow.component_mask(velocities));
   flow_constraints.add_line(n_u);
   flow_constraints.close();
 
-  // Temperature constraints: hot left wall (id 0) T=1, cold right wall (id 1) T=0.
+  // Temperature constraints: hot left wall (id 0) T=@@T_LEFT@@, cold right wall (id 1) T=@@T_RIGHT@@.
   AffineConstraints<double> temp_constraints;
   temp_constraints.clear();
   VectorTools::interpolate_boundary_values(dof_temp, 0,
-    Functions::ConstantFunction<dim>(1.0), temp_constraints);
+    Functions::ConstantFunction<dim>(@@T_LEFT@@), temp_constraints);
   VectorTools::interpolate_boundary_values(dof_temp, 1,
-    Functions::ZeroFunction<dim>(), temp_constraints);
+    Functions::ConstantFunction<dim>(@@T_RIGHT@@), temp_constraints);
   temp_constraints.close();
 
   // Sparsity
@@ -608,7 +640,12 @@ int main()
     { v->block(0).reinit(n_u); v->block(1).reinit(n_p); v->collect_sizes(); }
   Vector<double> temp_solution(dof_temp.n_dofs()), old_temp(dof_temp.n_dofs()),
                  temp_rhs(dof_temp.n_dofs());
-  temp_solution = 0.5; temp_constraints.distribute(temp_solution);
+  temp_solution = @@T_INIT@@; temp_constraints.distribute(temp_solution);
+  // the initial velocity (t = 0); the pressure entry is the start of the first solve (algorithmic)
+  VectorTools::interpolate(dof_flow,
+    Functions::ConstantFunction<dim>(std::vector<double>{@@U_INIT_X@@, @@U_INIT_Y@@, 0.0}), flow_solution);
+  flow_constraints.distribute(flow_solution);
+  BlockVector<double> old_flow = flow_solution;   // the previous step's converged flow (the time derivative's u_old)
 
   const QGauss<dim> quad(degree + 2);
   const unsigned int n_q = quad.size();
@@ -619,6 +656,7 @@ int main()
     {
       const double time = step * dt;
       old_temp = temp_solution;
+      old_flow = flow_solution;
 
       // ===== Picard iteration for the flow at this time level =====
       for (unsigned int pic = 0; pic < picard_iters; ++pic)
@@ -631,7 +669,7 @@ int main()
           const unsigned int dpc = fe_flow.dofs_per_cell;
           FullMatrix<double> lm(dpc, dpc); Vector<double> lr(dpc);
           std::vector<types::global_dof_index> ldi(dpc);
-          std::vector<Tensor<1, dim>> u_old(n_q);
+          std::vector<Tensor<1, dim>> u_lin(n_q), u_old(n_q);
           std::vector<double> T_at_q(n_q);
 
           auto cellT = dof_temp.begin_active();
@@ -639,11 +677,12 @@ int main()
             {
               fev.reinit(cell); fevT.reinit(cellT);
               lm = 0; lr = 0;
-              fev[velocities].get_function_values(flow_solution, u_old);
+              fev[velocities].get_function_values(flow_solution, u_lin);   // the Picard iterate (convection)
+              fev[velocities].get_function_values(old_flow, u_old);        // the previous step (time derivative)
               fevT.get_function_values(temp_solution, T_at_q);
               for (unsigned int q = 0; q < n_q; ++q)
                 {
-                  const Tensor<1, dim> ulin = u_old[q];
+                  const Tensor<1, dim> ulin = u_lin[q];
                   const double T = T_at_q[q];
                   Tensor<1, dim> gravity; gravity[dim - 1] = -1.0;
                   for (unsigned int i = 0; i < dpc; ++i)
@@ -664,8 +703,8 @@ int main()
                                        - div_u_i * phi_p_j
                                        - phi_p_i * div_u_j ) * fev.JxW(q);
                         }
-                      // RHS: u_old/dt + buoyancy
-                      lr(i) += ( (ulin * phi_u_i) / dt
+                      // RHS: u_old/dt (the previous step's converged velocity) + buoyancy
+                      lr(i) += ( (u_old[q] * phi_u_i) / dt
                                  - beta_buoy * T * (gravity * phi_u_i) ) * fev.JxW(q);
                     }
                 }
@@ -752,6 +791,8 @@ _SRC_MATRIX_FREE_2D = r"""/* Matrix-free Laplace solver - deal.II (based on step
  * Operator applied on-the-fly via FEEvaluation; CG + Jacobi (diagonal) preconditioner.
  * Self-contained, parameterized; writes result.vtu.
  */
+#include <deal.II/base/logstream.h>
+#include <deal.II/base/revision.h>
 #include <deal.II/base/quadrature_lib.h>
 #include <deal.II/base/function.h>
 #include <deal.II/lac/affine_constraints.h>
@@ -844,9 +885,14 @@ private:
 
 int main()
 {
+  deallog.depth_console(2);   // and SolverControl at its defaults: a log flag adds a line per iteration
+  // the library's own line, its version and git revision from its headers, so the console shows
+  // which code ran whatever the solve (a direct one prints none)
+  deallog << DEAL_II_PACKAGE_NAME << ' ' << DEAL_II_PACKAGE_VERSION << ", git revision " << DEAL_II_GIT_REVISION
+          << std::endl;
   const int dim = 2;
   Triangulation<dim> triangulation;
-  GridGenerator::hyper_cube(triangulation, 0, 1);
+  GridGenerator::hyper_cube(triangulation, 0, @@L@@);
   triangulation.refine_global(refinements);
 
   FE_Q<dim> fe(degree);
@@ -856,7 +902,7 @@ int main()
 
   AffineConstraints<double> constraints;
   VectorTools::interpolate_boundary_values(dof_handler, 0,
-    Functions::ZeroFunction<dim>(), constraints);
+    Functions::ConstantFunction<dim>(@@U_BOUNDARY@@), constraints);
   constraints.close();
 
   typename MatrixFree<dim, double>::AdditionalData add_data;
@@ -873,14 +919,14 @@ int main()
   mf_data.initialize_dof_vector(solution);
   mf_data.initialize_dof_vector(system_rhs);
 
-  // RHS: constant unit source f=1 -> assemble (phi_i, 1)
+  // RHS: constant source f = @@SOURCE@@ -> assemble (phi_i, f)
   {
     FEEvaluation<dim, degree, degree + 1, 1, double> phi(mf_data);
     for (unsigned int cell = 0; cell < mf_data.n_cell_batches(); ++cell)
       {
         phi.reinit(cell);
         for (unsigned int q = 0; q < phi.n_q_points; ++q)
-          phi.submit_value(make_vectorized_array<double>(1.0), q);
+          phi.submit_value(make_vectorized_array<double>(@@SOURCE@@), q);
         phi.integrate(EvaluationFlags::values);
         phi.distribute_local_to_global(system_rhs);
       }
@@ -921,6 +967,8 @@ _SRC_MULTIGRID_2D = r"""/* Geometric multigrid preconditioner for Poisson - deal
  * GMG V-cycle as preconditioner for CG. SSOR smoother, direct coarse solve.
  * Self-contained, parameterized; writes result.vtu.
  */
+#include <deal.II/base/logstream.h>
+#include <deal.II/base/revision.h>
 #include <deal.II/base/quadrature_lib.h>
 #include <deal.II/base/function.h>
 #include <deal.II/lac/affine_constraints.h>
@@ -954,10 +1002,15 @@ const unsigned int n_refine = @@REFINEMENTS@@;
 
 int main()
 {
+  deallog.depth_console(2);   // and SolverControl at its defaults: a log flag adds a line per iteration
+  // the library's own line, its version and git revision from its headers, so the console shows
+  // which code ran whatever the solve (a direct one prints none)
+  deallog << DEAL_II_PACKAGE_NAME << ' ' << DEAL_II_PACKAGE_VERSION << ", git revision " << DEAL_II_GIT_REVISION
+          << std::endl;
   const int dim = 2;
   Triangulation<dim> triangulation(
     Triangulation<dim>::limit_level_difference_at_vertices);
-  GridGenerator::hyper_cube(triangulation, 0, 1);
+  GridGenerator::hyper_cube(triangulation, 0, @@L@@);
   triangulation.refine_global(n_refine);
 
   FE_Q<dim> fe(degree);
@@ -969,7 +1022,7 @@ int main()
   AffineConstraints<double> constraints;
   DoFTools::make_hanging_node_constraints(dof_handler, constraints);
   VectorTools::interpolate_boundary_values(dof_handler, 0,
-    Functions::ZeroFunction<dim>(), constraints);
+    Functions::ConstantFunction<dim>(@@U_BOUNDARY@@), constraints);
   constraints.close();
 
   DynamicSparsityPattern dsp(dof_handler.n_dofs());
@@ -1021,7 +1074,7 @@ int main()
             for (unsigned int j = 0; j < dofs_per_cell; ++j)
               cell_matrix(i, j) += fe_values.shape_grad(i, q) *
                                    fe_values.shape_grad(j, q) * fe_values.JxW(q);
-            cell_rhs(i) += fe_values.shape_value(i, q) * 1.0 * fe_values.JxW(q);
+            cell_rhs(i) += fe_values.shape_value(i, q) * @@SOURCE@@ * fe_values.JxW(q);
           }
       cell->get_dof_indices(local_dof_indices);
       constraints.distribute_local_to_global(cell_matrix, cell_rhs,
@@ -1032,9 +1085,9 @@ int main()
   std::vector<AffineConstraints<double>> boundary_constraints(n_levels);
   for (unsigned int level = 0; level < n_levels; ++level)
     {
-      const IndexSet relevant =
-        DoFTools::extract_locally_relevant_level_dofs(dof_handler, level);
-      boundary_constraints[level].reinit(dof_handler.locally_owned_mg_dofs(level), relevant);
+      IndexSet relevant;
+      DoFTools::extract_locally_relevant_level_dofs(dof_handler, level, relevant);
+      boundary_constraints[level].reinit(relevant);
       for (const auto idx : mg_constrained_dofs.get_refinement_edge_indices(level))
         boundary_constraints[level].add_line(idx);
       for (const auto idx : mg_constrained_dofs.get_boundary_indices(level))
@@ -1114,6 +1167,8 @@ _SRC_OBSTACLE_2D = r"""/* Obstacle problem (variational inequality) - deal.II (b
  * Membrane pushed against a lower obstacle by a body force; primal-dual
  * active-set Newton. Self-contained, parameterized; writes result.vtu.
  */
+#include <deal.II/base/logstream.h>
+#include <deal.II/base/revision.h>
 #include <deal.II/base/quadrature_lib.h>
 #include <deal.II/base/function.h>
 #include <deal.II/lac/affine_constraints.h>
@@ -1144,19 +1199,24 @@ const unsigned int max_iterations = @@MAX_ITERATIONS@@;
 
 int main()
 {
+  deallog.depth_console(2);   // and SolverControl at its defaults: a log flag adds a line per iteration
+  // the library's own line, its version and git revision from its headers, so the console shows
+  // which code ran whatever the solve (a direct one prints none)
+  deallog << DEAL_II_PACKAGE_NAME << ' ' << DEAL_II_PACKAGE_VERSION << ", git revision " << DEAL_II_GIT_REVISION
+          << std::endl;
   const int dim = 2;
   Triangulation<dim> triangulation;
-  GridGenerator::hyper_cube(triangulation, 0, 1);
+  GridGenerator::hyper_cube(triangulation, 0, @@L@@);
   triangulation.refine_global(n_refine);
 
-  FE_Q<dim> fe(1);
+  FE_Q<dim> fe(@@DEGREE@@);
   DoFHandler<dim> dof_handler(triangulation);
   dof_handler.distribute_dofs(fe);
   std::cout << "Obstacle DOFs: " << dof_handler.n_dofs() << std::endl;
 
-  AffineConstraints<double> constraints; // Dirichlet u=0 on boundary
+  AffineConstraints<double> constraints; // Dirichlet u=@@U_BOUNDARY@@ on boundary
   VectorTools::interpolate_boundary_values(dof_handler, 0,
-    Functions::ZeroFunction<dim>(), constraints);
+    Functions::ConstantFunction<dim>(@@U_BOUNDARY@@), constraints);
   constraints.close();
 
   DynamicSparsityPattern dsp(dof_handler.n_dofs());
@@ -1280,6 +1340,8 @@ _SRC_ERROR_ESTIMATION_2D = r"""/* Adaptive error estimation - deal.II (based on 
  * drives several cycles of Kelly-estimator-based adaptive mesh refinement.
  * Self-contained, parameterized; writes result.vtu.
  */
+#include <deal.II/base/logstream.h>
+#include <deal.II/base/revision.h>
 #include <deal.II/base/quadrature_lib.h>
 #include <deal.II/base/function.h>
 #include <deal.II/lac/affine_constraints.h>
@@ -1309,10 +1371,15 @@ const unsigned int n_cycles = @@N_CYCLES@@;
 
 int main()
 {
+  deallog.depth_console(2);   // and SolverControl at its defaults: a log flag adds a line per iteration
+  // the library's own line, its version and git revision from its headers, so the console shows
+  // which code ran whatever the solve (a direct one prints none)
+  deallog << DEAL_II_PACKAGE_NAME << ' ' << DEAL_II_PACKAGE_VERSION << ", git revision " << DEAL_II_GIT_REVISION
+          << std::endl;
   const int dim = 2;
   Triangulation<dim> triangulation;
-  GridGenerator::hyper_L(triangulation, -1, 1);
-  triangulation.refine_global(2);
+  GridGenerator::hyper_L(triangulation, @@X_MIN@@, @@X_MAX@@);
+  triangulation.refine_global(@@REFINEMENTS@@);
 
   FE_Q<dim> fe(degree);
   DoFHandler<dim> dof_handler(triangulation);
@@ -1325,7 +1392,7 @@ int main()
       AffineConstraints<double> constraints;
       DoFTools::make_hanging_node_constraints(dof_handler, constraints);
       VectorTools::interpolate_boundary_values(dof_handler, 0,
-        Functions::ZeroFunction<dim>(), constraints);
+        Functions::ConstantFunction<dim>(@@U_BOUNDARY@@), constraints);
       constraints.close();
 
       DynamicSparsityPattern dsp(dof_handler.n_dofs());
@@ -1355,7 +1422,7 @@ int main()
                 for (unsigned int j = 0; j < dofs_per_cell; ++j)
                   cell_matrix(i, j) += fe_values.shape_grad(i, q) *
                                        fe_values.shape_grad(j, q) * fe_values.JxW(q);
-                cell_rhs(i) += fe_values.shape_value(i, q) * 1.0 * fe_values.JxW(q);
+                cell_rhs(i) += fe_values.shape_value(i, q) * @@SOURCE@@ * fe_values.JxW(q);
               }
           cell->get_dof_indices(local_dof_indices);
           constraints.distribute_local_to_global(cell_matrix, cell_rhs,
@@ -1400,6 +1467,8 @@ _SRC_PHASE_FIELD_2D = r"""/* Advection-diffusion-reaction with SUPG stabilizatio
  * beta . grad(u) - eps*lap(u) + r*u = f, advection-dominated (high Peclet).
  * Streamline-upwind Petrov-Galerkin stabilization. Self-contained; writes result.vtu.
  */
+#include <deal.II/base/logstream.h>
+#include <deal.II/base/revision.h>
 #include <deal.II/base/quadrature_lib.h>
 #include <deal.II/base/function.h>
 #include <deal.II/lac/affine_constraints.h>
@@ -1430,15 +1499,20 @@ template <int dim>
 Tensor<1, dim> beta(const Point<dim> &)
 {
   Tensor<1, dim> b;
-  b[0] = 1.0; b[1] = 0.5;
+  b[0] = @@BETA_X@@; b[1] = @@BETA_Y@@;
   return b / b.norm();
 }
 
 int main()
 {
+  deallog.depth_console(2);   // and SolverControl at its defaults: a log flag adds a line per iteration
+  // the library's own line, its version and git revision from its headers, so the console shows
+  // which code ran whatever the solve (a direct one prints none)
+  deallog << DEAL_II_PACKAGE_NAME << ' ' << DEAL_II_PACKAGE_VERSION << ", git revision " << DEAL_II_GIT_REVISION
+          << std::endl;
   const int dim = 2;
   Triangulation<dim> triangulation;
-  GridGenerator::hyper_cube(triangulation, 0, 1);
+  GridGenerator::hyper_cube(triangulation, 0, @@L@@);
   triangulation.refine_global(n_refine);
 
   FE_Q<dim> fe(degree);
@@ -1448,7 +1522,7 @@ int main()
 
   AffineConstraints<double> constraints;
   VectorTools::interpolate_boundary_values(dof_handler, 0,
-    Functions::ZeroFunction<dim>(), constraints);
+    Functions::ConstantFunction<dim>(@@U_BOUNDARY@@), constraints);
   constraints.close();
 
   DynamicSparsityPattern dsp(dof_handler.n_dofs());
@@ -1476,11 +1550,13 @@ int main()
         {
           const Tensor<1, dim> b = beta(fe_values.quadrature_point(q));
           const double b_norm = b.norm();
-          // SUPG parameter with doubly-asymptotic Peclet switch
+          // SUPG parameter: the cell Peclet number and the 1-D optimal factor xi
           const double Pe = b_norm * h / (2.0 * epsilon);
           const double xi = (Pe > 1e-8) ? (1.0 / std::tanh(Pe) - 1.0 / Pe) : 0.0;
-          const double tau = (b_norm > 1e-12) ? (h / (2.0 * b_norm) * xi) : 0.0;
-          const double f = 1.0;
+          // tau: the SUPG parameter, a free stabilization parameter to set for your problem (a classical
+          // choice: h / (2 |b|) * xi, xi = coth(Pe) - 1/Pe, the 1-D optimal value: Brooks & Hughes 1982, Comput. Methods Appl. Mech. Engrg. 32)
+          const double tau = @@TAU_SUPG@@;
+          const double f = @@SOURCE@@;
           for (unsigned int i = 0; i < dofs_per_cell; ++i)
             {
               const double v = fe_values.shape_value(i, q);
@@ -1530,6 +1606,8 @@ _SRC_DG_ADVECTION_2D = r"""/* DG advection-reaction with upwind flux - deal.II (
  * beta . grad(u) = 0 with inflow BC; upwind numerical flux assembled by
  * hand over interior + boundary faces. Self-contained; writes result.vtu.
  */
+#include <deal.II/base/logstream.h>
+#include <deal.II/base/revision.h>
 #include <deal.II/base/quadrature_lib.h>
 #include <deal.II/base/function.h>
 #include <deal.II/lac/vector.h>
@@ -1566,14 +1644,19 @@ Tensor<1, dim> beta(const Point<dim> &p)
 template <int dim>
 double inflow_value(const Point<dim> &p)
 {
-  return (p[0] < 0.5 && p[1] < 1e-8) ? 1.0 : 0.0;
+  return (p[0] < @@INFLOW_X_END@@ && p[1] < 1e-8) ? @@U_INFLOW@@ : @@U_OTHER@@;
 }
 
 int main()
 {
+  deallog.depth_console(2);   // and SolverControl at its defaults: a log flag adds a line per iteration
+  // the library's own line, its version and git revision from its headers, so the console shows
+  // which code ran whatever the solve (a direct one prints none)
+  deallog << DEAL_II_PACKAGE_NAME << ' ' << DEAL_II_PACKAGE_VERSION << ", git revision " << DEAL_II_GIT_REVISION
+          << std::endl;
   const int dim = 2;
   Triangulation<dim> triangulation;
-  GridGenerator::hyper_cube(triangulation, 0, 1);
+  GridGenerator::hyper_cube(triangulation, 0, @@L@@);
   triangulation.refine_global(n_refine);
 
   FE_DGQ<dim> fe(degree);
@@ -1701,125 +1784,166 @@ int main()
 
 
 
+def _fill(src: str, values: dict) -> str:
+    """Replace each @@TOKEN@@ of a template source by the text of its value (a placeholder stays visible)."""
+    for token, val in values.items():
+        src = src.replace(f"@@{token}@@", str(val))
+    return src
+
+
 def _mixed_laplacian_2d(params: dict) -> str:
     """Real, self-contained parameterized deal.II program."""
-    degree = int(params.get("degree", 0))
-    refinements = int(params.get("refinements", 4))
-    src = _SRC_MIXED_LAPLACIAN_2D
-    src = src.replace("@@DEGREE@@", str(degree))
-    src = src.replace("@@REFINEMENTS@@", str(refinements))
-    return src
+    degree = _v(params, "degree", count)
+    refinements = _v(params, "refinements", count)
+    source = _v(params, "source")                         # f in div u = -f
+    x_min, x_max = _v(params, "x_min"), _v(params, "x_max")   # domain [x_min, x_max]^2
+    return _fill(_SRC_MIXED_LAPLACIAN_2D, {
+        "DEGREE": degree, "REFINEMENTS": refinements, "SOURCE": source,
+        "X_MIN": x_min, "X_MAX": x_max})
 
 def _time_dependent_heat_2d(params: dict) -> str:
     """Real, self-contained parameterized deal.II program."""
-    refinements = int(params.get("refinements", 4))
-    n_steps = int(params.get("n_steps", 30))
-    dt = float(params.get("dt", 0.01))
-    alpha = float(params.get("alpha", 1.0))
-    theta = float(params.get("theta", 0.5))
-    src = _SRC_TIME_DEPENDENT_HEAT_2D
-    src = src.replace("@@REFINEMENTS@@", str(refinements))
-    src = src.replace("@@N_STEPS@@", str(n_steps))
-    src = src.replace("@@DT@@", str(dt))
-    src = src.replace("@@ALPHA@@", str(alpha))
-    src = src.replace("@@THETA@@", str(theta))
-    return src
+    refinements = _v(params, "refinements", count)
+    n_steps = _v(params, "n_steps", count)
+    dt = _v(params, "dt", float)
+    alpha = _v(params, "alpha", float)
+    # a setting (it names a method, not a problem value): theta = 1/2 is the Crank-Nicolson scheme (Crank &
+    # Nicolson 1947), theta = 1 backward Euler
+    theta = float(setting(params, "theta", 0.5))
+    L = _v(params, "L")                                   # domain [0, L]^2
+    degree = _v(params, "degree")                         # FE_Q degree
+    T_init = _v(params, "T_init")                         # initial temperature
+    T_boundary = _v(params, "T_boundary")                 # the Dirichlet value of T on the whole boundary
+    # source: f_in inside |p - c(t)|^2 < f_r2, f_out outside; c(t) circles (f_xc, f_yc) at radius f_orbit
+    f_xc, f_yc, f_orbit = _v(params, "f_xc"), _v(params, "f_yc"), _v(params, "f_orbit")
+    f_r2, f_in, f_out = _v(params, "f_r2"), _v(params, "f_in"), _v(params, "f_out")
+    return _fill(_SRC_TIME_DEPENDENT_HEAT_2D, {
+        "REFINEMENTS": refinements, "N_STEPS": n_steps, "DT": dt, "ALPHA": alpha, "THETA": theta,
+        "L": L, "DEGREE": degree, "T_INIT": T_init, "F_XC": f_xc, "F_YC": f_yc, "F_ORBIT": f_orbit,
+        "F_R2": f_r2, "F_IN": f_in, "F_OUT": f_out, "T_BOUNDARY": T_boundary})
 
 def _time_dependent_wave_2d(params: dict) -> str:
     """Real, self-contained parameterized deal.II program."""
-    refinements = int(params.get("refinements", 5))
-    n_steps = int(params.get("n_steps", 40))
-    dt = float(params.get("dt", 0.02))
-    wave_speed = float(params.get("wave_speed", 1.0))
-    src = _SRC_TIME_DEPENDENT_WAVE_2D
-    src = src.replace("@@REFINEMENTS@@", str(refinements))
-    src = src.replace("@@N_STEPS@@", str(n_steps))
-    src = src.replace("@@DT@@", str(dt))
-    src = src.replace("@@WAVE_SPEED@@", str(wave_speed))
-    return src
+    refinements = _v(params, "refinements", count)
+    n_steps = _v(params, "n_steps", count)
+    dt = _v(params, "dt", float)
+    wave_speed = _v(params, "wave_speed", float)
+    L = _v(params, "L")                                   # domain [0, L]^2
+    degree = _v(params, "degree")                         # FE_Q degree
+    # initial displacement u0_amp * exp(-u0_a * |p - (u0_xc, u0_yc)|^2), initial velocity v_init
+    u0_xc, u0_yc, u0_a = _v(params, "u0_xc"), _v(params, "u0_yc"), _v(params, "u0_a")
+    u0_amp = _v(params, "u0_amp")
+    v_init = _v(params, "v_init")
+    # a setting (it names a method, not a problem value): theta = 1/2 is the Crank-Nicolson form of step-23
+    # (Crank & Nicolson 1947; energy-conserving for the wave equation)
+    theta = setting(params, "theta", 0.5)
+    return _fill(_SRC_TIME_DEPENDENT_WAVE_2D, {
+        "REFINEMENTS": refinements, "N_STEPS": n_steps, "DT": dt, "WAVE_SPEED": wave_speed,
+        "L": L, "DEGREE": degree, "U0_XC": u0_xc, "U0_YC": u0_yc, "U0_A": u0_a, "U0_AMP": u0_amp, "V_INIT": v_init,
+        "THETA": theta})
 
 def _time_dependent_ns_2d(params: dict) -> str:
     """Real, self-contained parameterized deal.II program."""
-    degree = int(params.get("degree", 1))
-    refinements = int(params.get("refinements", 4))
-    viscosity = float(params.get("viscosity", 0.05))
-    thermal_diffusivity = float(params.get("thermal_diffusivity", 0.05))
-    buoyancy = float(params.get("buoyancy", 5.0))
-    dt = float(params.get("dt", 0.02))
-    n_steps = int(params.get("n_steps", 25))
-    picard_iters = int(params.get("picard_iters", 3))
-    src = _SRC_TIME_DEPENDENT_NS_2D
-    src = src.replace("@@DEGREE@@", str(degree))
-    src = src.replace("@@REFINEMENTS@@", str(refinements))
-    src = src.replace("@@VISCOSITY@@", str(viscosity))
-    src = src.replace("@@THERMAL_DIFFUSIVITY@@", str(thermal_diffusivity))
-    src = src.replace("@@BUOYANCY@@", str(buoyancy))
-    src = src.replace("@@DT@@", str(dt))
-    src = src.replace("@@N_STEPS@@", str(n_steps))
-    src = src.replace("@@PICARD_ITERS@@", str(picard_iters))
-    return src
+    degree = _v(params, "degree", count)                    # pressure degree; velocity and T degree + 1
+    refinements = _v(params, "refinements", count)
+    viscosity = _v(params, "viscosity", float)
+    thermal_diffusivity = _v(params, "thermal_diffusivity", float)
+    buoyancy = _v(params, "buoyancy", float)
+    dt = _v(params, "dt", float)
+    n_steps = _v(params, "n_steps", count)
+    # setting (not a problem value): Picard iterations per time step; it decides when the flow
+    # linearisation of a step stops
+    picard_iters = count(setting(params, "picard_iters", 3))
+    L = _v(params, "L")                                   # domain [0, L]^2
+    T_left = _v(params, "T_left")                         # temperature of the hot left wall (boundary id 0)
+    T_right = _v(params, "T_right")                       # temperature of the cold right wall (boundary id 1)
+    T_init = _v(params, "T_init")                         # initial temperature
+    u_init_x, u_init_y = _v(params, "u_init_x"), _v(params, "u_init_y")   # the initial velocity
+    u_wall_x, u_wall_y = _v(params, "u_wall_x"), _v(params, "u_wall_y")   # the wall velocity (all four walls)
+    # kept as written: gravity[dim - 1] = -1.0 is the unit direction of gravity (a coordinate choice: y is up);
+    # its strength is the buoyancy value
+    return _fill(_SRC_TIME_DEPENDENT_NS_2D, {
+        "DEGREE_U": degree + 1, "DEGREE": degree, "REFINEMENTS": refinements, "VISCOSITY": viscosity,
+        "THERMAL_DIFFUSIVITY": thermal_diffusivity, "BUOYANCY": buoyancy, "DT": dt, "N_STEPS": n_steps,
+        "PICARD_ITERS": picard_iters, "L": L, "T_LEFT": T_left, "T_INIT": T_init, "T_RIGHT": T_right,
+        "U_WALL_X": u_wall_x, "U_WALL_Y": u_wall_y, "U_INIT_X": u_init_x, "U_INIT_Y": u_init_y})
 
 def _matrix_free_2d(params: dict) -> str:
     """Real, self-contained parameterized deal.II program."""
-    degree = int(params.get("degree", 2))
-    refinements = int(params.get("refinements", 5))
-    src = _SRC_MATRIX_FREE_2D
-    src = src.replace("@@DEGREE@@", str(degree))
-    src = src.replace("@@REFINEMENTS@@", str(refinements))
-    return src
+    degree = _v(params, "degree", count)
+    refinements = _v(params, "refinements", count)
+    L = _v(params, "L")                                   # domain [0, L]^2
+    source = _v(params, "source")                         # f
+    u_boundary = _v(params, "u_boundary")                # the Dirichlet value of u on the boundary
+    return _fill(_SRC_MATRIX_FREE_2D, {
+        "DEGREE": degree, "REFINEMENTS": refinements, "L": L, "SOURCE": source, "U_BOUNDARY": u_boundary})
 
 def _multigrid_2d(params: dict) -> str:
     """Real, self-contained parameterized deal.II program."""
-    degree = int(params.get("degree", 2))
-    refinements = int(params.get("refinements", 5))
-    src = _SRC_MULTIGRID_2D
-    src = src.replace("@@DEGREE@@", str(degree))
-    src = src.replace("@@REFINEMENTS@@", str(refinements))
-    return src
+    degree = _v(params, "degree", count)
+    refinements = _v(params, "refinements", count)
+    L = _v(params, "L")                                   # domain [0, L]^2
+    source = _v(params, "source")                         # f
+    u_boundary = _v(params, "u_boundary")                # the Dirichlet value of u on the boundary
+    return _fill(_SRC_MULTIGRID_2D, {
+        "DEGREE": degree, "REFINEMENTS": refinements, "L": L, "SOURCE": source, "U_BOUNDARY": u_boundary})
 
 def _obstacle_2d(params: dict) -> str:
     """Real, self-contained parameterized deal.II program."""
-    refinements = int(params.get("refinements", 6))
-    force = float(params.get("force", -10.0))
-    obstacle_level = float(params.get("obstacle_level", -0.5))
-    max_iterations = int(params.get("max_iterations", 30))
-    src = _SRC_OBSTACLE_2D
-    src = src.replace("@@REFINEMENTS@@", str(refinements))
-    src = src.replace("@@FORCE@@", str(force))
-    src = src.replace("@@OBSTACLE_LEVEL@@", str(obstacle_level))
-    src = src.replace("@@MAX_ITERATIONS@@", str(max_iterations))
-    return src
+    refinements = _v(params, "refinements", count)
+    force = _v(params, "force", float)
+    obstacle_level = _v(params, "obstacle_level", float)
+    # setting (not a problem value): the active-set iteration cap; it decides when the iteration stops
+    max_iterations = count(setting(params, "max_iterations", 30))
+    L = _v(params, "L")                                   # domain [0, L]^2
+    degree = _v(params, "degree")                         # FE_Q degree
+    u_boundary = _v(params, "u_boundary")                # the Dirichlet value of u on the boundary
+    return _fill(_SRC_OBSTACLE_2D, {
+        "REFINEMENTS": refinements, "FORCE": force, "OBSTACLE_LEVEL": obstacle_level,
+        "MAX_ITERATIONS": max_iterations, "L": L, "DEGREE": degree, "U_BOUNDARY": u_boundary})
 
 def _error_estimation_2d(params: dict) -> str:
     """Real, self-contained parameterized deal.II program."""
-    degree = int(params.get("degree", 2))
-    n_cycles = int(params.get("n_cycles", 6))
-    src = _SRC_ERROR_ESTIMATION_2D
-    src = src.replace("@@DEGREE@@", str(degree))
-    src = src.replace("@@N_CYCLES@@", str(n_cycles))
-    return src
+    degree = _v(params, "degree", count)
+    # setting (not a problem value): the number of solve-estimate-refine cycles; it decides when the
+    # adaptive loop stops
+    n_cycles = count(setting(params, "n_cycles", 6))
+    refinements = _v(params, "refinements")               # global refinements of the coarse L-domain
+    # hyper_L: the L-shaped domain [x_min, x_max]^2 minus its upper-right quarter
+    x_min, x_max = _v(params, "x_min"), _v(params, "x_max")
+    source = _v(params, "source")                         # f
+    u_boundary = _v(params, "u_boundary")                # the Dirichlet value of u on the boundary
+    return _fill(_SRC_ERROR_ESTIMATION_2D, {
+        "DEGREE": degree, "N_CYCLES": n_cycles, "REFINEMENTS": refinements,
+        "X_MIN": x_min, "X_MAX": x_max, "SOURCE": source, "U_BOUNDARY": u_boundary})
 
 def _phase_field_2d(params: dict) -> str:
     """Real, self-contained parameterized deal.II program."""
-    degree = int(params.get("degree", 1))
-    refinements = int(params.get("refinements", 6))
-    diffusion = float(params.get("diffusion", 1e-3))
-    reaction = float(params.get("reaction", 1.0))
-    src = _SRC_PHASE_FIELD_2D
-    src = src.replace("@@DEGREE@@", str(degree))
-    src = src.replace("@@REFINEMENTS@@", str(refinements))
-    src = src.replace("@@DIFFUSION@@", str(diffusion))
-    src = src.replace("@@REACTION@@", str(reaction))
-    return src
+    degree = _v(params, "degree", count)
+    refinements = _v(params, "refinements", count)
+    diffusion = _v(params, "diffusion", float)
+    reaction = _v(params, "reaction", float)
+    L = _v(params, "L")                                   # domain [0, L]^2
+    beta_x, beta_y = _v(params, "beta_x"), _v(params, "beta_y")   # advection direction (normalised)
+    source = _v(params, "source")                         # f
+    tau_supg = _v(params, "tau_supg")                    # the SUPG parameter tau (a free stabilization parameter)
+    u_boundary = _v(params, "u_boundary")                # the Dirichlet value of u on the boundary
+    return _fill(_SRC_PHASE_FIELD_2D, {
+        "DEGREE": degree, "REFINEMENTS": refinements, "DIFFUSION": diffusion, "REACTION": reaction,
+        "L": L, "BETA_X": beta_x, "BETA_Y": beta_y, "SOURCE": source, "U_BOUNDARY": u_boundary,
+        "TAU_SUPG": tau_supg})
 
 def _dg_advection_2d(params: dict) -> str:
     """Real, self-contained parameterized deal.II program."""
-    degree = int(params.get("degree", 1))
-    refinements = int(params.get("refinements", 5))
-    src = _SRC_DG_ADVECTION_2D
-    src = src.replace("@@DEGREE@@", str(degree))
-    src = src.replace("@@REFINEMENTS@@", str(refinements))
-    return src
+    degree = _v(params, "degree", count)
+    refinements = _v(params, "refinements", count)
+    L = _v(params, "L")                                   # domain [0, L]^2
+    # inflow data: u_inflow on the bottom edge for x < inflow_x_end, u_other on the rest of the inflow boundary
+    u_inflow, u_other = _v(params, "u_inflow"), _v(params, "u_other")
+    inflow_x_end = _v(params, "inflow_x_end")
+    return _fill(_SRC_DG_ADVECTION_2D, {
+        "DEGREE": degree, "REFINEMENTS": refinements, "L": L, "U_INFLOW": u_inflow,
+        "U_OTHER": u_other, "INFLOW_X_END": inflow_x_end})
 
 
 
@@ -1831,17 +1955,14 @@ KNOWLEDGE = {
             (
                 "[API] H(div) elements (FE_RaviartThomas) have a "
                 "DIFFERENT DOF structure from H1 — DoFs live on "
-                "faces, not vertices, so they are not nodal values. "
-                "Signal: post-processing that treats RT DoF values as "
-                "nodal produces a per-vertex flux field that does not "
-                "match the cell-face flux integral. Pass the solution "
-                "to DataOut::add_data_vector as DoF data with "
-                "DataComponentInterpretation::component_is_part_of_vector "
-                "(as step-20 does); DataOut evaluates the RT field at "
-                "the patch points itself. For nodal values, interpolate "
-                "or project to an FE_Q or FE_DGQ post-processing space. "
-                "(There is no DataOutBase::vertex_data or "
-                "DataOutBase::DG.)"
+                "faces, not vertices. Signal: post-processing "
+                "treating RT DoFs as nodal (e.g. "
+                "DataOut::add_data_vector(..., DataOutBase::"
+                "vertex_data)) raises an `ExcInternalError` or "
+                "produces a per-vertex flux field that does not "
+                "match the cell-face flux integral. Use "
+                "DataOutBase::DG output or interpolate to a P1 "
+                "post-processing space."
             ),
             (
                 "[Numerical] Schur complement solver for saddle-"
@@ -1914,7 +2035,7 @@ KNOWLEDGE = {
         ],
     },
     "time_dependent_ns": {
-        "description": "Transient Boussinesq flow — buoyancy-driven convection (Boussinesq tutorials: step-31, step-32)",
+        "description": "Transient Boussinesq flow — buoyancy-driven convection (step-35)",
         "pitfalls": [
             (
                 "[Numerical] Rayleigh number controls flow "
@@ -1936,11 +2057,9 @@ KNOWLEDGE = {
                 "-rho * beta * (T - T_ref) * g_hat as a "
                 "FEValuesExtractors::Vector source; without it "
                 "the BlockVector temperature component stays "
-                "decoupled. step-31 does this with a separate "
-                "temperature DoFHandler and matrix: the buoyancy term, "
-                "evaluated from the old temperature, is assembled into "
-                "the right-hand side of the Stokes block system "
-                "(step-35 has no temperature at all)."
+                "decoupled. step-35 implements via "
+                "BlockSparseMatrix and DoFTools::"
+                "make_sparsity_pattern."
             ),
         ],
     },
@@ -1958,8 +2077,7 @@ KNOWLEDGE = {
                         "against under 1 MB for MatrixFree::memory_"
                         "consumption() — nearly two orders of magnitude "
                         "less — while the operator APPLICATION was under 4x "
-                        "faster, not the '10-100x' this field used to "
-                        "claim. The apply speed-up depends on degree, "
+                        "faster, not '10-100x'. The apply speed-up depends on degree, "
                         "dimension and the SIMD width the library was built "
                         "with (read VectorizedArray<double>::size(); it was "
                         "2 on the machine measured, i.e. 128-bit SSE2, and "
@@ -1978,8 +2096,7 @@ KNOWLEDGE = {
                 "functions it knows how to evaluate with sum "
                 "factorization. The old rule of thumb 'tensor-"
                 "product elements only, so FE_Q/FE_DGQ but NOT "
-                "FE_SimplexP' is OUT OF DATE and this entry used to "
-                "repeat it. Verified on deal.II 9.8: "
+                "FE_SimplexP' is OUT OF DATE. Verified on deal.II 9.8: "
                 "MatrixFree<3>::reinit SUCCEEDS on FE_SimplexP(2) "
                 "over a tetrahedral mesh built with "
                 "GridGenerator::subdivided_hyper_cube_with_"
@@ -2002,8 +2119,7 @@ KNOWLEDGE = {
                 "in deal.II that is currently not implemented' plus "
                 "a stacktrace. It is not gated on NDEBUG, so it "
                 "fires on a Release build too. (It is NOT the string "
-                "'MatrixFree: element type not supported', which "
-                "this entry used to quote and which does not exist.) "
+                "'MatrixFree: element type not supported', which does not exist.) "
                 "Because you cannot recover from an abort, decide "
                 "BEFORE reinit: test the element you intend to use "
                 "on a tiny mesh first."
@@ -2093,8 +2209,7 @@ KNOWLEDGE = {
     "multigrid": {
         "description": ("Geometric multigrid preconditioner (step-16 "
                         "matrix-based, step-37/50 matrix-free, step-56 "
-                        "GMG on the velocity block of a Stokes block "
-                        "preconditioner). Verified working in 3D on this "
+                        "Vanka for Stokes). Verified working in 3D on this "
                         "catalog's supported deal.II with no external "
                         "dependencies: MGTransferPrebuilt + "
                         "mg::SmootherRelaxation + MGCoarseGridHouseholder, "
@@ -2186,12 +2301,9 @@ KNOWLEDGE = {
                 "saddle-point system produces V-cycles whose residual "
                 "GROWS from cycle to cycle rather than shrinking — "
                 "watch SolverControl::last_value() across the outer "
-                "iterations. For Stokes, point Jacobi on the full "
-                "saddle-point matrix is undefined (the pressure block "
-                "has a zero diagonal); step-56 instead applies GMG with "
-                "an SOR smoother (mg::SmootherRelaxation) only to the "
-                "velocity block A, inside a block-triangular "
-                "Schur-complement preconditioner for FGMRES."
+                "iterations. For Stokes use a Vanka-type smoother "
+                "(step-56), not point Jacobi: the pressure block has "
+                "a zero diagonal, so point Jacobi is undefined there."
             ),
             (
                 "[Numerical] Coarse-grid solver: solve the coarsest "
@@ -2230,7 +2342,7 @@ KNOWLEDGE = {
         ],
     },
     "error_estimation": {
-        "description": "Dual-weighted residual (DWR) error estimation (step-14)",
+        "description": "Dual-weighted residual (DWR) error estimation (step-14, step-74)",
         "method": "Solve dual/adjoint problem, weight residual for goal-oriented refinement",
         "pitfalls": [
             (
@@ -2241,9 +2353,8 @@ KNOWLEDGE = {
                 "regardless of the goal functional; the "
                 "effectivity index (estimated / true error) is "
                 "typically O(1) to 10x off without the dual. "
-                "step-14 shows the canonical DWR "
-                "(residual * weighted-dual) loop (step-74 uses a "
-                "residual-based estimator for SIPG, not DWR)."
+                "step-14 / step-74 show the canonical DWR "
+                "(residual * weighted-dual) loop."
             ),
             (
                 "[Numerical] Higher-order dual solution needed "
@@ -2282,7 +2393,7 @@ KNOWLEDGE = {
                 "by ~20% even in clearly resolved regions, "
                 "diagnosable via KellyErrorEstimator). Use "
                 "tau = h/(2*|b|) * f(Pe_h) where f(Pe) is the "
-                "doubly-asymptotic switch (coth(Pe) - 1/Pe)."
+                "1-D optimal factor coth(Pe) - 1/Pe (Brooks & Hughes 1982, Comput. Methods Appl. Mech. Engrg. 32)."
             ),
         ],
     },

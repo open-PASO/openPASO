@@ -34,7 +34,7 @@ KNOWLEDGE = {
         "dolfinx scripts. Signal: TypeError with literal 'cppV' "
         "in the message uniquely identifies a "
         "fem.FunctionSpace(...) call vs a fem.functionspace(...) "
-        "call. (Verified empirically 2026-06-01 — Tier-2 fixture "
+        "call. (Verified empirically — fixture "
         "functionspace_factory_vs_class in scripts/tier2_fixtures/"
         "fenics/.)",
         "[Numerical] 4th-order PDE: standard C0 Lagrange cannot "
@@ -82,8 +82,7 @@ KNOWLEDGE = {
         "Signal: the literal substring 'Degree of output Function "
         "must be same as mesh degree' uniquely identifies this "
         "constraint. Same failure mode as fenics::stokes Taylor-"
-        "Hood velocity output. (Verified empirically 2026-06-01 "
-        "— Layer F catch.)",
+        "Hood velocity output. (Verified empirically.)",
         "[Physics] Clamped boundary conditions for the biharmonic "
         "fix BOTH u=0 AND grad(u).n=0 on the boundary (the "
         "moment-free vertical-displacement-fixed configuration). "
@@ -119,19 +118,21 @@ KNOWLEDGE = {
         "topology, MUST set ghost_mode=mesh.GhostMode.shared_facet. "
         "GhostMode.none silently produces wrong assembly on dS "
         "integrals (missing neighbour contributions zero out at "
-        "rank boundaries). The C++ demo "
-        "cpp/demo/biharmonic/main.cpp builds its mesh with "
-        "mesh::create_cell_partitioner(mesh::GhostMode::shared_facet); "
-        "the optional integer argument of create_cell_partitioner "
-        "is max_facet_to_cell_links (default 2), not an overlap "
-        "depth, and there is no extra-overlap setting. (File walk "
-        "cpp/demo/biharmonic/main.cpp 2026-06-02; verified live "
+        "rank boundaries). The C++ workflow goes further — "
+        "cpp/demo/biharmonic/main.cpp uses "
+        "create_cell_partitioner(GhostMode::shared_facet, 2) with "
+        "EXTRA overlap depth = 2 needed for biharmonic's "
+        "second-order facet terms. (File walk "
+        "cpp/demo/biharmonic/main.cpp; verified live "
         "in dolfinx — mesh.GhostMode has exactly two values: "
         "{none, shared_facet}, with shared_facet as the default.)",
     ],
 }
 
 VARIANTS = ["2d"]
+
+
+from ..._placeholders import as_float, is_placeholder, setting, value as _v
 
 
 def generate(variant: str, params: dict) -> str:
@@ -147,13 +148,18 @@ def generate(variant: str, params: dict) -> str:
 
 def _biharmonic_2d(params: dict) -> str:
     """FORMAT TEMPLATE: generates a runnable script. All parameter defaults are placeholders. The user/agent must set values appropriate to the specific problem being solved."""
-    nx = params.get("nx", 32)
-    ny = params.get("ny", 32)
-    penalty = params.get("penalty", 8.0)
+    nx = _v(params, "nx")
+    ny = _v(params, "ny")
+    penalty = _v(params, "penalty")                       # interior-penalty parameter
+    degree = _v(params, "degree")
+    source = _v(params, "source")
+    u_boundary = _v(params, "u_boundary")                # Dirichlet value on the boundary
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # the rectangle [0, lx] x [0, ly]
+    D = _v(params, "D")                                  # the plate's flexural rigidity: D lap(lap(u)) = f
     return f'''\
-"""Biharmonic equation on unit square — interior penalty DG — FEniCSx/dolfinx
-laplacian(laplacian(u)) = f on [0,1]^2
-u = 0, grad(u).n = 0 on boundary
+"""Biharmonic equation on a rectangle — interior penalty DG — FEniCSx/dolfinx
+D laplacian(laplacian(u)) = f on [0,{lx}] x [0,{ly}]
+u = {u_boundary:g}, grad(u).n = 0 on boundary
 Symmetric interior penalty (C0-IP or full DG) method.
 """
 from mpi4py import MPI
@@ -163,20 +169,20 @@ import numpy as np
 from petsc4py import PETSc
 
 # Mesh
-domain = mesh.create_unit_square(MPI.COMM_WORLD, {nx}, {ny}, mesh.CellType.triangle)
-V = fem.functionspace(domain, ("Lagrange", 2))
+domain = mesh.create_rectangle(MPI.COMM_WORLD, [[0.0, 0.0], [{lx}, {ly}]], [{nx}, {ny}], mesh.CellType.triangle)
+V = fem.functionspace(domain, ("Lagrange", {degree}))
 
-# Boundary conditions: u = 0 and du/dn = 0 on all boundaries
+# Boundary conditions: u = {u_boundary:g} and du/dn = 0 on all boundaries
 tdim = domain.topology.dim
 fdim = tdim - 1
 domain.topology.create_connectivity(fdim, tdim)
 boundary_facets = mesh.exterior_facet_indices(domain.topology)
 dofs = fem.locate_dofs_topological(V, fdim, boundary_facets)
-bc = fem.dirichletbc(default_scalar_type(0.0), dofs, V)
+bc = fem.dirichletbc(default_scalar_type({u_boundary}), dofs, V)
 
 # Source term
 x = ufl.SpatialCoordinate(domain)
-f_expr = fem.Constant(domain, default_scalar_type(1.0))
+f_expr = fem.Constant(domain, default_scalar_type({source}))
 
 # Interior penalty DG bilinear form for biharmonic
 u = ufl.TrialFunction(V)
@@ -189,10 +195,10 @@ alpha = fem.Constant(domain, default_scalar_type({penalty}))
 # Biharmonic via C0-interior penalty:
 # Volume: (laplacian(u), laplacian(v))
 # Interior facets: penalty jumps in normal derivatives
-a = ufl.inner(ufl.div(ufl.grad(u)), ufl.div(ufl.grad(v))) * ufl.dx \\
-    - ufl.inner(ufl.avg(ufl.div(ufl.grad(u))), ufl.jump(ufl.grad(v), n)) * ufl.dS \\
-    - ufl.inner(ufl.jump(ufl.grad(u), n), ufl.avg(ufl.div(ufl.grad(v)))) * ufl.dS \\
-    + alpha / h_avg * ufl.inner(ufl.jump(ufl.grad(u), n), ufl.jump(ufl.grad(v), n)) * ufl.dS
+a = {D} * (ufl.inner(ufl.div(ufl.grad(u)), ufl.div(ufl.grad(v))) * ufl.dx
+     - ufl.inner(ufl.avg(ufl.div(ufl.grad(u))), ufl.jump(ufl.grad(v), n)) * ufl.dS
+     - ufl.inner(ufl.jump(ufl.grad(u), n), ufl.avg(ufl.div(ufl.grad(v)))) * ufl.dS
+     + alpha / h_avg * ufl.inner(ufl.jump(ufl.grad(u), n), ufl.jump(ufl.grad(v), n)) * ufl.dS)
 
 L = f_expr * v * ufl.dx
 

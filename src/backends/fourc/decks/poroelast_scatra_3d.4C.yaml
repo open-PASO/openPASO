@@ -1,6 +1,8 @@
+# Settings kept as written (not problem values; each decides how 4C solves, never the problem): THETA 0.5 (the fluid's One-Step-Theta: Crank-Nicolson, Crank & Nicolson 1947); SUPG, GRAD_DIV, RSTAB, DEFINITION_TAU, EVALUATION_TAU and EVALUATION_MAT (the porous-flow stabilization's definition); DAMPING Material; the POROELASTICITY DYNAMIC TOL* entries (the coupled Newton's stops); RESTARTEVERY (restart files); SOLVERTYPE nonlinear with ITEMAX and CONVTOL (the scalar Newton); SKIPINITDER true (no initial time derivative is computed); STABTYPE no_stabilization; SOLVER 1 to 4 UMFPACK (direct solves).
+# Structure, not problem values: STOICH and ROLE define the reaction network (which species react and which govern each rate); PROBLEM SIZE counts the mesh's elements and nodes; INITIALFIELD/STARTFUNCNO 2 (the porous fluid) name the FUNCTs that hold the initial state (values); the structure's initial displacement and velocity are not values here: this coupling takes neither (measured: nonzero ones changed no output).
 PROBLEM SIZE:
-  ELEMENTS: 2
-  NODES: 12
+  ELEMENTS: <number_of_elements>
+  NODES: <number_of_nodes>
 DISCRETISATION:
   NUMSTRUCDIS: 0
   NUMALEDIS: 0
@@ -12,6 +14,8 @@ PROBLEM TYPE:
 FLUID DYNAMIC:
   LINEAR_SOLVER: 3
   THETA: 0.5
+  INITIALFIELD: "field_by_function"
+  STARTFUNCNO: 2
 FLUID DYNAMIC/POROUS-FLOW STABILIZATION:
   SUPG: false
   GRAD_DIV: false
@@ -35,8 +39,8 @@ POROELASTICITY DYNAMIC:
   LINEAR_SOLVER: 1
 POROSCATRA CONTROL:
   RESTARTEVERY: 5
-  MAXTIME: 1
-  TIMESTEP: 0.005
+  MAXTIME: <end_time>
+  TIMESTEP: <timestep>
 SCALAR TRANSPORT DYNAMIC:
   SOLVERTYPE: "nonlinear"
   VELOCITYFIELD: "Navier_Stokes"
@@ -68,25 +72,25 @@ MATERIALS:
     MAT_StructPoro:
       MATID: 2
       POROLAWID: 20
-      INITPOROSITY: 0.5
+      INITPOROSITY: <poro_initporosity>
   - MAT: 20
     MAT_PoroLawNeoHooke:
-      BULKMODULUS: 2e+06
-      PENALTYPARAMETER: 0.001
+      BULKMODULUS: <poro_law_bulkmodulus>
+      PENALTYPARAMETER: <poro_law_penaltyparameter>
   - MAT: 2
     MAT_ElastHyper:
       NUMMAT: 1
       MATIDS: [3]
-      DENS: 1
+      DENS: <skeleton_dens>
   - MAT: 3
     ELAST_CoupNeoHooke:
-      YOUNG: 2e+06
-      NUE: 0.3
+      YOUNG: <skeleton_neohooke_young>
+      NUE: <skeleton_neohooke_nue>
   - MAT: 4
     MAT_FluidPoro:
-      DYNVISCOSITY: 0.05
-      DENSITY: 1
-      PERMEABILITY: 0.02
+      DYNVISCOSITY: <pore_fluid_dynviscosity>
+      DENSITY: <pore_fluid_density>
+      PERMEABILITY: <pore_fluid_permeability>
   - MAT: 5
     MAT_matlist_reactions:
       LOCAL: false
@@ -96,97 +100,97 @@ MATERIALS:
       REACIDS: [71, 72, 73, 74, 75, 76, 77, 78, 79]
   - MAT: 8
     MAT_scatra:
-      DIFFUSIVITY: 0
+      DIFFUSIVITY: <species1_diffusivity>
   - MAT: 9
     MAT_scatra:
-      DIFFUSIVITY: 0
+      DIFFUSIVITY: <species2_diffusivity>
   - MAT: 10
     MAT_scatra:
-      DIFFUSIVITY: 0
+      DIFFUSIVITY: <species3_diffusivity>
   - MAT: 11
     MAT_scatra:
-      DIFFUSIVITY: 0
+      DIFFUSIVITY: <species4_diffusivity>
   - MAT: 12
     MAT_scatra:
-      DIFFUSIVITY: 0
+      DIFFUSIVITY: <species5_diffusivity>
   - MAT: 13
     MAT_scatra:
-      DIFFUSIVITY: 0
+      DIFFUSIVITY: <species6_diffusivity>
   - MAT: 14
     MAT_scatra:
-      DIFFUSIVITY: 0
+      DIFFUSIVITY: <species7_diffusivity>
   - MAT: 15
     MAT_scatra:
-      DIFFUSIVITY: 0
+      DIFFUSIVITY: <species8_diffusivity>
   - MAT: 16
     MAT_scatra:
-      DIFFUSIVITY: 0
+      DIFFUSIVITY: <species9_diffusivity>
   - MAT: 71
     MAT_scatra_reaction:
       NUMSCAL: 9
       STOICH: [-1, 0, 0, 0, 0, 0, 0, 0, 0]
-      REACCOEFF: 2
+      REACCOEFF: <reaction1_reaccoeff>
       COUPLING: "simple_multiplicative"
       ROLE: [1, 0, 0, 0, 0, 0, 0, 0, 0]
   - MAT: 72
     MAT_scatra_reaction:
       NUMSCAL: 9
       STOICH: [0, -1, 1, 0, 0, 0, 0, 0, 0]
-      REACCOEFF: 1
+      REACCOEFF: <reaction2_reaccoeff>
       COUPLING: "simple_multiplicative"
       ROLE: [0, 1, 0, 0, 0, 0, 0, 0, 0]
   - MAT: 73
     MAT_scatra_reaction:
       NUMSCAL: 9
       STOICH: [0, 1, -1, 0, 0, 0, 0, 0, 0]
-      REACCOEFF: 2
+      REACCOEFF: <reaction3_reaccoeff>
       COUPLING: "simple_multiplicative"
       ROLE: [0, 0, 1, 0, 0, 0, 0, 0, 0]
   - MAT: 74
     MAT_scatra_reaction:
       NUMSCAL: 9
       STOICH: [0, 0, 0, -1, -2, 1, 0, 0, 0]
-      REACCOEFF: 1
+      REACCOEFF: <reaction4_reaccoeff>
       COUPLING: "simple_multiplicative"
       ROLE: [0, 0, 0, 1, 2, 0, 0, 0, 0]
   - MAT: 75
     MAT_scatra_reaction:
       NUMSCAL: 9
       STOICH: [0, 0, 0, 0, 0, 0, -1, 0, 0]
-      REACCOEFF: -1
+      REACCOEFF: <reaction5_reaccoeff>
       COUPLING: "simple_multiplicative"
       ROLE: [0, 0, 0, 0, 0, 0, 1, 0, 0]
   - MAT: 76
     MAT_scatra_reaction:
       NUMSCAL: 9
       STOICH: [0, 0, 0, 0, 0, 0, -1, 0, 0]
-      REACCOEFF: -1
+      REACCOEFF: <reaction6_reaccoeff>
       COUPLING: "simple_multiplicative"
       ROLE: [0, 0, 0, 0, 0, 0, 1, 0, 0]
-      REACSTART: [5, 5, 5, 5, 5, 5, 5, 5, 5]
+      REACSTART: <reaction6_reacstart>
   - MAT: 77
     MAT_scatra_reaction:
       NUMSCAL: 9
       STOICH: [0, 0, 0, 0, 0, 0, 0, -1, 0]
-      REACCOEFF: 2
+      REACCOEFF: <reaction7_reaccoeff>
       COUPLING: "simple_multiplicative"
       ROLE: [0, 0, 0, 0, 0, 0, 0, 1, 0]
   - MAT: 78
     MAT_scatra_reaction:
       NUMSCAL: 9
       STOICH: [0, 0, 0, 0, 0, 0, 0, -1, 0]
-      REACCOEFF: -1
+      REACCOEFF: <reaction8_reaccoeff>
       COUPLING: "simple_multiplicative"
       ROLE: [0, 0, 0, 0, 0, 0, 0, 1, 0]
-      REACSTART: [3, 3, 3, 3, 3, 3, 3, 3, 3]
+      REACSTART: <reaction8_reacstart>
   - MAT: 79
     MAT_scatra_reaction:
       NUMSCAL: 9
       STOICH: [0, 0, 0, 0, 0, 0, 0, -1, 1]
-      REACCOEFF: 1
+      REACCOEFF: <reaction9_reaccoeff>
       COUPLING: "simple_multiplicative"
       ROLE: [0, 0, 0, 0, 0, 0, 0, 1, 0]
-      REACSTART: [3, 3, 3, 3, 3, 3, 3, 3, 3]
+      REACSTART: <reaction9_reacstart>
 CLONING MATERIAL MAP:
   - SRC_FIELD: "structure"
     SRC_MAT: 1
@@ -198,76 +202,55 @@ CLONING MATERIAL MAP:
     TAR_MAT: 5
 FUNCT1:
   - COMPONENT: 0
-    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "3.0"
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<species1_initial>"
   - COMPONENT: 1
-    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "3.0"
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<species2_initial>"
   - COMPONENT: 2
-    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "4.0"
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<species3_initial>"
   - COMPONENT: 3
-    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "1.0"
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<species4_initial>"
   - COMPONENT: 4
-    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "2.0"
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<species5_initial>"
   - COMPONENT: 5
-    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "1.0"
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<species6_initial>"
   - COMPONENT: 6
-    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "3.0"
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<species7_initial>"
   - COMPONENT: 7
-    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "10.0"
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<species8_initial>"
   - COMPONENT: 8
-    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "1.0"
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<species9_initial>"
+FUNCT2:
+  - COMPONENT: 0
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_fluid_velocity_x>"
+  - COMPONENT: 1
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_fluid_velocity_y>"
+  - COMPONENT: 2
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_fluid_velocity_z>"
+  - COMPONENT: 3
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_fluid_pressure>"
 DESIGN SURF DIRICH CONDITIONS:
   - E: 1
     NUMDOF: 3
     ONOFF: [1, 1, 1]
-    VAL: [0, 0, 0]
+    VAL: [<base_displacement_x>, <base_displacement_y>, <base_displacement_z>]
     FUNCT: [0, 0, 0]
 DESIGN SURF PORO DIRICH CONDITIONS:
   - E: 1
     NUMDOF: 4
     ONOFF: [1, 1, 1, 0]
-    VAL: [0, 0, 0, 0]
+    VAL: [<base_fluid_velocity_x>, <base_fluid_velocity_y>, <base_fluid_velocity_z>, 0]
     FUNCT: [0, 0, 0, 0]
 DESIGN VOLUME POROCOUPLING CONDITION:
   - E: 1
 DSURF-NODE TOPOLOGY:
-  - "NODE 1 DSURF 1"
-  - "NODE 2 DSURF 1"
-  - "NODE 3 DSURF 1"
-  - "NODE 4 DSURF 1"
-  - "NODE 5 DSURF 1"
-  - "NODE 6 DSURF 1"
-  - "NODE 7 DSURF 1"
-  - "NODE 8 DSURF 1"
-  - "NODE 9 DSURF 1"
-  - "NODE 10 DSURF 1"
-  - "NODE 11 DSURF 1"
-  - "NODE 12 DSURF 1"
+  # one line per node of each set, "NODE i DSURF k"
+  <dsurf_topology>
 DVOL-NODE TOPOLOGY:
-  - "NODE 1 DVOL 1"
-  - "NODE 2 DVOL 1"
-  - "NODE 3 DVOL 1"
-  - "NODE 4 DVOL 1"
-  - "NODE 5 DVOL 1"
-  - "NODE 6 DVOL 1"
-  - "NODE 7 DVOL 1"
-  - "NODE 8 DVOL 1"
-  - "NODE 9 DVOL 1"
-  - "NODE 10 DVOL 1"
-  - "NODE 11 DVOL 1"
-  - "NODE 12 DVOL 1"
+  # one line per node of each set, "NODE i DVOL k"
+  <dvol_topology>
 NODE COORDS:
-  - "NODE 1 COORD 0.1000000000000000e+00 0.2000000000000000e+00 -0.1000000000000000e+00"
-  - "NODE 2 COORD 0.1000000000000000e+00 0.1000000000000000e+00 -0.1000000000000000e+00"
-  - "NODE 3 COORD 0.1000000000000000e+00 0.1000000000000000e+00 0.0000000000000000e+00"
-  - "NODE 4 COORD 0.1000000000000000e+00 0.2000000000000000e+00 0.0000000000000000e+00"
-  - "NODE 5 COORD 0.0000000000000000e+00 0.2000000000000000e+00 -0.1000000000000000e+00"
-  - "NODE 6 COORD 0.0000000000000000e+00 0.1000000000000000e+00 -0.1000000000000000e+00"
-  - "NODE 7 COORD 0.0000000000000000e+00 0.1000000000000000e+00 0.0000000000000000e+00"
-  - "NODE 8 COORD 0.0000000000000000e+00 0.2000000000000000e+00 0.0000000000000000e+00"
-  - "NODE 9 COORD 0.1000000000000000e+00 0.0000000000000000e+00 -0.1000000000000000e+00"
-  - "NODE 10 COORD 0.1000000000000000e+00 0.0000000000000000e+00 0.0000000000000000e+00"
-  - "NODE 11 COORD 0.0000000000000000e+00 0.0000000000000000e+00 -0.1000000000000000e+00"
-  - "NODE 12 COORD 0.0000000000000000e+00 0.0000000000000000e+00 0.0000000000000000e+00"
+  # one line per node, "NODE i COORD x y z"
+  <node_coordinates>
 STRUCTURE ELEMENTS:
-  - "1 SOLIDPORO_PRESSURE_VELOCITY_BASED HEX8 1 2 3 4 5 6 7 8 MAT 1 KINEM nonlinear TYPE PoroReac"
-  - "2 SOLIDPORO_PRESSURE_VELOCITY_BASED HEX8 2 9 10 3 6 11 12 7 MAT 1 KINEM nonlinear TYPE PoroReac"
+  # one line per element, "e SOLIDPORO_PRESSURE_VELOCITY_BASED HEX8 n1 .. n8 MAT 1 KINEM nonlinear TYPE PoroReac"
+  <structure_elements>

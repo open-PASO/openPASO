@@ -3,22 +3,32 @@
 Based on deal.II tutorial step-44 (Neo-Hookean, Newton-Raphson).
 """
 
+from ..._placeholders import setting, value as _v
+
 
 def _hyperelasticity_3d(params: dict) -> str:
     """FORMAT TEMPLATE: generates a compilable deal.II C++ program.
-    All parameter defaults are placeholders.
+    Every problem value is a SET_<name> placeholder unless params give it;
+    determine each one for your specific problem.
     Finite-strain Neo-Hookean hyperelasticity — based on step-44 pattern.
     """
-    refinements = params.get("refinements", 2)
-    E = params.get("E", 1000.0)
-    nu = params.get("nu", 0.3)
-    pressure = params.get("pressure", 10.0)
-    n_load_steps = params.get("n_load_steps", 10)
+    refinements = _v(params, "refinements")
+    E = _v(params, "E")
+    nu = _v(params, "nu")
+    pressure = _v(params, "pressure")
+    L = _v(params, "L")                                   # domain [0, L]^3
+    u_left_x, u_left_y, u_left_z = _v(params, "u_left_x"), _v(params, "u_left_y"), _v(params, "u_left_z")   # the support: the left face's displacement
+    degree = _v(params, "degree")                         # FE_Q degree
+    # setting (not a problem value): the number of load increments of this STATIC analysis; it decides
+    # how the Newton continuation ramps to the full pressure, not the load itself
+    n_load_steps = setting(params, "n_load_steps", 10)
     return f'''\
 /* Finite-strain Neo-Hookean hyperelasticity — based on deal.II step-44 pattern
- * Solves quasi-static large-deformation elasticity on a unit cube.
+ * Solves quasi-static large-deformation elasticity on the cube [0,{L}]^3.
  * Material: compressible Neo-Hookean. Newton-Raphson nonlinear solver.
  */
+#include <deal.II/base/logstream.h>
+#include <deal.II/base/revision.h>
 #include <deal.II/base/quadrature_lib.h>
 #include <deal.II/base/function.h>
 #include <deal.II/base/tensor.h>
@@ -51,6 +61,11 @@ using namespace dealii;
 
 int main()
 {{
+  deallog.depth_console(2);   // and SolverControl at its defaults: a log flag adds a line per iteration
+  // the library's own line, its version and git revision from its headers, so the console shows
+  // which code ran whatever the solve (a direct one prints none)
+  deallog << DEAL_II_PACKAGE_NAME << ' ' << DEAL_II_PACKAGE_VERSION << ", git revision " << DEAL_II_GIT_REVISION
+          << std::endl;
   const unsigned int dim = 3;
 
   // Material parameters — set for your problem
@@ -61,20 +76,20 @@ int main()
   const double kappa  = lambda + 2.0 / 3.0 * mu; // bulk modulus
 
   Triangulation<dim> triangulation;
-  GridGenerator::hyper_cube(triangulation, 0.0, 1.0);
+  GridGenerator::hyper_cube(triangulation, 0.0, {L});
   triangulation.refine_global({refinements});
 
-  // Set boundary IDs: 0=left(x=0), 1=right(x=1)
+  // Set boundary IDs: 0=left(x=0), 1=right(x={L})
   for (auto &face : triangulation.active_face_iterators())
     if (face->at_boundary())
       {{
         if (std::abs(face->center()[0]) < 1e-10)
           face->set_boundary_id(0);
-        else if (std::abs(face->center()[0] - 1.0) < 1e-10)
+        else if (std::abs(face->center()[0] - {L}) < 1e-10)
           face->set_boundary_id(1);
       }}
 
-  FESystem<dim>   fe(FE_Q<dim>(1), dim);
+  FESystem<dim>   fe(FE_Q<dim>({degree}), dim);
   DoFHandler<dim> dof_handler(triangulation);
   dof_handler.distribute_dofs(fe);
 
@@ -87,6 +102,14 @@ int main()
   Vector<double> solution(dof_handler.n_dofs());
   Vector<double> solution_delta(dof_handler.n_dofs());
   solution = 0;
+  // the support's displacement (the left face, x = 0) on the initial state; the Newton increments vanish there
+  {{
+    std::map<types::global_dof_index, double> support_values;
+    VectorTools::interpolate_boundary_values(dof_handler, 0,
+      Functions::ConstantFunction<dim>(std::vector<double>{{{u_left_x}, {u_left_y}, {u_left_z}}}), support_values);
+    for (const auto &[dof, val] : support_values)
+      solution(dof) = val;
+  }}
 
   // Load stepping
   const unsigned int n_load_steps   = {n_load_steps};
@@ -103,7 +126,7 @@ int main()
           // Constraints
           AffineConstraints<double> constraints;
           constraints.clear();
-          // Fix left face (x=0)
+          // the Newton increment vanishes on the support (the left face, x = 0): an update constraint
           VectorTools::interpolate_boundary_values(
             dof_handler, 0, Functions::ZeroFunction<dim>(dim), constraints);
           constraints.close();
@@ -240,10 +263,10 @@ int main()
           const double residual_norm = residual.l2_norm();
           if (newton_iter == 0)
             std::cout << "Load step " << load_step << "/" << n_load_steps
-                      << " (p=" << current_pressure << ")";
+                      << " (p=" << current_pressure << ")" << std::endl;   // a whole line: the solver logs below it
           if (residual_norm < 1e-8 * dof_handler.n_dofs())
             {{
-              std::cout << ", converged in " << newton_iter << " iters"
+              std::cout << "  converged in " << newton_iter << " iters"
                         << ", |R|=" << residual_norm << std::endl;
               break;
             }}
@@ -316,9 +339,9 @@ int main()
 # ── Knowledge ────────────────────────────────────────────────────────────
 
 KNOWLEDGE = {
-    "description": "Finite-strain hyperelasticity (step-44; AD constitutive laws: step-71)",
+    "description": "Finite-strain hyperelasticity (step-44, step-72 with AD)",
     "tutorial_steps": ["step-44 (three-field formulation, Neo-Hookean)",
-                      "step-72 (AD-computed Newton tangent, shown on the scalar minimal-surface problem of step-15, not elasticity)",
+                      "step-72 (automatic differentiation for tangent)",
                       "step-18 (quasi-static, updated Lagrangian)"],
     "function_space": "FESystem<dim>(FE_Q<dim>(1), dim) for displacement-only",
     "solver": "Newton-Raphson with line search, CG + SSOR for linear sub-problems",
@@ -338,13 +361,13 @@ KNOWLEDGE = {
     "elements": {
         "FESystem":
             "Vector wrapper for displacement-only formulations "
-            "(step-18): FESystem<dim>(FE_Q<dim>(degree), "
+            "(step-18, step-72): FESystem<dim>(FE_Q<dim>(degree), "
             "dim). Or the three-field (u, p̃, J̃) composition per "
             "step-44 for nearly-incompressible problems.",
         "FE_Q":
             "Displacement field; degree=2 typical to mitigate "
             "volumetric locking at small compressibility. Pair "
-            "with FE_DGP(degree-1) + FE_DGP(degree-1) inside "
+            "with FE_DGP(degree-1) + FE_DGP(degree-2) inside "
             "FESystem for step-44 three-field hyperelasticity.",
         "FE_Q_Bubbles":
             "Improved volumetric behaviour over plain FE_Q "
@@ -361,9 +384,9 @@ KNOWLEDGE = {
             "solution.",
         "FE_DGP":
             "Pressure and dilation fields in the step-44 "
-            "three-field formulation. FE_DGP(degree-1) for both the "
-            "pressure-like and the Jacobian-like (dilatation) "
-            "field.",
+            "three-field formulation. FE_DGP(degree-1) for the "
+            "pressure-like field, FE_DGP(degree-2) for the "
+            "Jacobian-like field.",
     },
     "mesh_generators": {
         "subdivided_hyper_rectangle": "Anisotropic beams / slabs. colorize=true REQUIRED for per-face BC distinction (else all faces share boundary_id=0).",
@@ -441,7 +464,7 @@ KNOWLEDGE = {
         "displacement locks at the volumetric limit. Signal: tip "
         "deflection on a Cook membrane differs from reference by "
         "30-50% as nu approaches 0.5; switching to the three-field "
-        "FESystem(FE_Q(2), dim, FE_DGP(1), 1, FE_DGP(1), 1) "
+        "FESystem(FE_Q(2), dim, FE_DGP(1), 1, FE_DGP(0), 1) "
         "recovers convergence to within 5%.",
         "[Physics] Saint-Venant-Kirchhoff unstable in compression. "
         "Use Neo-Hookean instead for any compression > ~30%. "
@@ -474,13 +497,9 @@ KNOWLEDGE = {
         "Without it, DataOut shows the reference configuration "
         "with the displacement field overlaid as colour — "
         "misleading for large-deformation problems. Signal: "
-        "DataOut::build_patches() called without a mapping "
-        "argument writes a .vtu "
-        "whose geometry is the undeformed reference triangulation "
-        "(DataOut has no set_mapping; build a const "
-        "MappingQEulerian<dim> q_mapping(degree, dof_handler, "
-        "solution) and call build_patches(q_mapping, degree), as "
-        "step-44 does); "
+        "DataOut.build_patches() called without "
+        "DataOut::set_mapping(MappingQEulerian) writes a .vtu "
+        "whose geometry is the undeformed reference triangulation; "
         "the displacement field appears only as colour overlay, "
         "not as actual node motion, even when "
         "solution.linfty_norm() is comparable to the domain size.",
@@ -517,8 +536,7 @@ KNOWLEDGE = {
         "by interpolating u = (3x, 7y) onto "
         "FESystem(FE_Q(1), 2): the extractor form returns "
         "[3,0; 0,7] and the plain form returns comp0 = (3,0), "
-        "comp1 = (0,7) — the plain call does NOT drop components, "
-        "which is what this entry used to claim. What DOES go "
+        "comp1 = (0,7) — the plain call does NOT drop components. What DOES go "
         "wrong is passing a SCALAR-shaped "
         "std::vector<Tensor<1, dim>> to the plain call on a "
         "vector-valued element: the dimension check is an Assert, "

@@ -1,16 +1,27 @@
 """NGSolve plasticity generators and knowledge."""
 
 
+from ..._placeholders import as_float, expression, is_placeholder, setting, value as _v
+
+
 def _plasticity_2d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values for your specific problem.
+    """FORMAT TEMPLATE — every problem value is a SET_<name> placeholder unless params give it; determine each one for your specific problem.
 
     Elasto-plasticity with J2/von Mises yield and isotropic hardening."""
-    E = params.get("E", 210e3)
-    nu = params.get("nu", 0.3)
-    sigma_y = params.get("yield_stress", 250.0)
-    H_hard = params.get("hardening", 1000.0)
-    n_load_steps = params.get("load_steps", 10)
-    max_load = params.get("max_load", 500.0)
+    E = _v(params, "E")
+    nu = _v(params, "nu")
+    sigma_y = _v(params, "yield_stress")
+    H_hard = _v(params, "hardening")
+    # setting (not a problem value): the load increments of the quasi-static solve; it decides how the load is
+    # ramped to max_load
+    n_load_steps = setting(params, "load_steps", 10)
+    max_load = _v(params, "max_load")
+    traction_y = _v(params, "traction_y")                # the y component of the traction on the right edge
+    u_left_x, u_left_y = _v(params, "u_left_x"), _v(params, "u_left_y")   # the support: the left edge's displacement
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # the specimen [0,lx] x [0,ly]
+    maxh = _v(params, "maxh")
+    degree = _v(params, "degree")
+    probe_x, probe_y = _v(params, "probe_x"), _v(params, "probe_y")   # the point the displacement is reported at
     mu = E / (2 * (1 + nu))
     lam = E * nu / ((1 + nu) * (1 - 2 * nu))
     K_bulk = lam + 2 * mu / 3  # for 2D plane strain
@@ -22,13 +33,13 @@ import json, math
 
 # Domain: rectangular specimen with notch — set geometry for your problem
 geo = SplineGeometry()
-pnts = [(0, 0), (10, 0), (10, 2), (0, 2)]
+pnts = [(0, 0), ({lx}, 0), ({lx}, {ly}), (0, {ly})]
 p = [geo.AddPoint(*pnt) for pnt in pnts]
 geo.Append(["line", p[0], p[1]], leftdomain=1, rightdomain=0, bc="bottom")
 geo.Append(["line", p[1], p[2]], leftdomain=1, rightdomain=0, bc="right")
 geo.Append(["line", p[2], p[3]], leftdomain=1, rightdomain=0, bc="top")
 geo.Append(["line", p[3], p[0]], leftdomain=1, rightdomain=0, bc="left")
-mesh = Mesh(geo.GenerateMesh(maxh=0.5))
+mesh = Mesh(geo.GenerateMesh(maxh={maxh}))
 
 # Material parameters
 E_mod = {E}
@@ -39,7 +50,7 @@ sigma_y = {sigma_y}
 H_hard = {H_hard}
 
 # FE space
-fes = VectorH1(mesh, order=2, dirichlet="left")
+fes = VectorH1(mesh, order={degree}, dirichlet="left")
 u, v = fes.TnT()
 
 def Strain(u):
@@ -76,12 +87,15 @@ for step in range(1, n_steps + 1):
 
     # RHS: traction on right edge + correction for plastic strain
     f = LinearForm(fes)
-    f += CoefficientFunction((traction, 0)) * v * ds("right")
+    f += CoefficientFunction((Parameter(traction), Parameter({traction_y} * load_factor))) * v * ds("right")
     f += InnerProduct(Stress_elastic(eps_p), Strain(v)) * dx
     f.Assemble()
 
-    # Solve elastic predictor
-    gfu.vec.data = a.mat.Inverse(fes.FreeDofs()) * f.vec
+    # Solve elastic predictor: the support's displacement on its dofs, then the correction on the free dofs
+    gfu.Set(CoefficientFunction(({u_left_x}, {u_left_y})), definedon=mesh.Boundaries("left"))
+    r = f.vec.CreateVector()
+    r.data = f.vec - a.mat * gfu.vec
+    gfu.vec.data += a.mat.Inverse(fes.FreeDofs()) * r
 
     # Compute trial stress
     eps_total = Strain(gfu)
@@ -105,10 +119,10 @@ vtk = VTKOutput(mesh, coefs=[gfu], names=["displacement"],
                 filename="result", subdivision=1)
 vtk.Do()
 
-# Compute final displacement at right edge
-disp_x = gfu.components[0](mesh(10, 1))
-disp_y = gfu.components[1](mesh(10, 1))
-print(f"Displacement at (10,1): u_x={{disp_x:.6e}}, u_y={{disp_y:.6e}}")
+# Final displacement at the probe point ({probe_x}, {probe_y})
+disp_x = gfu.components[0](mesh({probe_x}, {probe_y}))
+disp_y = gfu.components[1](mesh({probe_x}, {probe_y}))
+print(f"Displacement at ({probe_x},{probe_y}): u_x={{disp_x:.6e}}, u_y={{disp_y:.6e}}")
 
 summary = {{
     "n_dofs": fes.ndof,
@@ -149,14 +163,13 @@ KNOWLEDGE = {
             "hasattr(ngsolve, 'NewtonCF') is False and "
             "'from ngsolve import *' does NOT bring them in. "
             "Correct import is 'from ngsolve.fem import NewtonCF, "
-            "MinimizationCF'. An LLM agent that follows the prior "
-            "catalog hint (which read 'NewtonCF/MinimizationCF in "
-            "NGSolve') and writes 'from ngsolve import NewtonCF' "
-            "hits ImportError; 'ngsolve.NewtonCF(...)' hits "
+            "MinimizationCF'. A script that writes 'from ngsolve "
+            "import NewtonCF' hits ImportError; "
+            "'ngsolve.NewtonCF(...)' hits "
             "AttributeError. Signal: hasattr(ngsolve, 'NewtonCF') "
             "is False, hasattr(ngsolve.fem, 'NewtonCF') is True, "
             "and callable(NewtonCF) after the correct import. "
-            "(Verified empirically 2026-06-01 — Tier-2 fixture "
+            "(Verified empirically — fixture "
             "plasticity_newtoncf_in_fem_submodule in scripts/"
             "tier2_fixtures/ngsolve/.)",
             "[Physics] J2 plasticity yield criterion: sigma_vm = "
@@ -183,8 +196,7 @@ KNOWLEDGE = {
             "post-yield slope stays at E and sigma_vm overshoots "
             "sigma_y + H*alpha by a large factor — that, not the "
             "tangent value, is the check for a missing corrector. "
-            "(Verified 2026-08-06 on NGSolve 6.2.2604 — Tier-2 "
-            "fixture plasticity_post_yield_slope.)",
+            "(Verified on NGSolve 6.2.2604 — fixture plasticity_post_yield_slope.)",
             "[Numerical] Return mapping is the integration-point "
             "step: compute the elastic trial stress sigma_trial = "
             "C : (eps - eps_p_old), check sigma_vm(sigma_trial) "
@@ -195,7 +207,7 @@ KNOWLEDGE = {
             "iteration count to drive |sigma_vm - "
             "(sigma_y + H*alpha)| below 1e-10 is bounded "
             "independently of mesh size for quadratic Newton "
-            "convergence. (Catalog claim inherited.)",
+            "convergence. (Not verified by execution.)",
             "[API] Internal variables eps_p and alpha must live at "
             "the QUADRATURE POINTS of the displacement space, not "
             "on H1 nodes — and an L2 space does NOT give you them. "
@@ -224,8 +236,8 @@ KNOWLEDGE = {
             "IntegrationRuleSpace against its own "
             "GetIntegrationRules() matches "
             "exactly, and hasattr(ngsolve, 'IntegrationRuleSpace') "
-            "is False. (Verified 2026-08-06 on NGSolve 6.2.2604 — "
-            "Tier-2 fixture "
+            "is False. (Verified on NGSolve 6.2.2604 — "
+            "fixture "
             "plasticity_internal_var_quadrature_space.)",
             "[Numerical] Load stepping is required (NOT optional) "
             "for J2 + hardening — applying the full traction in "
@@ -248,8 +260,7 @@ KNOWLEDGE = {
             "while shrinking the increment to about a tenth of "
             "sigma_y or below converges — and all sufficiently "
             "small increments converge to the same displacement. "
-            "(Verified 2026-08-06 on NGSolve 6.2.2604 — Tier-2 "
-            "fixture plasticity_load_step_divergence_signature.)",
+            "(Verified on NGSolve 6.2.2604 — fixture plasticity_load_step_divergence_signature.)",
             "[Physics] For large deformations switch to the "
             "multiplicative decomposition F = F_e * F_p (not the "
             "additive eps = eps_e + eps_p which is small-strain "
@@ -264,8 +275,7 @@ KNOWLEDGE = {
             "Mandel stress from F_e disagree by a factor on the "
             "order of (Det(F))^{-1} beyond ~5%% engineering "
             "strain — observable as a divergence between the two "
-            "computed stress fields on the same gfu. (Catalog "
-            "claim inherited.)",
+            "computed stress fields on the same gfu. (Not verified by execution.)",
             "[Numerical] Consistent tangent modulus is required "
             "for quadratic global Newton convergence; the "
             "continuum tangent (elastic + plastic stiffness) does "
@@ -276,8 +286,8 @@ KNOWLEDGE = {
             "well-known formula with the projection tensor. Do "
             "NOT expect the continuum tangent to merely be slower: "
             "its per-iteration residual drop is far closer to 1 "
-            "than to the 'factor of ~2-3' the prior text quoted, "
-            "so in practice it does not converge at all inside any "
+            "than to a factor of 2-3, so in practice it does not "
+            "converge at all inside any "
             "sane iteration cap — an iteration budget generous "
             "enough to 'let it finish' does not exist. Signal: "
             "below yield, AssembleLinearization and a hand-built "
@@ -291,8 +301,7 @@ KNOWLEDGE = {
             "|r_{k+1}|/|r_k| sits at a nearly CONSTANT value just "
             "under 1 and the run is still above tolerance when the "
             "cap is hit. Watch the ratio, not the iteration count. "
-            "(Verified 2026-08-06 on NGSolve 6.2.2604 — Tier-2 "
-            "fixture plasticity_consistent_tangent.)",
+            "(Verified on NGSolve 6.2.2604 — fixture plasticity_consistent_tangent.)",
         ],
     },
 }

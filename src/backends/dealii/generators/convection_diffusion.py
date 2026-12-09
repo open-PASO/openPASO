@@ -3,18 +3,28 @@
 Based on deal.II tutorial step-9.
 """
 
+from ..._placeholders import value as _v
+
 
 def _convdiff_2d(params: dict) -> str:
     """FORMAT TEMPLATE: generates a compilable deal.II C++ program.
 
-    All parameter defaults are placeholders. The user/agent must set values
-    appropriate to the specific problem being solved.
+    Every problem value is a SET_<name> placeholder unless params give it;
+    determine each one for your specific problem.
     Based on deal.II step-9.
     """
-    refinements = params.get("refinements", 5)
-    eps = params.get("diffusion", 0.01)
+    refinements = _v(params, "refinements")
+    eps = _v(params, "diffusion")
+    L = _v(params, "L")                                   # domain [0, L]^2
+    degree = _v(params, "degree")                         # FE_Q degree
+    beta_x, beta_y = _v(params, "beta_x"), _v(params, "beta_y")   # advection velocity
+    source = _v(params, "source")                         # f
+    u_boundary = _v(params, "u_boundary")                # the Dirichlet value of u on the boundary
+    tau_supg = _v(params, "tau_supg")                    # the SUPG parameter tau (a free stabilization parameter)
     return f'''\
 /* Convection-diffusion: SUPG stabilized — deal.II (step-9 inspired) */
+#include <deal.II/base/logstream.h>
+#include <deal.II/base/revision.h>
 #include <deal.II/grid/tria.h>
 #include <deal.II/grid/grid_generator.h>
 #include <deal.II/fe/fe_q.h>
@@ -36,12 +46,17 @@ def _convdiff_2d(params: dict) -> str:
 using namespace dealii;
 
 int main() {{
+  deallog.depth_console(2);   // and SolverControl at its defaults: a log flag adds a line per iteration
+  // the library's own line, its version and git revision from its headers, so the console shows
+  // which code ran whatever the solve (a direct one prints none)
+  deallog << DEAL_II_PACKAGE_NAME << ' ' << DEAL_II_PACKAGE_VERSION << ", git revision " << DEAL_II_GIT_REVISION
+          << std::endl;
   const int dim = 2;
   Triangulation<dim> tria;
-  GridGenerator::hyper_cube(tria, 0, 1);
+  GridGenerator::hyper_cube(tria, 0, {L});
   tria.refine_global({refinements});
 
-  FE_Q<dim> fe(1);
+  FE_Q<dim> fe({degree});
   DoFHandler<dim> dof_handler(tria);
   dof_handler.distribute_dofs(fe);
 
@@ -59,8 +74,8 @@ int main() {{
   // Element-wise init: Tensor's array constructor is explicit, so
   // brace-list construction fails to compile (deal.II 9.3.x).
   Tensor<1, dim> beta;
-  beta[0] = 1.0;
-  beta[1] = 0.5;
+  beta[0] = {beta_x};
+  beta[1] = {beta_y};
 
   QGauss<dim> quadrature(2);
   FEValues<dim> fe_values(fe, quadrature,
@@ -77,7 +92,10 @@ int main() {{
     cell_rhs = 0;
     const double h = cell->diameter();
     const double Pe = beta.norm() * h / (2.0 * eps);
-    const double tau = (Pe > 1.0) ? h / (2.0 * beta.norm()) * (1.0 - 1.0 / Pe) : 0.0;
+    // tau: the SUPG parameter, a free stabilization parameter to set for your problem (a classical choice:
+    // h / (2 |beta|) * (1 - 1 / Pe) for Pe > 1, else 0, the critical approximation of the 1-D optimal
+    // value coth(Pe) - 1 / Pe: Brooks & Hughes 1982, Comput. Methods Appl. Mech. Engrg. 32)
+    const double tau = {tau_supg};
 
     for (unsigned int q = 0; q < quadrature.size(); ++q) {{
       for (unsigned int i = 0; i < dpc; ++i) {{
@@ -90,7 +108,7 @@ int main() {{
           cell_matrix(i, j) += (eps * grad_phi_i * grad_phi_j + supg_test * advection)
                                * fe_values.JxW(q);
         }}
-        cell_rhs(i) += 1.0 * supg_test * fe_values.JxW(q);
+        cell_rhs(i) += {source} * supg_test * fe_values.JxW(q);
       }}
     }}
     cell->get_dof_indices(local_dof_indices);
@@ -103,7 +121,7 @@ int main() {{
 
   std::map<types::global_dof_index, double> boundary_values;
   VectorTools::interpolate_boundary_values(dof_handler, 0,
-    Functions::ZeroFunction<dim>(), boundary_values);
+    Functions::ConstantFunction<dim>({u_boundary}), boundary_values);
   MatrixTools::apply_boundary_values(boundary_values, system_matrix, solution, system_rhs);
 
   SolverControl sc(1000, 1e-10);
@@ -151,9 +169,8 @@ KNOWLEDGE = {
             "combined with FE_DGQ on cells, trace unknowns live "
             "only on faces, cheaper than full DG.",
         "FE_DGP":
-            "DG P_k space with a Legendre (L2-orthonormal) basis; "
-            "alternative to FE_DGQ for higher-order accurate "
-            "transport.",
+            "DG monomial basis; alternative to FE_DGQ for "
+            "higher-order accurate transport.",
         "FE_Q_Hierarchical":
             "For hp-adaptive refinement around shock layers; "
             "combine with anisotropic refinement (step-30) so "
@@ -167,7 +184,7 @@ KNOWLEDGE = {
         "merge_triangulations": "Heterogeneous-coefficient demos (high-diff + low-diff patches).",
     },
     "solvers": [
-        "SolverBicgstab<>             — non-symmetric system from convection term; best for SUPG",
+        "SolverBiCGStab<>             — non-symmetric system from convection term; best for SUPG",
         "SolverGMRES<>                — robust alternative; works when BiCGStab stagnates",
         "SparseDirectUMFPACK          — for DG up to ~10^4 cells; block-diagonal mass makes direct solves cheap",
     ],
@@ -179,7 +196,7 @@ KNOWLEDGE = {
     "pitfalls": [
         "[Numerical] SUPG stabilisation parameter: "
         "tau = h/(2|b|) * (coth(Pe_h) - 1/Pe_h) with the CELL Peclet "
-        "number Pe_h = |b|*h/(2*eps). The doubly-asymptotic factor is "
+        "number Pe_h = |b|*h/(2*eps). The optimal factor (Brooks & Hughes 1982, Comput. Methods Appl. Mech. Engrg. 32) is "
         "what makes it right at BOTH ends: it tends to 1 at large Pe_h "
         "(full upwinding) and to 0 at small Pe_h, so a smooth "
         "diffusion-dominated solution is left alone. The bare "

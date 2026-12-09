@@ -3,23 +3,32 @@
 from ._common import output_idioms
 
 
+from ..._placeholders import as_float, is_placeholder, markup_value as _v, setting
+
+
 def _cht_circle_2d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values for
-    your specific problem.
+    """FORMAT TEMPLATE — every problem value is a <name> placeholder unless
+    params give it; determine each one for your specific problem.
 
     Self-consistent wall temperature: the tallied per-element energy flux
     drives a radiative-equilibrium wall temperature (fix surf/temp), which the
     diffuse wall model then reads back through a custom per-surf attribute.
     """
-    vstream = params.get("vstream", 2634.1)
-    t_free = params.get("t_free", 200.0)
-    t_init = params.get("t_init", 100.0)
-    emis = params.get("emis", 0.9)
-    nrho = params.get("nrho", 4.247e19)
-    fnum = params.get("fnum", 7.0e14)
-    dt = params.get("dt", 3.5e-7)
-    nevery = params.get("nevery", 200)
-    nsteps = params.get("nsteps", 600)
+    vstream = _v(params, "vstream")
+    t_free = _v(params, "t_free")
+    t_init = _v(params, "t_init")
+    emis = _v(params, "emis")
+    nrho = _v(params, "nrho")
+    fnum = _v(params, "fnum")
+    dt = _v(params, "dt")
+    # setting (not a problem value): the averaging, wall-temperature update and output interval
+    nevery = setting(params, "nevery", 200)
+    nsteps = _v(params, "nsteps")
+    xlo, xhi, ylo, yhi = _v(params, "xlo"), _v(params, "xhi"), _v(params, "ylo"), _v(params, "yhi")   # the box
+    nx, ny = _v(params, "nx"), _v(params, "ny")
+    acc = _v(params, "acc")                              # the wall accommodation
+    vstream_y = _v(params, "vstream_y")                  # the inflow's y velocity (z: the 2d plane reduction)
+    u_wall_x, u_wall_y = _v(params, "u_wall_x"), _v(params, "u_wall_y")   # the body wall's velocity (diffuse 'translate')
     return f"""\
 # DSMC gas <-> surface conjugate heat transfer - SPARTA
 # Order matters: compute surf -> fix ave/surf -> fix surf/temp (which CREATES
@@ -29,10 +38,10 @@ dimension        2
 global           nrho {nrho} fnum {fnum} gridcut 0.01
 timestep         {dt}
 boundary         o ro p
-create_box       -0.2 0.65 0.0 0.4 -0.5 0.5
-create_grid      30 15 1 block * * *
+create_box       {xlo} {xhi} {ylo} {yhi} -0.5 0.5
+create_grid      {nx} {ny} 1 block * * *
 species          ar.species Ar
-mixture          all vstream {vstream} 0.0 0.0 temp {t_free}
+mixture          all vstream {vstream} {vstream_y} 0.0 temp {t_free}
 collide          vss all ar.vss
 collide_modify   vremax 1000 yes
 read_surf        circle.surf group 1
@@ -40,7 +49,7 @@ compute          q surf all all etot
 fix              fq ave/surf all 1 {nevery} {nevery} c_q[1] ave one
 # the SOURCE must be a per-surf VECTOR: f_<avesurf>, not the raw compute ID
 fix              tw surf/temp all {nevery} f_fq {t_init} {emis} temperature
-surf_collide     wall diffuse s_temperature 1.0
+surf_collide     wall diffuse s_temperature {acc} translate {u_wall_x} {u_wall_y} 0.0
 surf_modify      1 collide wall
 fix              in emit/face all xlo
 create_particles all n 0
@@ -63,7 +72,7 @@ KNOWLEDGE = {
             "compute surf": "compute <ID> surf <grp> <mix> etot — total energy "
                             "flux per surface element (per-surf ARRAY)",
             "fix ave/surf": "fix <ID> ave/surf <grp> <Nevery> <Nrepeat> "
-                            "<Nfreq> c_<ID>[1] [ave one|running]",
+                            "<Nfreq> c_<ID>[1] [ave one|running|window M]",
             "fix surf/temp": "fix <ID> surf/temp <grp> <Nevery> <f_source> "
                              "<Tinit> <emisurf> <custom-name> — CREATES the "
                              "custom per-surf attribute; 0 < emisurf <= 1",
@@ -99,7 +108,7 @@ KNOWLEDGE = {
             "is missing altogether, so the error does not tell you which "
             "mistake you made. "
             "Signal: 'ERROR: Surf_collide tsurf could not find custom "
-            "attribute (../surf_collide.cpp:141)' (line 167 in 27Aug2026).",
+            "attribute (../surf_collide.cpp:141)'.",
 
             "[Syntax] The <source> argument of fix surf/temp is BRACKET-driven, "
             "not compute-versus-fix: a bare id must name a per-surf VECTOR and "
@@ -127,7 +136,7 @@ KNOWLEDGE = {
             "f_ID[1], f_ID[2], ... The upstream compute surf feeding it is the "
             "opposite: always an array, so always indexed. "
             "Signal: 'ERROR: Compute reduce fix does not calculate a per-surf "
-            "array (../compute_reduce.cpp:293)' (line 297 in 27Aug2026) when you index a "
+            "array (../compute_reduce.cpp:293)' when you index a "
             "single-value fix. Do not confuse it with line 280, which is the "
             "per-GRID twin of the same message ('... does not calculate a "
             "per-grid array') raised by a fix ave/grid.",
@@ -154,8 +163,7 @@ KNOWLEDGE = {
 
             "[Setup] A half-body surface used with a symmetry plane is an OPEN "
             "curve and fails the watertight test. Put the open endpoints "
-            "exactly on a box face. The 'clip' keyword is NOT the remedy and "
-            "an earlier wording implied it was: measured, an open curve in the "
+            "exactly on a box face. The 'clip' keyword is NOT the remedy: measured, an open curve in the "
             "interior fails the watertight test with 'clip' exactly as without "
             "it, and a curve whose endpoints sit on a box face is accepted "
             "either way. "
@@ -171,7 +179,7 @@ KNOWLEDGE = {
             "internal variable can then be used DIRECTLY as a surf_collide "
             "temperature ('surf_collide W diffuse v_<name> 1.0') with no "
             "equal-style wrapper, because Variable::equal_style() returns true "
-            "for INTERNAL (variable.cpp:1016) (line 1061 in 27Aug2026) — a draft of this entry claimed a "
+            "for INTERNAL (variable.cpp:1016) — a draft of this entry claimed a "
             "wrapper was required and execution showed it is not. The PROCESS "
             "variable must be a global SCALAR or ONE element of a global "
             "VECTOR; a compute producing a global ARRAY, such as 'compute "
@@ -183,13 +191,13 @@ KNOWLEDGE = {
             "in mode vector carrying exactly ONE compute value and index it "
             "once. "
             "Signal: 'ERROR: Fix controller variable is not internal-style "
-            "variable (../fix_controller.cpp:135)' (line 136 in 27Aug2026) for the control variable, "
+            "variable (../fix_controller.cpp:135)' for the control variable, "
             "and 'ERROR: Fix controller compute does not calculate a global "
-            "scalar or vector (../fix_controller.cpp:104)' (line 105 in 27Aug2026) (or the fix twin at "
+            "scalar or vector (../fix_controller.cpp:104)' (or the fix twin at "
             "line 118) for a process variable of the wrong shape. For the "
             "two-index case there is NO signal — print the process variable "
             "alongside f_<ID>[1] in stats_style and check the controller is "
-            "reacting to the column you meant. (Verified 2026-08-07)",
+            "reacting to the column you meant. (Verified)",
 
             "[Numerical] 'fix controller' uses the OPPOSITE sign convention to "
             "textbook PID and the source says so in a comment: it computes "
@@ -212,8 +220,8 @@ KNOWLEDGE = {
             "P, I and D contributions, which the fix exposes as a global "
             "3-vector) doing the same. The only guard that ever fires is the "
             "consumer's own: 'ERROR: Surf_collide tsurf <= 0.0 "
-            "(../surf_collide.cpp:183)' (line 209 in 27Aug2026) when the runaway goes negative. "
-            "(Verified 2026-08-07)",
+            "(../surf_collide.cpp:183)' when the runaway goes negative. "
+            "(Verified)",
 
             "[Numerical] The controller gains are not dimensionless and not "
             "independent of the schedule: the fix forms tau = Nevery * "
@@ -229,7 +237,7 @@ KNOWLEDGE = {
             "Signal: a loop that was stable becomes oscillatory or sluggish "
             "after a timestep or Nevery change with the gains untouched — "
             "compare kp*alpha*tau before and after rather than kp. "
-            "(Verified 2026-08-07)",
+            "(Verified)",
 
             "[Physics] SPARTA has NO heat-flux wall boundary condition. Every "
             "surf_collide style either fixes the wall TEMPERATURE (diffuse, "
@@ -251,7 +259,7 @@ KNOWLEDGE = {
             "number, the flux is an output, not an input, whatever the problem "
             "statement asked for. There is no error to look for here — a deck "
             "that silently imposes a temperature where a flux was wanted runs "
-            "perfectly. (Verified 2026-08-07)",
+            "perfectly. (Verified)",
         ],
     },
 }

@@ -17,6 +17,9 @@ Two templates are provided:
 """
 
 
+from ..._placeholders import MARKUP, count, derived, is_placeholder, setting, markup_value as _v
+
+
 def _hex_block(x0, x1, y0, y1, z0, z1, nx, ny, nz, nid0=1, eid0=1):
     """Structured hex8 block. Returns (nodes, elems, nid) where
     ``nid(i, j, k)`` gives the node id at lattice position (i, j, k)."""
@@ -67,9 +70,15 @@ def _rigid_body_3d_pushdown(params: dict) -> str:
     separates. For a real separable interface use
     ``rigid_contact_3d_indentation`` instead.
     """
-    E = params.get("E", 1000.0)
-    nu = params.get("nu", 0.3)
-    dz = params.get("displacement", -0.1)
+    E = _v(params, "E")
+    nu = _v(params, "nu")
+    dz = _v(params, "displacement")
+    density, impactor_density = _v(params, "density"), _v(params, "impactor_density")
+    # geometry: the block [0,lx] x [0,ly] x [0,z_mid] and the impactor above it up to z = lz
+    lx, ly, z_mid, lz = _v(params, "lx"), _v(params, "ly"), _v(params, "z_mid"), _v(params, "lz")
+    u_base_x, u_base_y, u_base_z = _v(params, "u_base_x"), _v(params, "u_base_y"), _v(params, "u_base_z")   # the base's displacement (its support)
+    u_impactor_x, u_impactor_y = _v(params, "u_impactor_x"), _v(params, "u_impactor_y")   # the impactor's x and y translation (its guide)
+    rot_impactor_x, rot_impactor_y, rot_impactor_z = _v(params, "rot_impactor_x"), _v(params, "rot_impactor_y"), _v(params, "rot_impactor_z")   # the impactor's rotation about x, y, z (FEBio dofs Ru, Rv, Rw)
     return f'''\
 <?xml version="1.0" encoding="ISO-8859-1"?>
 <febio_spec version="4.0">
@@ -84,28 +93,28 @@ def _rigid_body_3d_pushdown(params: dict) -> str:
   </Control>
   <Material>
     <material id="1" name="Deformable" type="isotropic elastic">
-      <density>1.0</density>
+      <density>{density}</density>
       <E>{E}</E>
       <v>{nu}</v>
     </material>
     <material id="2" name="Impactor" type="rigid body">
-      <density>10.0</density>
+      <density>{impactor_density}</density>
     </material>
   </Material>
   <Mesh>
     <Nodes name="Object1">
       <node id="1">0,0,0</node>
-      <node id="2">1,0,0</node>
-      <node id="3">1,1,0</node>
-      <node id="4">0,1,0</node>
-      <node id="5">0,0,0.5</node>
-      <node id="6">1,0,0.5</node>
-      <node id="7">1,1,0.5</node>
-      <node id="8">0,1,0.5</node>
-      <node id="9">0,0,1</node>
-      <node id="10">1,0,1</node>
-      <node id="11">1,1,1</node>
-      <node id="12">0,1,1</node>
+      <node id="2">{lx},0,0</node>
+      <node id="3">{lx},{ly},0</node>
+      <node id="4">0,{ly},0</node>
+      <node id="5">0,0,{z_mid}</node>
+      <node id="6">{lx},0,{z_mid}</node>
+      <node id="7">{lx},{ly},{z_mid}</node>
+      <node id="8">0,{ly},{z_mid}</node>
+      <node id="9">0,0,{lz}</node>
+      <node id="10">{lx},0,{lz}</node>
+      <node id="11">{lx},{ly},{lz}</node>
+      <node id="12">0,{ly},{lz}</node>
     </Nodes>
     <Elements type="hex8" name="DeformablePart">
       <elem id="1">1,2,3,4,5,6,7,8</elem>
@@ -120,18 +129,44 @@ def _rigid_body_3d_pushdown(params: dict) -> str:
     <SolidDomain name="ImpactorPart" mat="Impactor"/>
   </MeshDomains>
   <Boundary>
-    <bc name="fix" type="zero displacement" node_set="base">
-      <x_dof>1</x_dof><y_dof>1</y_dof><z_dof>1</z_dof>
+    <bc name="fix_x" type="prescribed displacement" node_set="base">
+      <dof>x</dof>
+      <value>{u_base_x}</value>
+    </bc>
+    <bc name="fix_y" type="prescribed displacement" node_set="base">
+      <dof>y</dof>
+      <value>{u_base_y}</value>
+    </bc>
+    <bc name="fix_z" type="prescribed displacement" node_set="base">
+      <dof>z</dof>
+      <value>{u_base_z}</value>
     </bc>
   </Boundary>
   <Rigid>
-    <rigid_bc name="impactor_lock" type="rigid_fixed">
+    <rigid_bc name="impactor_lock_x" type="rigid_displacement">
       <rb>2</rb>
-      <Rx_dof>1</Rx_dof>
-      <Ry_dof>1</Ry_dof>
-      <Ru_dof>1</Ru_dof>
-      <Rv_dof>1</Rv_dof>
-      <Rw_dof>1</Rw_dof>
+      <dof>x</dof>
+      <value>{u_impactor_x}</value>
+    </rigid_bc>
+    <rigid_bc name="impactor_lock_y" type="rigid_displacement">
+      <rb>2</rb>
+      <dof>y</dof>
+      <value>{u_impactor_y}</value>
+    </rigid_bc>
+    <rigid_bc name="impactor_lock_Ru" type="rigid_rotation">
+      <rb>2</rb>
+      <dof>Ru</dof>
+      <value>{rot_impactor_x}</value>
+    </rigid_bc>
+    <rigid_bc name="impactor_lock_Rv" type="rigid_rotation">
+      <rb>2</rb>
+      <dof>Rv</dof>
+      <value>{rot_impactor_y}</value>
+    </rigid_bc>
+    <rigid_bc name="impactor_lock_Rw" type="rigid_rotation">
+      <rb>2</rb>
+      <dof>Rw</dof>
+      <value>{rot_impactor_z}</value>
     </rigid_bc>
     <rigid_bc name="impactor_push" type="rigid_displacement">
       <rb>2</rb>
@@ -170,36 +205,59 @@ def _rigid_contact_3d_indentation(params: dict) -> str:
     resolved contact patch (flat under the punch, rising to the free
     surface outside it).
 
-    params: E, nu (block), nx/ny/nz (block refinement), inx/iny (punch
-    refinement), gap, indentation, penalty, time_steps.
+    params (every problem value is a <name> placeholder unless given): E, nu,
+    density, punch_density (block, punch), nx/ny/nz (block refinement),
+    inx/iny (punch refinement), the block [0,lx] x [0,ly] x [0,z_top], the
+    punch [punch_x0,punch_x1] x [punch_y0,punch_y1] of height punch_height,
+    gap, indentation, penalty; time_steps (load increments, a solver setting).
     """
-    E = params.get("E", 1000.0)
-    nu = params.get("nu", 0.3)
-    nx = int(params.get("nx", 8))
-    ny = int(params.get("ny", 8))
-    nz = int(params.get("nz", 4))
-    inx = int(params.get("inx", 4))
-    iny = int(params.get("iny", 4))
-    gap = params.get("gap", 0.05)
-    depth = params.get("indentation", 0.10)
-    penalty = params.get("penalty", 10.0)
-    nsteps = int(params.get("time_steps", 10))
+    E = _v(params, "E")
+    nu = _v(params, "nu")
+    nx = _v(params, "nx", count)
+    ny = _v(params, "ny", count)
+    nz = _v(params, "nz", count)
+    inx = _v(params, "inx", count)
+    iny = _v(params, "iny", count)
+    gap = _v(params, "gap")
+    depth = _v(params, "indentation")
+    penalty = _v(params, "penalty")
+    # setting (not a problem value): the number of load increments of the STATIC solve; it decides how the
+    # indentation is ramped, not the problem
+    nsteps = count(setting(params, "time_steps", 10))
+    density, punch_density = _v(params, "density"), _v(params, "punch_density")
+    lx, ly, z_top = _v(params, "lx"), _v(params, "ly"), _v(params, "z_top")
+    px0, px1 = _v(params, "punch_x0"), _v(params, "punch_x1")
+    py0, py1 = _v(params, "punch_y0"), _v(params, "punch_y1")
+    punch_height = _v(params, "punch_height")
 
-    z_top = 0.5
-    z_punch0 = z_top + gap
-    z_punch1 = z_punch0 + 0.2
-    bn, be, bid = _hex_block(0, 1, 0, 1, 0, z_top, nx, ny, nz, nid0=1, eid0=1)
-    pn, pe, pid = _hex_block(0.25, 0.75, 0.25, 0.75, z_punch0, z_punch1,
-                             inx, iny, 1, nid0=len(bn) + 1, eid0=len(be) + 1)
+    if any(is_placeholder(x) for x in (nx, ny, nz, inx, iny, lx, ly, z_top, gap, px0, px1, py0, py1,
+                                       punch_height)):
+        # the meshes, surfaces and node sets are derived from these: without them they are placeholders too
+        nodes_b, nodes_p, elems_b, elems_p, quads_t, quads_b = (f"      {derived(s, MARKUP)}" for s in (
+            "block_node_list_from_nx_ny_nz_lx_ly_z_top", "punch_node_list_from_inx_iny_punch_geometry_gap",
+            "block_element_list_from_nx_ny_nz", "punch_element_list_from_inx_iny",
+            "block_top_quads_from_nx_ny", "punch_bottom_quads_from_inx_iny"))
+        base = derived("base_node_ids_from_nx_ny", MARKUP)
+    else:
+        z_punch0 = z_top + gap
+        z_punch1 = z_punch0 + punch_height
+        bn, be, bid = _hex_block(0, lx, 0, ly, 0, z_top, nx, ny, nz, nid0=1, eid0=1)
+        pn, pe, pid = _hex_block(px0, px1, py0, py1, z_punch0, z_punch1,
+                                 inx, iny, 1, nid0=len(bn) + 1, eid0=len(be) + 1)
 
-    # block top surface, outward normal +z
-    top = [[bid(i, j, nz), bid(i + 1, j, nz), bid(i + 1, j + 1, nz), bid(i, j + 1, nz)]
-           for j in range(ny) for i in range(nx)]
-    # punch bottom surface, outward normal -z
-    bot = [[pid(i, j, 0), pid(i, j + 1, 0), pid(i + 1, j + 1, 0), pid(i + 1, j, 0)]
-           for j in range(iny) for i in range(inx)]
-    base = ",".join(str(bid(i, j, 0)) for j in range(ny + 1) for i in range(nx + 1))
+        # block top surface, outward normal +z
+        top = [[bid(i, j, nz), bid(i + 1, j, nz), bid(i + 1, j + 1, nz), bid(i, j + 1, nz)]
+               for j in range(ny) for i in range(nx)]
+        # punch bottom surface, outward normal -z
+        bot = [[pid(i, j, 0), pid(i, j + 1, 0), pid(i + 1, j + 1, 0), pid(i + 1, j, 0)]
+               for j in range(iny) for i in range(inx)]
+        base = ",".join(str(bid(i, j, 0)) for j in range(ny + 1) for i in range(nx + 1))
+        nodes_b, nodes_p, elems_b, elems_p = _xml_nodes(bn), _xml_nodes(pn), _xml_elems(be), _xml_elems(pe)
+        quads_t, quads_b = _xml_quads(top), _xml_quads(bot)
 
+    u_base_x, u_base_y, u_base_z = _v(params, "u_base_x"), _v(params, "u_base_y"), _v(params, "u_base_z")   # the base's displacement (its support)
+    u_punch_x, u_punch_y = _v(params, "u_punch_x"), _v(params, "u_punch_y")   # the punch's x and y translation (its guide)
+    rot_punch_x, rot_punch_y, rot_punch_z = _v(params, "rot_punch_x"), _v(params, "rot_punch_y"), _v(params, "rot_punch_z")   # the punch's rotation about x, y, z (FEBio dofs Ru, Rv, Rw)
     return f'''\
 <?xml version="1.0" encoding="ISO-8859-1"?>
 <febio_spec version="4.0">
@@ -215,31 +273,31 @@ def _rigid_contact_3d_indentation(params: dict) -> str:
   </Control>
   <Material>
     <material id="1" name="Block" type="neo-Hookean">
-      <density>1.0</density>
+      <density>{density}</density>
       <E>{E}</E>
       <v>{nu}</v>
     </material>
     <material id="2" name="Punch" type="rigid body">
-      <density>1.0</density>
+      <density>{punch_density}</density>
     </material>
   </Material>
   <Mesh>
     <Nodes name="AllNodes">
-{_xml_nodes(bn)}
-{_xml_nodes(pn)}
+{nodes_b}
+{nodes_p}
     </Nodes>
     <Elements type="hex8" name="BlockPart">
-{_xml_elems(be)}
+{elems_b}
     </Elements>
     <Elements type="hex8" name="PunchPart">
-{_xml_elems(pe)}
+{elems_p}
     </Elements>
     <NodeSet name="base">{base}</NodeSet>
     <Surface name="BlockTop">
-{_xml_quads(top)}
+{quads_t}
     </Surface>
     <Surface name="PunchBottom">
-{_xml_quads(bot)}
+{quads_b}
     </Surface>
     <SurfacePair name="PunchOnBlock">
       <primary>BlockTop</primary>
@@ -251,18 +309,44 @@ def _rigid_contact_3d_indentation(params: dict) -> str:
     <SolidDomain name="PunchPart" mat="Punch"/>
   </MeshDomains>
   <Boundary>
-    <bc name="fixbase" type="zero displacement" node_set="base">
-      <x_dof>1</x_dof><y_dof>1</y_dof><z_dof>1</z_dof>
+    <bc name="fixbase_x" type="prescribed displacement" node_set="base">
+      <dof>x</dof>
+      <value>{u_base_x}</value>
+    </bc>
+    <bc name="fixbase_y" type="prescribed displacement" node_set="base">
+      <dof>y</dof>
+      <value>{u_base_y}</value>
+    </bc>
+    <bc name="fixbase_z" type="prescribed displacement" node_set="base">
+      <dof>z</dof>
+      <value>{u_base_z}</value>
     </bc>
   </Boundary>
   <Rigid>
-    <rigid_bc name="punch_lock" type="rigid_fixed">
+    <rigid_bc name="punch_lock_x" type="rigid_displacement">
       <rb>2</rb>
-      <Rx_dof>1</Rx_dof>
-      <Ry_dof>1</Ry_dof>
-      <Ru_dof>1</Ru_dof>
-      <Rv_dof>1</Rv_dof>
-      <Rw_dof>1</Rw_dof>
+      <dof>x</dof>
+      <value>{u_punch_x}</value>
+    </rigid_bc>
+    <rigid_bc name="punch_lock_y" type="rigid_displacement">
+      <rb>2</rb>
+      <dof>y</dof>
+      <value>{u_punch_y}</value>
+    </rigid_bc>
+    <rigid_bc name="punch_lock_Ru" type="rigid_rotation">
+      <rb>2</rb>
+      <dof>Ru</dof>
+      <value>{rot_punch_x}</value>
+    </rigid_bc>
+    <rigid_bc name="punch_lock_Rv" type="rigid_rotation">
+      <rb>2</rb>
+      <dof>Rv</dof>
+      <value>{rot_punch_y}</value>
+    </rigid_bc>
+    <rigid_bc name="punch_lock_Rw" type="rigid_rotation">
+      <rb>2</rb>
+      <dof>Rw</dof>
+      <value>{rot_punch_z}</value>
     </rigid_bc>
     <rigid_bc name="punch_push" type="rigid_displacement">
       <rb>2</rb>
@@ -375,7 +459,7 @@ KNOWLEDGE = {
                 "believes the deck is fine. The second form is caught "
                 "at parse with tag \"rigid_bc\" (line N) : `"
                 "unrecognized tag`. "
-                "(Executed 2026-08-03, FEBio 4.12.0.86045466d.)"
+                "(Executed on FEBio 4.12.0.86045466d.)"
             ),
             (
                 "[Syntax] The rigid DOF spelling is DIFFERENT for each "
@@ -403,7 +487,7 @@ KNOWLEDGE = {
                 "the capitalised translation DOF, and tag \"dof\" "
                 "(line N) : invalid value: u for the lowercase rotation "
                 "DOF, both with `Reading file ...FAILED!` and exit 1. "
-                "(Executed 2026-08-03, FEBio 4.12.0.86045466d.)"
+                "(Executed on FEBio 4.12.0.86045466d.)"
             ),
             (
                 "[Numerical] A rigid body and a deformable body that do "
@@ -451,7 +535,7 @@ KNOWLEDGE = {
                 "the deformable surface under the indenter has moved. "
                 "Template rigid_contact_3d_indentation ships the "
                 "working deck. "
-                "(Executed 2026-08-03, FEBio 4.12.0.86045466d.)"
+                "(Executed on FEBio 4.12.0.86045466d.)"
             ),
             (
                 "[Numerical] A <Contact> section with the DEFAULT "
@@ -489,7 +573,7 @@ KNOWLEDGE = {
                 "message, nothing in the log that separates working "
                 "contact from inactive contact. Verify by reading node z "
                 "back out of a <logfile>. "
-                "(Executed 2026-08-03, FEBio 4.12.0.86045466d.)"
+                "(Executed on FEBio 4.12.0.86045466d.)"
             ),
             (
                 "[Discretization] Contact <Surface> facets must wind so "
@@ -528,7 +612,7 @@ KNOWLEDGE = {
                 "`E R R O R   T E R M I N A T I O N`. Generate facets "
                 "from the parent hex face rather than by hand, and check "
                 "penetration numerically out of a <logfile>. "
-                "(Executed 2026-08-03, FEBio 4.12.0.86045466d.)"
+                "(Executed on FEBio 4.12.0.86045466d.)"
             ),
             (
                 "[Syntax] <SurfacePair> children are <primary> and "
@@ -563,7 +647,7 @@ KNOWLEDGE = {
                 "the named pair does not exist in <Mesh>; tag "
                 "\"contact\" (line N) : `unrecognized tag` for "
                 "<contact ...></contact> with an empty body. "
-                "(Executed 2026-08-03, FEBio 4.12.0.86045466d.)"
+                "(Executed on FEBio 4.12.0.86045466d.)"
             ),
             (
                 "[Input] <center_of_mass> is OPTIONAL on a 'rigid body' "
@@ -590,7 +674,7 @@ KNOWLEDGE = {
                 "and all steps completed; the only detection is to read "
                 "node positions back out of a <logfile> and check where "
                 "the body actually pivoted. "
-                "(Executed 2026-08-03, FEBio 4.12.0.86045466d.)"
+                "(Executed on FEBio 4.12.0.86045466d.)"
             ),
         ],
     },

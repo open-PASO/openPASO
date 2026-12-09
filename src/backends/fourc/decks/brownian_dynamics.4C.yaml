@@ -1,9 +1,11 @@
+# Settings kept as written (not problem values; each decides how 4C solves, never the problem): RANDSEED (the noise's seed: makes a run reproducible); THETA 1 (One-Step-Theta with theta = 1: backward Euler; theta = 1/2 would be Crank-Nicolson, Crank & Nicolson 1947); TOLDISP (the Newton stop); MAXITER (the Newton iteration cap); MASSLIN rotations (the mass matrix's linearization); NEGLECTINERTIA true (overdamped dynamics); FILESTEPS, STDOUTEVERY and INTERVAL_STEPS (output); SOLVER 1 UMFPACK (a direct solve); BIN_SIZE_LOWER_BOUND (the binning's resolution).
+# Structure, not problem values: PERIODICONOFF 1 1 1 makes the box periodic; the Neumann VAL scales FUNCT2 and the Dirichlet VAL FUNCT1; the filaments start at their reference geometry (the node coordinates and TRIADS, values) at rest: a Reissner beam's rotations have no initial-field form and a Velocity initial field would act on the rotation dofs of HERMITE_CENTERLINE's internal nodes.
 # Brownian dynamics of two semiflexible filaments in a heat bath.
 # Each beam element picks up a random force/moment of variance 2*KT*zeta/dt
 # plus the matching viscous drag, so the filaments fluctuate thermally while
-# transient crosslinkers tie them together. With EI = 1.3e9*2.85e-11 = 0.037
-# and KT = 4.045e-3 the persistence length EI/KT = 9.2 is about one filament
-# length: the semiflexible regime. RANDSEED makes the noise reproducible.
+# transient crosslinkers tie them together. The persistence length EI/KT
+# compared with the filament length decides the regime (semiflexible when they
+# are about equal). RANDSEED makes the noise reproducible.
 PROBLEM TYPE:
   PROBLEMTYPE: "Polymer_Network"
   RANDSEED: 1
@@ -35,9 +37,9 @@ IO/RUNTIME VTK OUTPUT/BEAMS:
 # the dynamics is overdamped, drag balances elastic and stochastic forces.
 STRUCTURAL DYNAMIC:
   DYNAMICTYPE: "OneStepTheta"
-  TIMESTEP: 0.0001
-  NUMSTEP: 100
-  MAXTIME: 10000
+  TIMESTEP: <timestep>
+  NUMSTEP: <number_of_steps>
+  MAXTIME: <end_time>
   TOLDISP: 1e-12
   MAXITER: 15
   MASSLIN: "rotations"
@@ -49,7 +51,7 @@ STRUCTURAL DYNAMIC/ONESTEPTHETA:
 BINNING STRATEGY:
   BIN_SIZE_LOWER_BOUND: 2
   PERIODICONOFF: "1 1 1"
-  DOMAINBOUNDINGBOX: "0 0 0 10 6 6"
+  DOMAINBOUNDINGBOX: "<periodic_box>"
 # THE thermal section. KT is the thermal energy: set it to 0 and the run is
 # purely deterministic. The three damping coefficients per unit filament
 # length are (translational parallel, translational perpendicular,
@@ -58,20 +60,20 @@ BINNING STRATEGY:
 # small that the noise breaks the Newton solver.
 BROWNIAN DYNAMICS:
   BROWNDYNPROB: true
-  VISCOSITY: 0.001
-  TIMESTEP: 0.0001
-  KT: 0.00404531
+  VISCOSITY: <fluid_viscosity>
+  TIMESTEP: <brownian_timestep>
+  KT: <thermal_energy_kT>
   BEAMS_DAMPING_COEFF_SPECIFIED_VIA: "Input_file"
-  BEAMS_DAMPING_COEFF_PER_UNITLENGTH: "6.283185307179586e+00 1.256637061435917e+01 7.569851385692974e-05"
+  BEAMS_DAMPING_COEFF_PER_UNITLENGTH: "<damping_coefficients_per_length>"
 # Diffusing crosslinker molecules (MAT 2) that bind filament binding spots
 # every FILAMENTBSPOTINTERVALGLOBAL along the arc length.
 BEAM INTERACTION/CROSSLINKING:
   CROSSLINKER: true
-  TIMESTEP: 0.0001
-  VISCOSITY: 0.001
-  MAXNUMINITCROSSLINKERPERTYPE: "20"
+  TIMESTEP: <crosslinking_timestep>
+  VISCOSITY: <crosslinker_viscosity>
+  MAXNUMINITCROSSLINKERPERTYPE: "<initial_crosslinkers_per_type>"
   MATCROSSLINKERPERTYPE: "2"
-  FILAMENTBSPOTINTERVALGLOBAL: "1.5"
+  FILAMENTBSPOTINTERVALGLOBAL: "<binding_spot_interval>"
 SOLVER 1:
   SOLVER: "UMFPACK"
   NAME: "Structure_Solver"
@@ -82,23 +84,18 @@ DESIGN POINT DIRICH CONDITIONS:
   - E: 1
     NUMDOF: 9
     ONOFF: [0, 1, 0, 0, 0, 0, 0, 0, 0]
-    VAL: [0, 2, 0, 0, 0, 0, 0, 0, 0]
+    VAL: [0, <point1_displacement_y>, 0, 0, 0, 0, 0, 0, 0]
     FUNCT: [0, 1, 0, 0, 0, 0, 0, 0, 0]
     TAG: "monitor_reaction"
 DESIGN POINT NEUMANN CONDITIONS:
   - E: 2
     NUMDOF: 9
     ONOFF: [1, 0, 1, 0, 0, 0, 0, 0, 0]
-    VAL: [-30, 0, -30, 0, 0, 0, 0, 0, 0]
+    VAL: [<point2_force_x>, 0, <point2_force_z>, 0, 0, 0, 0, 0, 0]
     FUNCT: [2, 0, 2, 0, 0, 0, 0, 0, 0]
 DNODE-NODE TOPOLOGY:
-  - "NODE 16 DNODE 1"
-  - "NODE 1 DNODE 2"
-  - "NODE 12 DNODE 2"
-  - "NODE 5 DNODE 3"
-  - "NODE 23 DNODE 3"
-  - "NODE 16 DNODE 4"
-  - "NODE 25 DNODE 4"
+  # one line per node of each set, "NODE i DNODE k"
+  <dnode_topology>
 DESIGN POINT COUPLING CONDITIONS:
   - E: 3
     NUMDOF: 9
@@ -115,125 +112,72 @@ DESIGN LINE BEAM FILAMENT CONDITIONS:
     ID: 1
     TYPE: "actin"
 DLINE-NODE TOPOLOGY:
-  - "NODE 1 DLINE 1"
-  - "NODE 2 DLINE 1"
-  - "NODE 3 DLINE 1"
-  - "NODE 4 DLINE 1"
-  - "NODE 5 DLINE 1"
-  - "NODE 6 DLINE 1"
-  - "NODE 7 DLINE 1"
-  - "NODE 8 DLINE 1"
-  - "NODE 9 DLINE 1"
-  - "NODE 10 DLINE 1"
-  - "NODE 11 DLINE 1"
-  - "NODE 12 DLINE 2"
-  - "NODE 13 DLINE 2"
-  - "NODE 14 DLINE 2"
-  - "NODE 15 DLINE 2"
-  - "NODE 16 DLINE 2"
-  - "NODE 17 DLINE 2"
-  - "NODE 18 DLINE 2"
-  - "NODE 19 DLINE 2"
-  - "NODE 20 DLINE 2"
-  - "NODE 21 DLINE 2"
-  - "NODE 22 DLINE 2"
+  # one line per node of each set, "NODE i DLINE k"
+  <dline_topology>
 NODE COORDS:
-  - "NODE 1 COORD 2.50e+00 2.50e+00 2.50e+00"
-  - "NODE 2 COORD 3.50e+00 2.50e+00 2.50e+00"
-  - "NODE 3 COORD 4.50e+00 2.50e+00 2.50e+00"
-  - "NODE 4 COORD 5.50e+00 2.50e+00 2.50e+00"
-  - "NODE 5 COORD 6.50e+00 2.50e+00 2.50e+00"
-  - "NODE 6 COORD 7.50e+00 2.50e+00 2.50e+00"
-  - "NODE 7 COORD 8.50e+00 2.50e+00 2.50e+00"
-  - "NODE 8 COORD 9.50e+00 2.50e+00 2.50e+00"
-  - "NODE 9 COORD 0.05e+01 2.50e+00 2.50e+00"
-  - "NODE 10 COORD 0.15e+01 2.50e+00 2.50e+00"
-  - "NODE 11 COORD 0.25e+01 2.50e+00 2.50e+00"
-  - "NODE 12 COORD 2.50e+00 3.00e+00 2.50e+00"
-  - "NODE 13 COORD 3.50e+00 3.00e+00 2.50e+00"
-  - "NODE 14 COORD 4.50e+00 3.00e+00 2.50e+00"
-  - "NODE 15 COORD 5.50e+00 3.00e+00 2.50e+00"
-  - "NODE 16 COORD 6.50e+00 3.00e+00 2.50e+00"
-  - "NODE 17 COORD 7.50e+00 3.00e+00 2.50e+00"
-  - "NODE 18 COORD 8.50e+00 3.00e+00 2.50e+00"
-  - "NODE 19 COORD 9.50e+00 3.00e+00 2.50e+00"
-  - "NODE 20 COORD 1.05e+01 3.00e+00 2.50e+00"
-  - "NODE 21 COORD 1.15e+01 3.00e+00 2.50e+00"
-  - "NODE 22 COORD 1.25e+01 3.00e+00 2.50e+00"
-  - "NODE 23 COORD 6.50e+00 2.50e+00 2.50e+00"
-  - "NODE 24 COORD 6.50e+00 2.75e+00 2.50e+00"
-  - "NODE 25 COORD 6.50e+00 3.00e+00 2.50e+00"
+  # one line per node, "NODE i COORD x y z"
+  <node_coordinates>
 STRUCTURE ELEMENTS:
-  - "1 BEAM3R LINE3 1 3 2 MAT 1 TRIADS 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 HERMITE_CENTERLINE true"
-  - "2 BEAM3R LINE3 3 5 4 MAT 1 TRIADS 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 HERMITE_CENTERLINE true"
-  - "3 BEAM3R LINE3 5 7 6 MAT 1 TRIADS 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 HERMITE_CENTERLINE true"
-  - "4 BEAM3R LINE3 7 9 8 MAT 1 TRIADS 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 HERMITE_CENTERLINE true"
-  - "5 BEAM3R LINE3 9 11 10 MAT 1 TRIADS 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 HERMITE_CENTERLINE true"
-  - "6 BEAM3R LINE3 12 14 13 MAT 1 TRIADS 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 HERMITE_CENTERLINE true"
-  - "7 BEAM3R LINE3 14 16 15 MAT 1 TRIADS 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 HERMITE_CENTERLINE true"
-  - "8 BEAM3R LINE3 16 18 17 MAT 1 TRIADS 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 HERMITE_CENTERLINE true"
-  - "9 BEAM3R LINE3 18 20 19 MAT 1 TRIADS 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 HERMITE_CENTERLINE true"
-  - "10 BEAM3R LINE3 20 22 21 MAT 1 TRIADS 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 HERMITE_CENTERLINE true"
-  - "11 BEAM3R LINE3 23 25 24 MAT 4 TRIADS 0.0 0.0 1.57079632679 0.0 0.0 1.57079632679 0.0 0.0 1.57079632679
-    HERMITE_CENTERLINE true"
+  # one line per element, "e BEAM3R LINE3 n1 n2 n3 MAT m TRIADS t1 .. t9 HERMITE_CENTERLINE true" (TRIADS: the nodes' reference triads as rotation vectors)
+  <structure_elements>
 # MAT 1 filaments, MAT 3 the crosslinker beam, MAT 4 the extra fixed link.
-# MAT 2 is the crosslinker molecule: K_ON = K_OFF = 0 keeps the initially
-# placed links permanent - raise them for binding/unbinding kinetics.
+# MAT 2 is the crosslinker molecule: K_ON and K_OFF are its binding and unbinding
+# rates; both 0 keeps the initially placed links permanent.
 MATERIALS:
   - MAT: 1
     MAT_BeamReissnerElastHyper:
-      YOUNG: 1.3e+09
-      POISSONRATIO: 0.3
-      DENS: 1.384e-09
-      CROSSAREA: 1.9e-07
-      SHEARCORR: 1
-      MOMINPOL: 5.7e-11
-      MOMIN2: 2.85e-11
-      MOMIN3: 2.85e-11
+      YOUNG: <filament_young>
+      POISSONRATIO: <filament_poisson_ratio>
+      DENS: <filament_density>
+      CROSSAREA: <filament_cross_section_area>
+      SHEARCORR: <filament_shear_correction>
+      MOMINPOL: <filament_polar_moment>
+      MOMIN2: <filament_moment_of_inertia_2>
+      MOMIN3: <filament_moment_of_inertia_3>
   - MAT: 2
     MAT_Crosslinker:
       MATNUM: 3
       JOINTTYPE: "beam3rline2rigid"
-      LINKINGLENGTH: 0.5
-      LINKINGLENGTHTOL: 0.2
-      LINKINGANGLE: 0
-      LINKINGANGLETOL: 0.392699081698724
-      K_ON: 0
-      K_OFF: 0
+      LINKINGLENGTH: <crosslinker_linking_length>
+      LINKINGLENGTHTOL: <crosslinker_linking_length_tolerance>
+      LINKINGANGLE: <crosslinker_linking_angle>
+      LINKINGANGLETOL: <crosslinker_linking_angle_tolerance>
+      K_ON: <crosslinker_k_on>
+      K_OFF: <crosslinker_k_off>
       TYPE: "actin"
   - MAT: 3
     MAT_BeamReissnerElastHyper:
-      YOUNG: 1.3e+09
-      POISSONRATIO: 0.3
-      DENS: 1.384e-09
-      CROSSAREA: 4.751658e-06
-      SHEARCORR: 1
-      MOMINPOL: 8.9836e-11
-      MOMIN2: 4.4918e-11
-      MOMIN3: 4.4918e-11
+      YOUNG: <crosslinker_beam_young>
+      POISSONRATIO: <crosslinker_beam_poisson_ratio>
+      DENS: <crosslinker_beam_density>
+      CROSSAREA: <crosslinker_beam_cross_section_area>
+      SHEARCORR: <crosslinker_beam_shear_correction>
+      MOMINPOL: <crosslinker_beam_polar_moment>
+      MOMIN2: <crosslinker_beam_moment_of_inertia_2>
+      MOMIN3: <crosslinker_beam_moment_of_inertia_3>
   - MAT: 4
     MAT_BeamReissnerElastHyper:
-      YOUNG: 1.3e+09
-      POISSONRATIO: 0.3
-      DENS: 1.384e-09
-      CROSSAREA: 1.5e-08
-      SHEARCORR: 1
-      MOMINPOL: 5.7e-12
-      MOMIN2: 2.85e-12
-      MOMIN3: 2.85e-12
+      YOUNG: <fixed_link_young>
+      POISSONRATIO: <fixed_link_poisson_ratio>
+      DENS: <fixed_link_density>
+      CROSSAREA: <fixed_link_cross_section_area>
+      SHEARCORR: <fixed_link_shear_correction>
+      MOMINPOL: <fixed_link_polar_moment>
+      MOMIN2: <fixed_link_moment_of_inertia_2>
+      MOMIN3: <fixed_link_moment_of_inertia_3>
 FUNCT1:
   - SYMBOLIC_FUNCTION_OF_SPACE_TIME: "a"
   - VARIABLE: 0
     NAME: "a"
     TYPE: "linearinterpolation"
-    NUMPOINTS: 4
-    TIMES: [0, 0.0001, 0.01, 1]
-    VALUES: [0, 0, 1, 1]
+    NUMPOINTS: <funct1_number_of_points>
+    TIMES: <funct1_times>
+    VALUES: <funct1_values>
 FUNCT2:
   - SYMBOLIC_FUNCTION_OF_TIME: "a"
   - VARIABLE: 0
     NAME: "a"
     TYPE: "linearinterpolation"
-    NUMPOINTS: 4
-    TIMES: [0, 0.0001, 0.01, 1]
-    VALUES: [0, 0, 1, 1]
+    NUMPOINTS: <funct2_number_of_points>
+    TIMES: <funct2_times>
+    VALUES: <funct2_values>

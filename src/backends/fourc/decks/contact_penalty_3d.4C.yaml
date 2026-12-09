@@ -1,10 +1,10 @@
+# Settings kept as written (not problem values; each decides how 4C solves, never the problem): PREDICT TangDis (the Newton predictor); TOLDISP and TOLRES (the Newton stop); MAXITER (the Newton iteration cap); STRATEGY Penalty, FRICTION None and SEMI_SMOOTH_NEWTON true (the contact method); ALGORITHM Mortar, INTTYPE Segments, LM_SHAPEFCN Dual, LM_DUAL_CONSISTENT none, SEARCH_ALGORITHM BruteForce and SEARCH_PARAM (the mortar coupling and its search); PARALLEL_REDIST None; SOLVER 1 and 2 UMFPACK (direct solves); INTERVAL_STEPS 1 (output every step).
+# Structure, not problem values: a Dirichlet VAL on a component with FUNCT 1 scales FUNCT1 = t, the load ramp; Initialization Inactive starts the slave side with no active contact.
 TITLE:
-  - "3-D mortar penalty contact between two separate deformable bodies."
-  - "A stiff punch (0.5 x 0.5 x 0.5, E=5000, nodes 51-68, 4 HEX8) hangs 0.05"
-  - "above a soft foundation block (1 x 1 x 0.5, E=500, nodes 1-50, 16 HEX8)"
-  - "that is clamped on its base. The punch top face is pushed down by 0.1"
-  - "over one pseudo-time unit, so the gap closes at t=0.5 and the punch then"
-  - "indents the foundation. The interface is a non-matching mortar surface"
+  - "3-D mortar penalty contact between two separate deformable bodies:"
+  - "a punch (MAT 2) above a foundation block (MAT 1) whose base is supported;"
+  - "the punch top face is moved by a prescribed displacement until the gap"
+  - "closes and the punch indents the foundation. The interface is a non-matching mortar surface"
   - "pair, DESIGN SURF MORTAR CONTACT CONDITIONS 3D (one Master entry, one"
   - "Slave entry, same InterfaceID), regularised by a penalty instead of by"
   - "Lagrange multipliers: CONTACT DYNAMIC STRATEGY Penalty + PENALTYPARAM."
@@ -14,9 +14,9 @@ STRUCTURAL DYNAMIC:
   INT_STRATEGY: "Standard"
   DYNAMICTYPE: "Statics"
   PREDICT: "TangDis"
-  TIMESTEP: 0.05
-  NUMSTEP: 20
-  MAXTIME: 1.0
+  TIMESTEP: <timestep>
+  NUMSTEP: <number_of_steps>
+  MAXTIME: <end_time>
   TOLDISP: 1e-09
   TOLRES: 1e-07
   MAXITER: 30
@@ -24,7 +24,7 @@ STRUCTURAL DYNAMIC:
 CONTACT DYNAMIC:
   LINEAR_SOLVER: 2
   STRATEGY: "Penalty"
-  PENALTYPARAM: 100000
+  PENALTYPARAM: <contact_penalty>
   FRICTION: "None"
   SEMI_SMOOTH_NEWTON: true
 MORTAR COUPLING:
@@ -53,14 +53,14 @@ IO/RUNTIME VTK OUTPUT/STRUCTURE:
 MATERIALS:
   - MAT: 1
     MAT_Struct_StVenantKirchhoff:
-      YOUNG: 500
-      NUE: 0.3
-      DENS: 1
+      YOUNG: <foundation_young>
+      NUE: <foundation_poisson_ratio>
+      DENS: <foundation_density>
   - MAT: 2
     MAT_Struct_StVenantKirchhoff:
-      YOUNG: 5000
-      NUE: 0.3
-      DENS: 1
+      YOUNG: <punch_young>
+      NUE: <punch_poisson_ratio>
+      DENS: <punch_density>
 FUNCT1:
   - COMPONENT: 0
     SYMBOLIC_FUNCTION_OF_SPACE_TIME: "t"
@@ -68,12 +68,12 @@ DESIGN SURF DIRICH CONDITIONS:
   - E: 1
     NUMDOF: 3
     ONOFF: [1, 1, 1]
-    VAL: [0, 0, 0]
+    VAL: [<foundation_base_displacement_x>, <foundation_base_displacement_y>, <foundation_base_displacement_z>]
     FUNCT: [0, 0, 0]
   - E: 4
     NUMDOF: 3
     ONOFF: [1, 1, 1]
-    VAL: [0, 0, -0.1]
+    VAL: [<punch_top_displacement_x>, <punch_top_displacement_y>, <punch_top_displacement_z>]
     FUNCT: [0, 0, 1]
 DESIGN SURF MORTAR CONTACT CONDITIONS 3D:
   - E: 2
@@ -84,161 +84,11 @@ DESIGN SURF MORTAR CONTACT CONDITIONS 3D:
     Side: "Slave"
     Initialization: "Inactive"
 DSURF-NODE TOPOLOGY:
-  - "NODE 1 DSURFACE 1"
-  - "NODE 2 DSURFACE 1"
-  - "NODE 3 DSURFACE 1"
-  - "NODE 4 DSURFACE 1"
-  - "NODE 5 DSURFACE 1"
-  - "NODE 6 DSURFACE 1"
-  - "NODE 7 DSURFACE 1"
-  - "NODE 8 DSURFACE 1"
-  - "NODE 9 DSURFACE 1"
-  - "NODE 10 DSURFACE 1"
-  - "NODE 11 DSURFACE 1"
-  - "NODE 12 DSURFACE 1"
-  - "NODE 13 DSURFACE 1"
-  - "NODE 14 DSURFACE 1"
-  - "NODE 15 DSURFACE 1"
-  - "NODE 16 DSURFACE 1"
-  - "NODE 17 DSURFACE 1"
-  - "NODE 18 DSURFACE 1"
-  - "NODE 19 DSURFACE 1"
-  - "NODE 20 DSURFACE 1"
-  - "NODE 21 DSURFACE 1"
-  - "NODE 22 DSURFACE 1"
-  - "NODE 23 DSURFACE 1"
-  - "NODE 24 DSURFACE 1"
-  - "NODE 25 DSURFACE 1"
-  - "NODE 26 DSURFACE 2"
-  - "NODE 27 DSURFACE 2"
-  - "NODE 28 DSURFACE 2"
-  - "NODE 29 DSURFACE 2"
-  - "NODE 30 DSURFACE 2"
-  - "NODE 31 DSURFACE 2"
-  - "NODE 32 DSURFACE 2"
-  - "NODE 33 DSURFACE 2"
-  - "NODE 34 DSURFACE 2"
-  - "NODE 35 DSURFACE 2"
-  - "NODE 36 DSURFACE 2"
-  - "NODE 37 DSURFACE 2"
-  - "NODE 38 DSURFACE 2"
-  - "NODE 39 DSURFACE 2"
-  - "NODE 40 DSURFACE 2"
-  - "NODE 41 DSURFACE 2"
-  - "NODE 42 DSURFACE 2"
-  - "NODE 43 DSURFACE 2"
-  - "NODE 44 DSURFACE 2"
-  - "NODE 45 DSURFACE 2"
-  - "NODE 46 DSURFACE 2"
-  - "NODE 47 DSURFACE 2"
-  - "NODE 48 DSURFACE 2"
-  - "NODE 49 DSURFACE 2"
-  - "NODE 50 DSURFACE 2"
-  - "NODE 51 DSURFACE 3"
-  - "NODE 52 DSURFACE 3"
-  - "NODE 53 DSURFACE 3"
-  - "NODE 54 DSURFACE 3"
-  - "NODE 55 DSURFACE 3"
-  - "NODE 56 DSURFACE 3"
-  - "NODE 57 DSURFACE 3"
-  - "NODE 58 DSURFACE 3"
-  - "NODE 59 DSURFACE 3"
-  - "NODE 60 DSURFACE 4"
-  - "NODE 61 DSURFACE 4"
-  - "NODE 62 DSURFACE 4"
-  - "NODE 63 DSURFACE 4"
-  - "NODE 64 DSURFACE 4"
-  - "NODE 65 DSURFACE 4"
-  - "NODE 66 DSURFACE 4"
-  - "NODE 67 DSURFACE 4"
-  - "NODE 68 DSURFACE 4"
+  # one line per node of each set, "NODE i DSURFACE k"
+  <dsurf_topology>
 NODE COORDS:
-  - "NODE 1 COORD 0.0000 0.0000 0.0000"
-  - "NODE 2 COORD 0.2500 0.0000 0.0000"
-  - "NODE 3 COORD 0.5000 0.0000 0.0000"
-  - "NODE 4 COORD 0.7500 0.0000 0.0000"
-  - "NODE 5 COORD 1.0000 0.0000 0.0000"
-  - "NODE 6 COORD 0.0000 0.2500 0.0000"
-  - "NODE 7 COORD 0.2500 0.2500 0.0000"
-  - "NODE 8 COORD 0.5000 0.2500 0.0000"
-  - "NODE 9 COORD 0.7500 0.2500 0.0000"
-  - "NODE 10 COORD 1.0000 0.2500 0.0000"
-  - "NODE 11 COORD 0.0000 0.5000 0.0000"
-  - "NODE 12 COORD 0.2500 0.5000 0.0000"
-  - "NODE 13 COORD 0.5000 0.5000 0.0000"
-  - "NODE 14 COORD 0.7500 0.5000 0.0000"
-  - "NODE 15 COORD 1.0000 0.5000 0.0000"
-  - "NODE 16 COORD 0.0000 0.7500 0.0000"
-  - "NODE 17 COORD 0.2500 0.7500 0.0000"
-  - "NODE 18 COORD 0.5000 0.7500 0.0000"
-  - "NODE 19 COORD 0.7500 0.7500 0.0000"
-  - "NODE 20 COORD 1.0000 0.7500 0.0000"
-  - "NODE 21 COORD 0.0000 1.0000 0.0000"
-  - "NODE 22 COORD 0.2500 1.0000 0.0000"
-  - "NODE 23 COORD 0.5000 1.0000 0.0000"
-  - "NODE 24 COORD 0.7500 1.0000 0.0000"
-  - "NODE 25 COORD 1.0000 1.0000 0.0000"
-  - "NODE 26 COORD 0.0000 0.0000 0.5000"
-  - "NODE 27 COORD 0.2500 0.0000 0.5000"
-  - "NODE 28 COORD 0.5000 0.0000 0.5000"
-  - "NODE 29 COORD 0.7500 0.0000 0.5000"
-  - "NODE 30 COORD 1.0000 0.0000 0.5000"
-  - "NODE 31 COORD 0.0000 0.2500 0.5000"
-  - "NODE 32 COORD 0.2500 0.2500 0.5000"
-  - "NODE 33 COORD 0.5000 0.2500 0.5000"
-  - "NODE 34 COORD 0.7500 0.2500 0.5000"
-  - "NODE 35 COORD 1.0000 0.2500 0.5000"
-  - "NODE 36 COORD 0.0000 0.5000 0.5000"
-  - "NODE 37 COORD 0.2500 0.5000 0.5000"
-  - "NODE 38 COORD 0.5000 0.5000 0.5000"
-  - "NODE 39 COORD 0.7500 0.5000 0.5000"
-  - "NODE 40 COORD 1.0000 0.5000 0.5000"
-  - "NODE 41 COORD 0.0000 0.7500 0.5000"
-  - "NODE 42 COORD 0.2500 0.7500 0.5000"
-  - "NODE 43 COORD 0.5000 0.7500 0.5000"
-  - "NODE 44 COORD 0.7500 0.7500 0.5000"
-  - "NODE 45 COORD 1.0000 0.7500 0.5000"
-  - "NODE 46 COORD 0.0000 1.0000 0.5000"
-  - "NODE 47 COORD 0.2500 1.0000 0.5000"
-  - "NODE 48 COORD 0.5000 1.0000 0.5000"
-  - "NODE 49 COORD 0.7500 1.0000 0.5000"
-  - "NODE 50 COORD 1.0000 1.0000 0.5000"
-  - "NODE 51 COORD 0.2500 0.2500 0.5500"
-  - "NODE 52 COORD 0.5000 0.2500 0.5500"
-  - "NODE 53 COORD 0.7500 0.2500 0.5500"
-  - "NODE 54 COORD 0.2500 0.5000 0.5500"
-  - "NODE 55 COORD 0.5000 0.5000 0.5500"
-  - "NODE 56 COORD 0.7500 0.5000 0.5500"
-  - "NODE 57 COORD 0.2500 0.7500 0.5500"
-  - "NODE 58 COORD 0.5000 0.7500 0.5500"
-  - "NODE 59 COORD 0.7500 0.7500 0.5500"
-  - "NODE 60 COORD 0.2500 0.2500 1.0500"
-  - "NODE 61 COORD 0.5000 0.2500 1.0500"
-  - "NODE 62 COORD 0.7500 0.2500 1.0500"
-  - "NODE 63 COORD 0.2500 0.5000 1.0500"
-  - "NODE 64 COORD 0.5000 0.5000 1.0500"
-  - "NODE 65 COORD 0.7500 0.5000 1.0500"
-  - "NODE 66 COORD 0.2500 0.7500 1.0500"
-  - "NODE 67 COORD 0.5000 0.7500 1.0500"
-  - "NODE 68 COORD 0.7500 0.7500 1.0500"
+  # one line per node, "NODE i COORD x y z"
+  <node_coordinates>
 STRUCTURE ELEMENTS:
-  - "1 SOLID HEX8 1 2 7 6 26 27 32 31 MAT 1 KINEM nonlinear"
-  - "2 SOLID HEX8 2 3 8 7 27 28 33 32 MAT 1 KINEM nonlinear"
-  - "3 SOLID HEX8 3 4 9 8 28 29 34 33 MAT 1 KINEM nonlinear"
-  - "4 SOLID HEX8 4 5 10 9 29 30 35 34 MAT 1 KINEM nonlinear"
-  - "5 SOLID HEX8 6 7 12 11 31 32 37 36 MAT 1 KINEM nonlinear"
-  - "6 SOLID HEX8 7 8 13 12 32 33 38 37 MAT 1 KINEM nonlinear"
-  - "7 SOLID HEX8 8 9 14 13 33 34 39 38 MAT 1 KINEM nonlinear"
-  - "8 SOLID HEX8 9 10 15 14 34 35 40 39 MAT 1 KINEM nonlinear"
-  - "9 SOLID HEX8 11 12 17 16 36 37 42 41 MAT 1 KINEM nonlinear"
-  - "10 SOLID HEX8 12 13 18 17 37 38 43 42 MAT 1 KINEM nonlinear"
-  - "11 SOLID HEX8 13 14 19 18 38 39 44 43 MAT 1 KINEM nonlinear"
-  - "12 SOLID HEX8 14 15 20 19 39 40 45 44 MAT 1 KINEM nonlinear"
-  - "13 SOLID HEX8 16 17 22 21 41 42 47 46 MAT 1 KINEM nonlinear"
-  - "14 SOLID HEX8 17 18 23 22 42 43 48 47 MAT 1 KINEM nonlinear"
-  - "15 SOLID HEX8 18 19 24 23 43 44 49 48 MAT 1 KINEM nonlinear"
-  - "16 SOLID HEX8 19 20 25 24 44 45 50 49 MAT 1 KINEM nonlinear"
-  - "17 SOLID HEX8 51 52 55 54 60 61 64 63 MAT 2 KINEM nonlinear"
-  - "18 SOLID HEX8 52 53 56 55 61 62 65 64 MAT 2 KINEM nonlinear"
-  - "19 SOLID HEX8 54 55 58 57 63 64 67 66 MAT 2 KINEM nonlinear"
-  - "20 SOLID HEX8 55 56 59 58 64 65 68 67 MAT 2 KINEM nonlinear"
+  # one line per element, "e SOLID HEX8 n1 .. n8 MAT m KINEM nonlinear"
+  <structure_elements>

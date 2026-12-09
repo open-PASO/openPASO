@@ -151,7 +151,8 @@ def strip_terminal_noise(text: str) -> str:
 # each code's dialect: tests/test_per_code_signatures_are_measured.py.
 #
 # VERBOSITY IS NOT FREE, and the task text must say so: dolfinx is byte-for-byte
-# silent by default, deal.II needs depth_console(2) AND SolverControl log flags,
+# silent by default, deal.II needs depth_console(2) and its library line (the last
+# pattern of its list; SolverControl's log flags add the solver's own lines),
 # NGSolve needs ngsglobals.msg_level = 3, DUNE needs linear.verbose, scikit-fem
 # needs logging.basicConfig or print(basis). Kratos, 4C, FEBio and SPARTA need
 # nothing. A gate stricter than the instruction fails honest quiet runs -- the
@@ -263,6 +264,32 @@ PER_CODE_SIGNATURES = {
         # (no 'residual' token); the token is optional so the line is recognised.
         r"^Fem::(?:CG|GMRES|BiCGstab|MINRES) it: (\d+) : (?:residual )?[-\d.eE+]+$",
         r"^Fem::(?:CG|GMRES|BiCGstab|MINRES) preconditioning=\S+$",
+        # A DIRECT SOLVE PRINTS NO Fem:: LINE, AND THE TWO PATTERNS ABOVE WERE THE WHOLE LIST. Measured by execution
+        # on this install (4 Dec 2026; dune-fem and dune-istl 2.12.0.2, SuiteSparse UMFPACK 5.7.8; a Poisson problem
+        # on aluConformGrid, Lagrange order 1, galerkin(..., solver=("suitesparse", "umfpack"),
+        # parameters={"linear.verbose": True}), 81 unknowns), the whole of what the solve wrote, on standard output:
+        #     UMFPACK:  Copyright (c) 2005-2013 by Timothy A. Davis.  All Rights Reserved.
+        #     UMFPACK V5.7.8 (Nov 9, 2018): OK
+        #     [UMFPack Decomposition]
+        #     Wallclock Time taken: 0.000220598 (CPU Time: 0.000220598)
+        #     Flops taken: 2725
+        #     Peak Memory Usage: 72672 bytes
+        #     Condition number estimate: 3.83902
+        #     Numbers of non-zeroes in decomposition: L: 344 U: 319
+        #     (SuiteSparse's two lines again)
+        #     [UMFPack Solve]
+        #     Wallclock Time: 1.014e-05 (CPU Time: 1.014e-05)
+        #     Flops Taken: 3881
+        #     Iterative Refinement steps taken: 0
+        #     Error Estimate: 1.18891e-16 resp. 0
+        # and nothing without the switch. With solver="cg", "gmres" and "bicgstab" the same switch gave the Fem::
+        # lines above and none of these. The bracketed heads and the count line are dune-istl's own
+        # (dune/istl/umfpack.hh, printOnDecompose and printOnApply: `std::cout << "[UMFPack Decomposition]"`), printed
+        # by no other code; the two `UMFPACK` lines are SuiteSparse's (umfpack_dl_report_status), which any code
+        # that calls it prints, and stay out. Until then two runs of development round 11 that solved with the
+        # task's own switch and umfpack held real DUNE consoles (5 logs) and no line of this list.
+        r"^\[UMFPack (?:Decomposition|Solve)\]$",
+        r"^Numbers of non-zeroes in decomposition: L: (\d[\d.]*(?:e\+\d+)?) U: (\d[\d.]*(?:e\+\d+)?)$",
     ],
     # FEBio: leading TAB, the abbreviation `Nr of`, a dotted-leader run before
     # ` : `, and the letter-spaced termination banner that killed the old
@@ -502,7 +529,7 @@ def read_residual_history(work: Path) -> dict:
             continue
         rows = []
         try:
-            with open(f, newline="", errors="ignore") as fh:
+            with open(f, newline="", encoding="utf-8-sig", errors="ignore") as fh:
                 for r in csv.reader(fh):
                     if not r or not any(c.strip() for c in r):
                         continue
@@ -702,7 +729,8 @@ def coupling_evidence(work: Path, iface_tol: float = 1e-6,
                       min_iterations: int = 3,
                       min_decrease: float = 10.0,
                       claimed_iterations: int | None = None,
-                      mesh_changed: bool | None = None) -> dict:
+                      mesh_changed: bool | None = None,
+                      ratio_test: bool = True) -> dict:
     """A partitioned iteration leaves a residual history.  Require it.
 
     Require also that the history look like an iteration rather than like a
@@ -884,7 +912,8 @@ def coupling_evidence(work: Path, iface_tol: float = 1e-6,
                             f"exceeds the prescribed {iface_tol:g}")
         if len(set(vals)) == 1:
             problems.append(f"level {lvl}: residual is constant")
-        cv = _decay_ratio_cv(vals)
+        # ratio_test=False: the record-based grader (SPEC_record_evidence.md, v2) drops this threshold test
+        cv = _decay_ratio_cv(vals) if ratio_test else None
         if cv is not None:
             info["ratio_cv"] = cv
             # A CONSTANT RESIDUAL IS NOT A FORGED DECAY — IT IS NO DECAY.

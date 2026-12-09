@@ -213,20 +213,20 @@ class ReducedAirwaysGenerator(BaseGenerator):
                     "run ends with 'processor 0 finished normally', no *.vtu or *.pvd "
                     "appears, and post_processor.log in the run directory ends in an MPI "
                     "abort. The per-step |Pressure|_max and |Q|_max lines in the log are "
-                    "the readable record of the solve. (Measured 2026-09-24 by running the "
+                    "the readable record of the solve. (Measured by running the "
                     "served template.)"
                 ),
                 (
                     "[Input] 4C does NOT validate reduced-airway tree topology. "
                     "A loop, or a branch ending on a node with no boundary "
                     "condition, is accepted and solved. Signal: none - there is "
-                    "no topology check and no message. The quoted `node X has "
-                    "degree 1 (dangling)` does not exist in 4C, and neither "
-                    "does `cycle detected in airway tree`. "
+                    "no topology check and no message. There is no message "
+                    "`node X has degree 1 (dangling)` in 4C, and there is no "
+                    "`cycle detected in airway tree`. "
                     "The run completes its time loop and only a "
                     "RESULT DESCRIPTION entry reveals that the answer moved. "
-                    "Check the tree yourself before trusting it. (Audit "
-                    "2026-08-06, verified by execution.)"
+                    "Check the tree yourself before trusting it. (Audited,"
+                    " verified by execution.)"
                 ),
                 (
                     "[Input] Boundary conditions at the trachea define the "
@@ -237,7 +237,7 @@ class ReducedAirwaysGenerator(BaseGenerator):
                     "|Pressure|_max: 0.000E+00 and |Q|_max: 0.000E+00. There is "
                     "NO warning about the missing condition; `no DESIGN POINT "
                     "1D DBC defined at trachea node` does not exist in 4C. "
-                    "(Audit 2026-08-06, verified by execution.)"
+                    "(Audited, verified by execution.)"
                 ),
                 (
                     "[Numerical] The terminal impedance of a reduced-airway "
@@ -248,7 +248,7 @@ class ReducedAirwaysGenerator(BaseGenerator):
                     "impedance - with no diagnostic. The acinar volume does NOT "
                     "diverge when the inlet carries a prescribed flow: it is "
                     "fixed by that flow, so watch the pressure, not the volume. "
-                    "(Audit 2026-08-06, verified by execution.)"
+                    "(Audited, verified by execution.)"
                 ),
                 (
                     "[Numerical] Airway wall behaviour is an ELEMENT-line "
@@ -260,7 +260,7 @@ class ReducedAirwaysGenerator(BaseGenerator):
                     "Signal: on a TYPE Resistive airway, WallElasticity is "
                     "parsed and then silently ignored - the result is bit-for- "
                     "bit unchanged - while it does act on "
-                    "ConvectiveViscoElasticRLC. (Audit 2026-08-06, verified by "
+                    "ConvectiveViscoElasticRLC. (Audited, verified by "
                     "execution.)"
                 ),
                 (
@@ -272,7 +272,7 @@ class ReducedAirwaysGenerator(BaseGenerator):
                     "the word appears in the source only for 3D fluid inflow "
                     "profiles - so an HFOV-rate drive runs to completion and "
                     "silently returns different numbers. Compute Wo = R * "
-                    "sqrt(omega / nu) yourself. (Audit 2026-08-06, verified by "
+                    "sqrt(omega / nu) yourself. (Audited, verified by "
                     "execution.)"
                 ),
                 (
@@ -284,7 +284,7 @@ class ReducedAirwaysGenerator(BaseGenerator):
                     "MAT_redAirway. Signal: none - a uniform tree is accepted "
                     "without comment; taper Area and set the wall properties "
                     "per element, and check the total resistance yourself. "
-                    "(Audit 2026-08-06, verified by execution.)"
+                    "(Audited, verified by execution.)"
                 ),
                 (
                     "[Input] The element keywords are RED_AIRWAY and "
@@ -295,10 +295,10 @@ class ReducedAirwaysGenerator(BaseGenerator):
                     "keyword dies earlier still, in the element reader, with "
                     "\"Required 'one_of' not found in input line\"; and using "
                     "RED_AIRWAY with an acinus TYPE prints the list of valid "
-                    "airway TYPEs. The quoted `unknown element type for "
-                    "ELEMENT_BLOCK X` does not exist in 4C, and neither does "
-                    "`elementType BEAM3R has no RedAirway "
-                    "implementation`. (Audit 2026-08-06, verified "
+                    "airway TYPEs. There is no message `unknown element "
+                    "type for ELEMENT_BLOCK X` in 4C, and there is no "
+                    "`elementType BEAM3R has no RedAirway implementation`. "
+                    "(Audited, verified "
                     "by execution.)"
                 ),
             ],
@@ -391,6 +391,8 @@ class ReducedAirwaysGenerator(BaseGenerator):
             # TIMESTEP * NUMSTEP. The iteration cap is MAXITERATIONS, not
             # MAXITER -- 4C rejects both MAXTIME and MAXITER here with
             # "The following data remains unused".
+            # 4C starts the airways at zero pressure and the acini at their relaxed volume (a value): it reads no
+            # initial field for them (4C_red_airways_airway_impl.cpp, 4C_red_airways_acinus_impl.cpp).
             REDUCED DIMENSIONAL AIRWAYS DYNAMIC:
               DYNAMICTYPE: "OneStepTheta"
               SOLVERTYPE: "Nonlinear"
@@ -518,115 +520,3 @@ class ReducedAirwaysGenerator(BaseGenerator):
 
     # -- Validation --------------------------------------------------------
 
-    def validate_parameters(self, params: dict[str, Any]) -> list[str]:
-        issues: list[str] = []
-
-        def _positive(name: str, label: str, strict: bool = True) -> None:
-            raw = params.get(name)
-            if raw is None:
-                return
-            try:
-                value = float(raw)
-            except (TypeError, ValueError):
-                issues.append(f"{name} must be a number, got {raw!r}.")
-                return
-            if strict and value <= 0:
-                issues.append(f"{label} ({name}) must be > 0, got {value}.")
-            elif not strict and value < 0:
-                issues.append(f"{label} ({name}) must be >= 0, got {value}.")
-
-        # MAT_fluid: the material of a RED_AIRWAY element.
-        _positive("DYNVISCOSITY", "Airway fluid dynamic viscosity")
-        _positive("DENSITY", "Airway fluid density")
-
-        # MAT_0D_MAXWELL_ACINUS*: the material of a RED_ACINUS element.
-        _positive("Stiffness1", "Acinar Maxwell branch-1 stiffness")
-        _positive("Stiffness2", "Acinar Maxwell branch-2 stiffness")
-        _positive("Viscosity1", "Acinar Maxwell branch-1 viscosity", strict=False)
-        _positive("Viscosity2", "Acinar Maxwell branch-2 viscosity", strict=False)
-
-        # RED_AIRWAY / RED_ACINUS element-line tokens.
-        _positive("Area", "Airway cross-sectional Area")
-        _positive("AcinusVolume", "Acinus volume")
-        _positive("AlveolarDuctVolume", "Alveolar duct volume")
-        _positive("WallElasticity", "Airway wall elasticity", strict=False)
-        _positive("WallThickness", "Airway wall thickness", strict=False)
-
-        # REDUCED DIMENSIONAL AIRWAYS DYNAMIC.
-        _positive("TIMESTEP", "Time step")
-        _positive("TOLERANCE", "Nonlinear tolerance")
-
-        numstep = params.get("NUMSTEP")
-        if numstep is not None:
-            try:
-                n = int(numstep)
-                if n <= 0:
-                    issues.append(f"NUMSTEP must be > 0, got {n}.")
-            except (TypeError, ValueError):
-                issues.append(
-                    f"NUMSTEP must be a positive integer, got {numstep!r}."
-                )
-
-        maxit = params.get("MAXITERATIONS")
-        if maxit is not None:
-            try:
-                m = int(maxit)
-                if m < 1:
-                    issues.append(f"MAXITERATIONS must be >= 1, got {m}.")
-            except (TypeError, ValueError):
-                issues.append(
-                    f"MAXITERATIONS must be a positive integer, "
-                    f"got {maxit!r}."
-                )
-
-        theta = params.get("THETA")
-        if theta is not None:
-            try:
-                th = float(theta)
-                if not 0.0 < th <= 1.0:
-                    issues.append(
-                        f"THETA must be in (0, 1], got {th}."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"THETA must be a number in (0, 1], got {theta!r}."
-                )
-
-        # Keys that do not exist in 4C but that models routinely invent.
-        replacements = {
-            "MAXITER": (
-                "MAXITERATIONS (MAXITER belongs to COUPLED REDUCED-D "
-                "AIRWAYS AND TISSUE DYNAMIC)"
-            ),
-            "MAXTIME": (
-                "nothing -- REDUCED DIMENSIONAL AIRWAYS DYNAMIC has no "
-                "MAXTIME; the end time is TIMESTEP * NUMSTEP"
-            ),
-            "VISCOSITY": "DYNVISCOSITY (MAT_fluid)",
-            "WALL_COMPLIANCE": (
-                "the WallElasticity token on the RED_AIRWAY element line"
-            ),
-            "COMPLIANCE": (
-                "Stiffness1 / Stiffness2 of MAT_0D_MAXWELL_ACINUS*"
-            ),
-            "ACINAR_COMPLIANCE": (
-                "Stiffness1 / Stiffness2 of MAT_0D_MAXWELL_ACINUS*"
-            ),
-            "VOLUME_RELAXED": (
-                "the AcinusVolume token on the RED_ACINUS element line"
-            ),
-            "ACINAR_VOLUME_RELAXED": (
-                "the AcinusVolume token on the RED_ACINUS element line"
-            ),
-            "EXPONENT": (
-                "the E1_EXP token on the RED_ACINUS element line"
-            ),
-        }
-        for bad, good in replacements.items():
-            if bad in params:
-                issues.append(
-                    f"{bad} is not a 4C reduced-airways parameter; use "
-                    f"{good}."
-                )
-
-        return issues

@@ -3,10 +3,11 @@
 
 from ._convdiff_real import (CROSS_CHECK_NOTE, real_convdiff_script,
                              real_transient_script)
+from ..._placeholders import value as _v
 
 
 def _heat_2d_kratos(params: dict) -> str:
-    """FORMAT TEMPLATE - values are defaults, determine appropriate values for your specific problem.
+    """FORMAT TEMPLATE - every problem value is a SET_<name> placeholder unless params give it; determine each one for your specific problem.
 
     Steady heat conduction -div(k grad T) = f, solved BY KRATOS
     (ConvectionDiffusionApplication, LaplacianElement2D3N).
@@ -16,19 +17,19 @@ def _heat_2d_kratos(params: dict) -> str:
     never imported KratosMultiphysics. See _convdiff_real for the API facts and
     for what that cost.
     """
-    nx = params.get("nx", 32)
+    nx = _v(params, "nx")
     return real_convdiff_script(
         title="Steady heat conduction -div(k grad T) = f, Kratos",
-        nx=nx, ny=params.get("ny", nx), k=params.get("k", 1.0),
-        f_expr=str(params.get("f", 0.0)),
-        g_expr=(f"{params.get('T_left', 100.0)} if x <= X0 + 1e-12 "
-                f"else {params.get('T_right', 0.0)}"),
-        x0=params.get("x0", 0.0), x1=params.get("x1", 1.0),
-        y0=params.get("y0", 0.0), y1=params.get("y1", 1.0))
+        nx=nx, ny=_v(params, "ny"), k=_v(params, "k"),
+        f_expr=str(_v(params, "f")),
+        g_expr=(f"{_v(params, 'T_left')} if x <= X0 + 1e-12 "
+                f"else {_v(params, 'T_right')}"),
+        x0=_v(params, "x0"), x1=_v(params, "x1"),          # box [x0, x1] x [y0, y1]
+        y0=_v(params, "y0"), y1=_v(params, "y1"))
 
 
 def _heat_transient_2d_kratos(params: dict) -> str:
-    """FORMAT TEMPLATE - values are defaults, determine appropriate values for your specific problem.
+    """FORMAT TEMPLATE - every problem value is a SET_<name> placeholder unless params give it; determine each one for your specific problem.
 
     TRANSIENT conduction solved BY KRATOS with EulerianDiffusion2D3N, which is
     the element that carries the capacity term. LaplacianElement2D3N does not:
@@ -42,21 +43,23 @@ def _heat_transient_2d_kratos(params: dict) -> str:
     across x, dt=0.01, gives midpoint T = 0.0835 -> 11.86 -> 35.99 -> 46.88 at
     steps 1/5/15/30, approaching the steady-state 50 from below.
     """
-    nx = params.get("nx", 32)
+    nx = _v(params, "nx")
     return real_transient_script(
         title="Transient conduction, Kratos EulerianDiffusion2D3N",
-        nx=nx, ny=params.get("ny", nx),
-        k=params.get("k", 1.0), rho=params.get("rho", 1.0),
-        cp=params.get("cp", 1.0),
-        dt=params.get("dt", 0.01), t_end=params.get("T_end", 0.3),
-        f_expr=str(params.get("f", 0.0)),
+        nx=nx, ny=_v(params, "ny"),
+        k=_v(params, "k"), rho=_v(params, "rho"),
+        cp=_v(params, "cp"),
+        dt=_v(params, "dt"), t_end=_v(params, "T_end"),
+        f_expr=str(_v(params, "f")),
         dirichlet_body=(
             f"if x <= X0 + 1e-12:\n"
-            f"        return {params.get('T_left', 100.0)}\n"
+            f"        return {_v(params, 'T_left')}\n"
             f"    if x >= X1 - 1e-12:\n"
-            f"        return {params.get('T_right', 0.0)}\n"
+            f"        return {_v(params, 'T_right')}\n"
             f"    return None"),
-        t_init=params.get("T_init", 0.0))
+        t_init=_v(params, "T_init"),
+        x0=_v(params, "x0"), x1=_v(params, "x1"),          # box [x0, x1] x [y0, y1]
+        y0=_v(params, "y0"), y1=_v(params, "y1"))
 
 
 KNOWLEDGE = {
@@ -66,7 +69,7 @@ KNOWLEDGE = {
         "solver_types": ["stationary", "transient"],
         "pitfalls": [
                         '[API] Same field equation as Poisson but with TEMPERATURE as the unknown — TEMPERATURE must be added to ModelPart variables before any Node is created. '
-                        "Signal: RuntimeError 'This container only can store the variables specified in its variables list. The variables list doesn't have this variable: TEMPERATURE' from kratos/containers/variables_list_data_value_container at the first GetSolutionStepValue / SetSolutionStepValue on the node. (Verified empirically 2026-06-01 — same wording as the VELOCITY case in fluid#0; prior catalog text 'not found in variables list of ModelPart' + 'from ConvectionDiffusion InitializeSolutionStep' is rearranged and points at the wrong call site.)",
+                        "Signal: RuntimeError 'This container only can store the variables specified in its variables list. The variables list doesn't have this variable: TEMPERATURE' from kratos/containers/variables_list_data_value_container at the first GetSolutionStepValue / SetSolutionStepValue on the node. (Verified empirically — same wording as the VELOCITY case in fluid#0: it is not 'not found in variables list of ModelPart', and it does not come from ConvectionDiffusion InitializeSolutionStep.)",
                         '[Syntax] Non-homogeneous Dirichlet: use AssignScalarVariableProcess with constrained=True. Setting constrained=False applies the value but does NOT fix the DOF, so the solver overwrites it. '
                         'Signal: boundary temperatures drift away from the prescribed values during the solve; T_boundary - T_imposed is O(1) instead of O(eps).',
                         '[Syntax] Neumann (heat flux): use ApplyConstantScalarValueProcess on FACE_HEAT_FLUX (not TEMPERATURE). Targeting TEMPERATURE applies a Dirichlet pseudo-flux. '

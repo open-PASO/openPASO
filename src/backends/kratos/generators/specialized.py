@@ -20,18 +20,21 @@ The REAL solve templates that remain in this module each build a model +
 mesh, run an AnalysisStage / strategy solve, and write output. NOTE: their
 applications (PoromechanicsApplication, ShallowWaterApplication,
 DamApplication, ConstitutiveLawsApplication, DemStructuresCouplingApplication,
-CableNetApplication, OptimizationApplication) are not part of a minimal
-StructuralMechanics / ConvectionDiffusion / ContactStructuralMechanics /
-LinearSolvers install, but each is its own PyPI wheel at 10.3.0
-(KratosPoromechanicsApplication, KratosShallowWaterApplication,
-KratosDamApplication, KratosConstitutiveLawsApplication,
-KratosDemStructuresCouplingApplication, KratosCableNetApplication,
-KratosOptimizationApplication; KratosMultiphysics-all brings the first four).
-They are retained because they are genuine parameterized solves (not
-import-probe stubs). The honesty fix mandated by the
+CableNetApplication, OptimizationApplication) are likewise not importable in
+the current pip stack (which ships only StructuralMechanics,
+ConvectionDiffusion, ContactStructuralMechanics, LinearSolvers); they are
+retained because they are genuine parameterized solves (not import-probe
+stubs) and run on a complete Kratos build. The honesty fix mandated by the
 audit was the removal of every no-solve availability-probe stub, which is
 done.
 """
+
+from ..._placeholders import setting, value as _v
+
+
+def _g(v):
+    """A value for a comment: a number in %g form (1.0 -> 1); a placeholder or an expression string as it is."""
+    return v if isinstance(v, str) else f"{v:g}"
 
 
 def _poromechanics_2d(params: dict) -> str:
@@ -43,9 +46,8 @@ def _poromechanics_2d(params: dict) -> str:
     built programmatically on a `KM.Model` (no .mdpa / ProjectParameters).
     A vertical traction `q_load` is applied on the drained top edge via
     `UPlFaceLoadCondition2D2N` (nodal FACE_LOAD); the base is fixed and
-    impermeable, lateral edges are rollers.  NOTE: PoromechanicsApplication
-    uses the u-Pl formulation (already so in 10.2.3 and 10.3.0, unchanged in
-    10.4.2; the UPw* names belong to GeoMechanicsApplication); the pore-pressure DOF is
+    impermeable, lateral edges are rollers.  NOTE: Kratos 10.4.x renamed
+    the Poromechanics formulation u-Pw -> u-Pl; the pore-pressure DOF is
     `P.LIQUID_PRESSURE` (not WATER_PRESSURE) and material variables like
     DENSITY_SOLID / BULK_MODULUS_LIQUID must be fetched through
     `KM.KratosGlobals.GetVariable` because they are not module attributes.
@@ -53,31 +55,45 @@ def _poromechanics_2d(params: dict) -> str:
     contains base excess pore pressure and top settlement, both compared
     to the Terzaghi analytic series at the reached time factor Tv.
     """
-    nx = params.get("nx", 4)
-    ny = params.get("ny", 40)
-    lx = params.get("lx", 1.0)           # column width  [m]
-    ly = params.get("ly", 1.0)           # column height [m]
-    E = params.get("E", 1.0e7)           # drained Young's modulus [Pa]
-    nu = params.get("nu", 0.0)           # nu=0 -> oedometric modulus = E
-    porosity = params.get("porosity", 0.3)
-    k_int = params.get("k_int", 1.0e-12)  # intrinsic permeability [m2]
-    mu_l = params.get("mu_l", 1.0e-3)     # liquid viscosity [Pa s]
-    q_load = params.get("q_load", 1.0e4)  # top compressive traction [Pa]
-    dt = params.get("dt", 2.0)
-    n_steps = params.get("n_steps", 10)
+    # every problem value from params, else its SET_<name> placeholder (no anchoring)
+    nx = _v(params, "nx")
+    ny = _v(params, "ny")
+    lx = _v(params, "lx")                # column width  [m]
+    ly = _v(params, "ly")                # column height [m]
+    E = _v(params, "E")                  # drained Young's modulus [Pa]
+    nu = _v(params, "nu")                # nu=0 -> oedometric modulus = E
+    porosity = _v(params, "porosity")
+    k_int = _v(params, "k_int")          # intrinsic permeability [m2]
+    mu_l = _v(params, "mu_l")            # liquid viscosity [Pa s]
+    q_load = _v(params, "q_load")        # top compressive traction [Pa]
+    dt = _v(params, "dt")
+    n_steps = _v(params, "n_steps")
+    rho_s, rho_l = _v(params, "rho_s"), _v(params, "rho_l")   # solid / liquid density [kg/m3]
+    K_s, K_l = _v(params, "K_s"), _v(params, "K_l")           # solid grain / liquid bulk modulus [Pa]
+    biot = _v(params, "biot")                                 # Biot coefficient
+    thickness = _v(params, "thickness")                       # out-of-plane thickness
+    p_init = _v(params, "p_init")                             # initial pore (liquid) pressure
+    p_top = _v(params, "p_top")                               # pore pressure on the drained top edge
+    u_lateral_x = _v(params, "u_lateral_x")                   # the lateral rollers' x displacement
+    u_base_x, u_base_y = _v(params, "u_base_x"), _v(params, "u_base_y")   # the base's displacement
+    # settings (they name a method, not problem values): the quasi-static Newmark u-Pl scheme (theta_u, theta_p,
+    # beta, gamma) = (1/2, 1/2, 1/4, 1/2): Crank-Nicolson weights for u and the liquid pressure and Newmark's
+    # average-acceleration pair (Newmark 1959; Kratos PoromechanicsApplication's defaults)
+    newmark_u_pl = setting(params, "newmark_u_pl", "0.5, 0.5, 0.25, 0.5")
+    u_init_x, u_init_y = _v(params, "u_init_x"), _v(params, "u_init_y")   # the initial displacement
     return f'''\
 """Terzaghi-like 1D consolidation column — Kratos PoromechanicsApplication (u-Pl).
 
 A 2D plane-strain column of saturated porous material (width B, height H)
 is loaded on top by a vertical traction q at t=0.  The top edge is drained
-(LIQUID_PRESSURE = 0), the bottom is fixed and impermeable, the lateral
+(LIQUID_PRESSURE = {_g(p_top)}), the bottom is fixed and impermeable, the lateral
 edges are rollers (u_x = 0) and impermeable.  Quasi-static Newmark u-Pl
 scheme + Newton-Raphson.  Writes the LIQUID_PRESSURE and DISPLACEMENT
 fields as legacy .vtk and a results_summary.json.
 
-Note: PoromechanicsApplication uses the u-Pl (liquid pressure)
-formulation: elements are UPlSmallStrainElement2D4N etc. and the nodal
-unknown is P.LIQUID_PRESSURE.
+Note: Kratos 10.4.x renamed the Poromechanics formulation from u-Pw to
+u-Pl (liquid pressure): elements are UPlSmallStrainElement2D4N etc. and
+the nodal unknown is P.LIQUID_PRESSURE.
 """
 import json
 import math
@@ -90,11 +106,11 @@ nx, ny = {nx}, {ny}                # mesh divisions (x, y)
 B, H = {lx}, {ly}                  # column width / height [m]
 E, nu = {E}, {nu}                  # drained Young's modulus / Poisson ratio
 porosity = {porosity}
-rho_s, rho_l = 2000.0, 1000.0   # solid / liquid density [kg/m3]
+rho_s, rho_l = {rho_s}, {rho_l}   # solid / liquid density [kg/m3]
 k_int = {k_int}                 # intrinsic permeability [m2]
 mu_l = {mu_l}                   # liquid dynamic viscosity [Pa s]
-K_s = 1.0e20                    # solid grain bulk modulus (incompressible)
-K_l = 2.0e9                     # liquid bulk modulus [Pa]
+K_s = {K_s}                    # solid grain bulk modulus (incompressible)
+K_l = {K_l}                     # liquid bulk modulus [Pa]
 q_load = {q_load}               # top compressive traction [Pa]
 dt = {dt}
 n_steps = {n_steps}
@@ -144,8 +160,8 @@ prop.SetValue(_V("PERMEABILITY_XX"), k_int)
 prop.SetValue(_V("PERMEABILITY_YY"), k_int)
 prop.SetValue(_V("PERMEABILITY_XY"), 0.0)
 prop.SetValue(_V("DYNAMIC_VISCOSITY_LIQUID"), mu_l)
-prop.SetValue(P.BIOT_COEFFICIENT, 1.0)
-prop.SetValue(KM.THICKNESS, 1.0)
+prop.SetValue(P.BIOT_COEFFICIENT, {biot})
+prop.SetValue(KM.THICKNESS, {thickness})
 prop.SetValue(KM.CONSTITUTIVE_LAW, P.LinearElasticPlaneStrainSolid2DLaw())
 
 eid = 1
@@ -173,19 +189,24 @@ for node in mp.Nodes:
     node.AddDof(KM.DISPLACEMENT_Z, KM.REACTION_Z)
     node.Fix(KM.DISPLACEMENT_Z)
     node.AddDof(P.LIQUID_PRESSURE, P.REACTION_LIQUID_PRESSURE)
-    node.SetSolutionStepValue(P.LIQUID_PRESSURE, 0.0)
+    node.SetSolutionStepValue(P.LIQUID_PRESSURE, {p_init})
+    node.SetSolutionStepValue(KM.DISPLACEMENT_X, {u_init_x})   # the initial displacement (t = 0)
+    node.SetSolutionStepValue(KM.DISPLACEMENT_Y, {u_init_y})
 
 # BCs
 for j in range(ny + 1):
     for i in (0, nx):                       # lateral rollers
         mp.Nodes[node_id(i, j)].Fix(KM.DISPLACEMENT_X)
+        mp.Nodes[node_id(i, j)].SetSolutionStepValue(KM.DISPLACEMENT_X, {u_lateral_x})
 for i in range(nx + 1):
-    n = mp.Nodes[node_id(i, 0)]             # fixed impermeable base
+    n = mp.Nodes[node_id(i, 0)]             # impermeable base, its displacement given
     n.Fix(KM.DISPLACEMENT_X)
     n.Fix(KM.DISPLACEMENT_Y)
+    n.SetSolutionStepValue(KM.DISPLACEMENT_X, {u_base_x})
+    n.SetSolutionStepValue(KM.DISPLACEMENT_Y, {u_base_y})
     n = mp.Nodes[node_id(i, ny)]            # drained top
     n.Fix(P.LIQUID_PRESSURE)
-    n.SetSolutionStepValue(P.LIQUID_PRESSURE, 0.0)
+    n.SetSolutionStepValue(P.LIQUID_PRESSURE, {p_top})
     n.SetSolutionStepValue(KM.FACE_LOAD_Y, -q_load)
 
 # ProcessInfo required by elements / scheme
@@ -201,7 +222,7 @@ mp.ProcessInfo[P.VELOCITY_COEFFICIENT] = 1.0
 mp.ProcessInfo[P.DT_LIQUID_PRESSURE_COEFFICIENT] = 1.0
 
 # Quasi-static Newmark u-Pl scheme: (theta_u, theta_p, beta, gamma)
-scheme = P.PoroNewmarkQuasistaticUPlScheme(0.5, 0.5, 0.25, 0.5)
+scheme = P.PoroNewmarkQuasistaticUPlScheme({newmark_u_pl})
 linear_solver = KM.SkylineLUFactorizationSolver()
 builder_and_solver = KM.ResidualBasedBlockBuilderAndSolver(linear_solver)
 conv = KM.DisplacementCriteria(1.0e-6, 1.0e-12)
@@ -295,16 +316,30 @@ def _shallow_water_2d(params: dict) -> str:
       buffer is full (STEP + 1 >= 3), exactly as the app's base solver does.
     - DOFs are VELOCITY_X, VELOCITY_Y and SW.HEIGHT (no reactions).
     """
-    nx = params.get("nx", 20)
-    ny = params.get("ny", 20)
-    lx = params.get("lx", 10.0)
-    ly = params.get("ly", 10.0)
-    H0 = params.get("H0", 1.0)
-    amp = params.get("amp", 0.1)
-    sigma = params.get("sigma", 1.0)
-    dt = params.get("dt", 0.05)
-    n_steps = params.get("n_steps", 22)
-    gravity = params.get("gravity", 9.81)
+    # every problem value from params, else its SET_<name> placeholder (no anchoring)
+    nx = _v(params, "nx")
+    ny = _v(params, "ny")
+    lx = _v(params, "lx")
+    ly = _v(params, "ly")
+    H0 = _v(params, "H0")
+    amp = _v(params, "amp")
+    sigma = _v(params, "sigma")
+    dt = _v(params, "dt")
+    n_steps = _v(params, "n_steps")
+    gravity = _v(params, "gravity")
+    manning = _v(params, "manning")                       # Manning bottom-friction coefficient
+    stabilization_factor = _v(params, "stabilization_factor")   # Kratos' STABILIZATION_FACTOR (a free stabilization parameter)
+    u_wall_x, u_wall_y = _v(params, "u_wall_x"), _v(params, "u_wall_y")   # the walls' normal velocity: x on the left and right, y on the bottom and top
+    # settings (they name a method or a wetting rule, not problem values): the BDF time integrator of order 2
+    # (BDF2: second order, A-stable), and RELATIVE_DRY_HEIGHT 0.1, the wet/dry threshold of Kratos' shallow-water
+    # elements as a fraction of the reference height (it decides which cells count as dry)
+    # settings (not problem values): the thresholds of the generated script's closing asserts. Each decides
+    # only whether the script stops with that AssertionError instead of printing OK (a refusal to finish).
+    decay_fraction = setting(params, "assert_decay_fraction", "0.999")   # "bump did not decay" unless max eta < this x amp
+    probe_change = setting(params, "assert_probe_change", "1e-6")        # "wave never reached probe"
+    min_velocity = setting(params, "assert_min_velocity", "1e-4")        # "fluid never moved"
+    mass_rel_error = setting(params, "assert_mass_rel_error", "1e-2")    # "mass not conserved"
+    u_init_x, u_init_y = _v(params, "u_init_x"), _v(params, "u_init_y")   # the initial velocity
     return f'''\
 """2D shallow-water still-water perturbation in a closed basin — Kratos SW app.
 
@@ -360,14 +395,14 @@ mp.SetBufferSize(3)  # BDF2 needs 3 buffer steps
 mp.ProcessInfo.SetValue(KM.STEP, 0)
 mp.ProcessInfo.SetValue(KM.GRAVITY_Z, gravity)
 mp.ProcessInfo.SetValue(SW.INTEGRATE_BY_PARTS, False)
-mp.ProcessInfo.SetValue(KM.STABILIZATION_FACTOR, 0.01)
+mp.ProcessInfo.SetValue(KM.STABILIZATION_FACTOR, {stabilization_factor})
 mp.ProcessInfo.SetValue(SW.RELATIVE_DRY_HEIGHT, 0.1)
 
 KM.VariableUtils().AddDof(KM.VELOCITY_X, mp)
 KM.VariableUtils().AddDof(KM.VELOCITY_Y, mp)
 KM.VariableUtils().AddDof(SW.HEIGHT, mp)
 
-# Still water + Gaussian bump at rest
+# Still water + Gaussian bump, its initial velocity given
 xc, yc = Lx / 2.0, Ly / 2.0
 for node in mp.Nodes:
     r2 = (node.X - xc) ** 2 + (node.Y - yc) ** 2
@@ -376,15 +411,19 @@ for node in mp.Nodes:
     node.SetSolutionStepValue(SW.BATHYMETRY, H0)
     node.SetSolutionStepValue(SW.HEIGHT, H0 + eta)
     node.SetSolutionStepValue(SW.FREE_SURFACE_ELEVATION, eta)
-    node.SetSolutionStepValue(SW.MANNING, 0.0)
+    node.SetSolutionStepValue(SW.MANNING, {manning})
+    node.SetSolutionStepValue(KM.VELOCITY_X, {u_init_x})   # the initial velocity (t = 0)
+    node.SetSolutionStepValue(KM.VELOCITY_Y, {u_init_y})
 
-# Slip walls: zero normal velocity on the boundary
+# Slip walls: the normal velocity on the boundary is given (y on the bottom and top, x on the left and right)
 for i in range(nx + 1):
     for nid in (node_id(i, 0), node_id(i, ny)):
         mp.Nodes[nid].Fix(KM.VELOCITY_Y)
+        mp.Nodes[nid].SetSolutionStepValue(KM.VELOCITY_Y, {u_wall_y})
 for j in range(ny + 1):
     for nid in (node_id(0, j), node_id(nx, j)):
         mp.Nodes[nid].Fix(KM.VELOCITY_X)
+        mp.Nodes[nid].SetSolutionStepValue(KM.VELOCITY_X, {u_wall_x})
 
 # BDF2 scheme on (VELOCITY, HEIGHT) — what the app's WaveSolver builds
 scheme_settings = KM.Parameters()
@@ -476,11 +515,12 @@ print(json.dumps(summary, indent=2))
 with open("results_summary.json", "w") as _f:
     json.dump(summary, _f, indent=2)
 
+# SETTINGS: the thresholds of the asserts below decide only whether this script stops instead of printing OK, never a verdict.
 assert all(math.isfinite(e) for e in etas)
-assert summary["max_free_surface"] < amp * 0.999, "bump did not decay"
-assert abs(summary["probe_eta_change"]) > 1e-6, "wave never reached probe"
-assert summary["max_velocity"] > 1e-4, "fluid never moved"
-assert summary["volume_rel_error"] < 1e-2, "mass not conserved"
+assert summary["max_free_surface"] < amp * {decay_fraction}, "bump did not decay"
+assert abs(summary["probe_eta_change"]) > {probe_change}, "wave never reached probe"
+assert summary["max_velocity"] > {min_velocity}, "fluid never moved"
+assert summary["volume_rel_error"] < {mass_rel_error}, "mass not conserved"
 print("OK: shallow-water wave propagated and mass conserved.")
 '''
 
@@ -507,19 +547,22 @@ def _dam_2d(params: dict) -> str:
     resultant 0.5*rho_w*g*Hw^2 and the trapezoid self-weight to <3e-4.
     Output: `Dam_0_1.vtk` (legacy VTK) + `results_summary.json`.
     """
-    H = params.get("H", 40.0)              # dam height [m]
-    W_base = params.get("W_base", 30.0)    # base width [m]
-    W_crest = params.get("W_crest", 5.0)   # crest width [m]
-    nx = params.get("nx", 12)              # elements across the section
-    ny = params.get("ny", 32)              # elements over the height
-    E = params.get("E", 24.0e9)            # concrete Young's modulus [Pa]
-    nu = params.get("nu", 0.20)            # Poisson ratio
-    rho = params.get("rho", 2400.0)        # concrete density [kg/m^3]
-    alpha = params.get("alpha", 1.0e-5)    # thermal expansion [1/K]
-    rho_w = params.get("rho_w", 1000.0)    # water density [kg/m^3]
-    Hw = params.get("water_level", 38.0)   # reservoir level above base [m]
-    T_ref = params.get("T_ref", 10.0)      # stress-free reference temp [C]
-    T_now = params.get("T_now", 0.0)       # current uniform temp [C]
+    # every problem value from params, else its SET_<name> placeholder (no anchoring)
+    H = _v(params, "H")                    # dam height [m]
+    W_base = _v(params, "W_base")          # base width [m]
+    W_crest = _v(params, "W_crest")        # crest width [m]
+    nx = _v(params, "nx")                  # elements across the section
+    ny = _v(params, "ny")                  # elements over the height
+    E = _v(params, "E")                    # concrete Young's modulus [Pa]
+    nu = _v(params, "nu")                  # Poisson ratio
+    rho = _v(params, "rho")                # concrete density [kg/m^3]
+    alpha = _v(params, "alpha")            # thermal expansion [1/K]
+    rho_w = _v(params, "rho_w")            # water density [kg/m^3]
+    Hw = _v(params, "water_level")         # reservoir level above base [m]
+    T_ref = _v(params, "T_ref")            # stress-free reference temp [C]
+    T_now = _v(params, "T_now")            # current uniform temp [C]
+    gravity = _v(params, "gravity")        # gravitational acceleration [m/s^2] (acting in -y)
+    u_foundation_x, u_foundation_y = _v(params, "u_foundation_x"), _v(params, "u_foundation_y")   # the foundation line's displacement
     return f'''\
 """2D gravity-dam cross-section — Kratos DamApplication thermo-mechanical solve.
 
@@ -548,7 +591,7 @@ E = {E}                # concrete Young's modulus [Pa]
 nu = {nu}              # Poisson ratio
 rho = {rho}            # concrete density [kg/m^3]
 alpha = {alpha}        # thermal expansion coefficient [1/K]
-g = 9.81               # gravity [m/s^2]
+g = {gravity}               # gravity [m/s^2]
 rho_w = {rho_w}        # water density [kg/m^3]
 Hw = {Hw}              # reservoir water level above base [m]
 T_ref = {T_ref}        # stress-free reference temperature [C]
@@ -626,13 +669,13 @@ for node in mp.Nodes:
     node.SetSolutionStepValue(KM.TEMPERATURE, T_now)
     node.SetSolutionStepValue(DAM.NODAL_REFERENCE_TEMPERATURE, T_ref)
 
-# Clamp the foundation line (y = 0)
+# The foundation line (y = 0): its displacement given
 for i in range(nx + 1):
     n = mp.Nodes[node_id(i, 0)]
     n.Fix(KM.DISPLACEMENT_X)
     n.Fix(KM.DISPLACEMENT_Y)
-    n.SetSolutionStepValue(KM.DISPLACEMENT_X, 0.0)
-    n.SetSolutionStepValue(KM.DISPLACEMENT_Y, 0.0)
+    n.SetSolutionStepValue(KM.DISPLACEMENT_X, {u_foundation_x})
+    n.SetSolutionStepValue(KM.DISPLACEMENT_Y, {u_foundation_y})
 
 # --------------- hydrostatic load via DamApplication process ---------------
 hydro_params = KM.Parameters(json.dumps({{
@@ -725,7 +768,7 @@ with open("results_summary.json", "w") as f:
 
 def _constitutive_laws_2d(params: dict) -> str:
     """Plane-strain tension strip with Von Mises isotropic plasticity —
-    KratosMultiphysics.ConstitutiveLawsApplication (pip wheel KratosConstitutiveLawsApplication; runs on 10.3.0).
+    KratosMultiphysics.ConstitutiveLawsApplication (pip wheel >= 10.4).
 
     Uses `SmallStrainIsotropicPlasticityPlaneStrainVonMisesVonMises`
     (registered ONLY by ConstitutiveLawsApplication; strain size 3, so it
@@ -741,17 +784,25 @@ def _constitutive_laws_2d(params: dict) -> str:
     DISPLACEMENT/REACTION plus `results_summary.json` with the post-yield
     force plateau, equivalent plastic strain and plastic dissipation.
     """
-    nx = params.get("nx", 40)
-    ny = params.get("ny", 8)
-    lx = params.get("lx", 10.0)
-    ly = params.get("ly", 1.0)
-    E = params.get("E", 200.0e9)
-    nu = params.get("nu", 0.3)
-    yield_stress = params.get("yield_stress", 250.0e6)
-    fracture_energy = params.get("fracture_energy", 1.0e9)
-    u_max = params.get("u_max", 0.04)
-    n_steps = params.get("n_steps", 8)
-    omp_threads = params.get("omp_threads", 4)
+    # every problem value from params, else its SET_<name> placeholder (no anchoring)
+    nx = _v(params, "nx")
+    ny = _v(params, "ny")
+    lx = _v(params, "lx")
+    ly = _v(params, "ly")
+    E = _v(params, "E")
+    nu = _v(params, "nu")
+    yield_stress = _v(params, "yield_stress")
+    fracture_energy = _v(params, "fracture_energy")
+    u_max = _v(params, "u_max")
+    u_left_x, u_bottom_y = _v(params, "u_left_x"), _v(params, "u_bottom_y")   # the rollers' normal displacement (left, bottom)
+    # settings (not problem values): n_steps is the number of displacement increments of this STATIC
+    # analysis (it decides how u_max is ramped, not u_max); omp_threads the OpenMP thread count (speed only)
+    n_steps = setting(params, "n_steps", 8)
+    omp_threads = setting(params, "omp_threads", 4)
+    # settings: yielded_floor decides which Gauss points the summary counts as yielded (a display);
+    # min_plastic_strain decides whether the script stops with the AssertionError "specimen did not yield"
+    yielded_floor = setting(params, "yielded_dissipation_floor", "1.0e-12")
+    min_plastic_strain = setting(params, "assert_min_plastic_strain", "1.0e-4")
     return f'''\
 """Plane-strain tension strip, Von Mises isotropic plasticity — Kratos
 ConstitutiveLawsApplication (SmallStrainIsotropicPlasticityPlaneStrainVonMisesVonMises).
@@ -832,11 +883,11 @@ for node in mp.Nodes:
 for j in range(ny + 1):
     n = mp.Nodes[node_id(0, j)]
     n.Fix(KM.DISPLACEMENT_X)
-    n.SetSolutionStepValue(KM.DISPLACEMENT_X, 0.0)
+    n.SetSolutionStepValue(KM.DISPLACEMENT_X, {u_left_x})
 for i in range(nx + 1):
     n = mp.Nodes[node_id(i, 0)]
     n.Fix(KM.DISPLACEMENT_Y)
-    n.SetSolutionStepValue(KM.DISPLACEMENT_Y, 0.0)
+    n.SetSolutionStepValue(KM.DISPLACEMENT_Y, {u_bottom_y})
 right_nodes = [mp.Nodes[node_id(nx, j)] for j in range(ny + 1)]
 for n in right_nodes:
     n.Fix(KM.DISPLACEMENT_X)
@@ -893,7 +944,7 @@ for elem in mp.Elements:
     for v in elem.CalculateOnIntegrationPoints(
             KM.PLASTIC_DISSIPATION, mp.ProcessInfo):
         n_gp += 1
-        if v > 1.0e-12:
+        if v > {yielded_floor}:
             n_yielded_gp += 1
 
 tip = mp.Nodes[node_id(nx, 0)]
@@ -923,7 +974,8 @@ print(f"plateau stress={{F_final / h:.5g}} Pa (sigma_y={{yield_stress:.5g}}), "
 with open("results_summary.json", "w") as _f:
     json.dump(summary, _f, indent=2)
 
-assert max_diss > 0.0 and max_eps_p > 1.0e-4, "specimen did not yield"
+# SETTINGS: the thresholds of the asserts below decide only whether this script stops instead of printing OK, never a verdict.
+assert max_diss > 0.0 and max_eps_p > {min_plastic_strain}, "specimen did not yield"
 '''
 
 
@@ -946,27 +998,37 @@ def _dem_structures_2d(params: dict) -> str:
     (DISPLACEMENT, VELOCITY, REACTION, DEM_SURFACE_LOAD), particles_final.vtk
     and results_summary.json, and hard-fails unless free fall, contact, load
     transfer, plate deflection and rebound are all physically consistent.
-    Verified defaults: runtime about 5 s, single OpenMP thread.
+    Verified with the former default values: runtime about 5 s, single OpenMP thread.
     """
-    particle_radius = params.get("particle_radius", 0.05)
-    n_particles = params.get("n_particles", 1)
-    drop_gap = params.get("drop_gap", 0.02)
-    plate_lx = params.get("plate_lx", 0.5)
-    plate_ly = params.get("plate_ly", 0.5)
-    plate_t = params.get("plate_t", 0.05)
-    nx = params.get("nx", 10)
-    ny = params.get("ny", 10)
-    nz = params.get("nz", 2)
-    E_plate = params.get("E_plate", 1.0e8)
-    nu_plate = params.get("nu_plate", 0.3)
-    rho_plate = params.get("rho_plate", 1000.0)
-    E_dem = params.get("E_dem", 1.0e7)
-    rho_particle = params.get("rho_particle", 2500.0)
-    restitution = params.get("restitution", 0.6)
-    friction = params.get("friction", 0.3)
-    dt_struct = params.get("dt_struct", 1.0e-3)
-    dt_dem = params.get("dt_dem", 2.0e-5)
-    t_end = params.get("t_end", 0.12)
+    # every problem value from params, else its SET_<name> placeholder (no anchoring)
+    particle_radius = _v(params, "particle_radius")
+    n_particles = _v(params, "n_particles")
+    drop_gap = _v(params, "drop_gap")
+    plate_lx = _v(params, "plate_lx")
+    plate_ly = _v(params, "plate_ly")
+    plate_t = _v(params, "plate_t")
+    nx = _v(params, "nx")
+    ny = _v(params, "ny")
+    nz = _v(params, "nz")
+    E_plate = _v(params, "E_plate")
+    nu_plate = _v(params, "nu_plate")
+    rho_plate = _v(params, "rho_plate")
+    E_dem = _v(params, "E_dem")
+    rho_particle = _v(params, "rho_particle")
+    restitution = _v(params, "restitution")
+    friction = _v(params, "friction")
+    dt_struct = _v(params, "dt_struct")
+    dt_dem = _v(params, "dt_dem")
+    t_end = _v(params, "t_end")
+    u_fixed_x, u_fixed_y = _v(params, "u_fixed_x"), _v(params, "u_fixed_y")   # the fixed part's displacement
+    gravity = _v(params, "gravity")                       # gravitational acceleration [m/s2] (acting in -z)
+    nu_dem = _v(params, "nu_dem")                         # Poisson ratio of the particles and of the DEM wall
+    particle_spacing = _v(params, "particle_spacing")     # centre-to-centre pitch of the particle row, in radii
+    # settings (not problem values): when the particle counts as in contact -- its force departs from the
+    # free-fall force by more than max(contact_force_floor, contact_force_rel x |free-fall force|); it decides
+    # the stop "particle never contacted the plate" and which samples the summary reads, never a verdict
+    contact_force_floor = setting(params, "contact_force_floor", "1.0e-3")
+    contact_force_rel = setting(params, "contact_force_rel", "0.02")
     return f'''\
 """DEM-FEM coupled impact -- KratosMultiphysics.DemStructuresCouplingApplication.
 
@@ -996,7 +1058,7 @@ try:
     import KratosMultiphysics.DemStructuresCouplingApplication as DemFem
 except ImportError as _kratos_app_missing:
     raise SystemExit(
-        "This template needs KratosMultiphysics.DemStructuresCouplingApplication (DEM-to-structure coupling), which is NOT present in this Kratos install. It is a real Kratos capability, not a stub, but it is outside the minimal pip stack (StructuralMechanics, ConvectionDiffusion, ContactStructuralMechanics, LinearSolvers). It is published as its own wheel: pip install KratosDemStructuresCouplingApplication, or ask openPASO for a physics your installed applications can solve: discover(query='physics', solver='kratos')."
+        "This template needs KratosMultiphysics.DemStructuresCouplingApplication (DEM-to-structure coupling), which is NOT present in this Kratos install. It is a real Kratos capability, not a stub, but it is outside the minimal pip stack (StructuralMechanics, ConvectionDiffusion, ContactStructuralMechanics, LinearSolvers). Install a Kratos build that includes it, or ask openPASO for a physics your installed applications can solve: discover(query='physics', solver='kratos')."
         + ' [' + str(_kratos_app_missing) + ']')
 from KratosMultiphysics.DemStructuresCouplingApplication.dem_main_script_ready_for_coupling_with_fem import (
     StructuresCoupledDEMAnalysisStage,
@@ -1023,7 +1085,7 @@ friction        = {friction}
 dt_struct       = {dt_struct} # s, implicit FEM step (= coupling step)
 dt_dem          = {dt_dem} # s, explicit DEM substep
 t_end           = {t_end} # s
-g               = 9.81      # m/s2
+g               = {gravity}      # m/s2
 vtk_every       = 20        # structural steps between VTK snapshots
 
 work_dir = (os.path.dirname(os.path.abspath(__file__))
@@ -1088,7 +1150,7 @@ def write_structure_mdpa():
 
 
 def write_spheres_mdpa():
-    xs = [plate_lx / 2.0 + (i - (n_particles - 1) / 2.0) * 2.5 * particle_radius
+    xs = [plate_lx / 2.0 + (i - (n_particles - 1) / 2.0) * {particle_spacing} * particle_radius
           for i in range(n_particles)]
     lines = ["Begin ModelPartData", "End ModelPartData", "",
              "Begin Properties 1", "End Properties", "", "Begin Nodes"]
@@ -1124,9 +1186,9 @@ def write_dem_materials():
         "materials": [
             {{"material_name": "DEM-Material", "material_id": 1,
              "Variables": {{"PARTICLE_DENSITY": rho_particle,
-                           "YOUNG_MODULUS": E_dem, "POISSON_RATIO": 0.25}}}},
+                           "YOUNG_MODULUS": E_dem, "POISSON_RATIO": {nu_dem}}}}},
             {{"material_name": "Wall-Material", "material_id": 2,
-             "Variables": {{"YOUNG_MODULUS": E_dem, "POISSON_RATIO": 0.25,
+             "Variables": {{"YOUNG_MODULUS": E_dem, "POISSON_RATIO": {nu_dem},
                            "COMPUTE_WEAR": False}}}},
         ],
         "material_relations": [
@@ -1226,7 +1288,7 @@ structural_parameters = {{
             "Parameters": {{"model_part_name": "Structure.DISPLACEMENT_fixed",
                            "variable_name": "DISPLACEMENT",
                            "constrained": [True, True, True],
-                           "value": [0.0, 0.0, 0.0],
+                           "value": [{u_fixed_x}, {u_fixed_y}, 0.0],   # z: the plane model's out-of-plane entry
                            "interval": [0.0, "End"]}},
         }}],
         "loads_process_list": [],
@@ -1319,7 +1381,7 @@ class CoupledDropAlgorithm:
         props[Dem.IMPACT_WEAR_SEVERITY] = 0.001
         props[Dem.BRINELL_HARDNESS] = 200.0
         props[Kratos.YOUNG_MODULUS] = E_dem
-        props[Kratos.POISSON_RATIO] = 0.25
+        props[Kratos.POISSON_RATIO] = {nu_dem}
         dem_walls_mp.AddProperties(props)
         # DEM's InitializeFEMElements requires the wall submodelpart to carry
         # PROPERTIES_ID (normally set through the materials assignation table)
@@ -1442,7 +1504,7 @@ traj = algo.traj
 baseline_fz = traj[0][3]   # TOTAL_FORCES_Z during free fall (gravity only)
 contact_idx = None
 for i, (t, z, vz, fz) in enumerate(traj):
-    if abs(fz - baseline_fz) > max(1.0e-3, 0.02 * abs(baseline_fz)):
+    if abs(fz - baseline_fz) > max({contact_force_floor}, {contact_force_rel} * abs(baseline_fz)):
         contact_idx = i
         break
 if contact_idx is None:
@@ -1461,7 +1523,7 @@ rebound_height = max_z_after_contact - min_z
 # outgoing velocity: first sample after contact force vanished again
 v_out = 0.0
 for (t, z, vz, fz) in traj[contact_idx:]:
-    if abs(fz - baseline_fz) < max(1.0e-3, 0.02 * abs(baseline_fz)) and vz > 0.0:
+    if abs(fz - baseline_fz) < max({contact_force_floor}, {contact_force_rel} * abs(baseline_fz)) and vz > 0.0:
         v_out = vz
         break
 
@@ -1592,17 +1654,28 @@ def _cable_net_2d(params: dict) -> str:
     - Keep the cables taut during the ramp (sag only increases), otherwise
       the element silently drops stiffness (mIsCompressed).
     """
-    span_x = params.get("span_x", 3.0)          # cable X span
-    half_span_z = params.get("half_span_z", 1.5)  # cable Z half span
-    x0_s = params.get("x0_s", 1.0)              # initial slider x (off-center)
-    y0_s = params.get("y0_s", -0.5)             # initial slider sag
-    y_final = params.get("y_final", -0.8)       # prescribed final sag (load)
-    E = params.get("E", 1.0e8)                  # Young's modulus
-    A = params.get("A", 1.0e-4)                 # cable cross-section area
-    rho = params.get("rho", 7850.0)
-    k_spring = params.get("k_spring", 1.0e3)    # linear spring constant
-    xG = params.get("xG", -1.0)                 # spring anchor x position
-    n_steps = params.get("n_steps", 8)          # displacement ramp steps
+    # every problem value from params, else its SET_<name> placeholder (no anchoring)
+    span_x = _v(params, "span_x")               # cable X span
+    half_span_z = _v(params, "half_span_z")     # cable Z half span
+    x0_s = _v(params, "x0_s")                   # initial slider x (off-center)
+    y0_s = _v(params, "y0_s")                   # initial slider sag
+    y_final = _v(params, "y_final")             # prescribed final sag (load)
+    E = _v(params, "E")                         # Young's modulus
+    A = _v(params, "A")                         # cable cross-section area
+    rho = _v(params, "rho")
+    k_spring = _v(params, "k_spring")           # linear spring constant
+    xG = _v(params, "xG")                       # spring anchor x position
+    u_anchor_x, u_anchor_y, u_anchor_z = _v(params, "u_anchor_x"), _v(params, "u_anchor_y"), _v(params, "u_anchor_z")   # the anchors' displacement
+    u_slider_y = _v(params, "u_slider_y")       # the slider's y displacement
+    # setting (not a problem value): the displacement ramp steps of this STATIC analysis; it decides how
+    # the prescribed sag is reached, not the sag
+    n_steps = setting(params, "n_steps", 8)
+    # settings: the thresholds of the generated script's closing asserts; each decides only whether the
+    # script stops with that AssertionError instead of printing OK (a refusal to finish)
+    slider_x_tol = setting(params, "assert_slider_x_tol", "1e-4")        # "slider x mismatch" (absolute)
+    slider_z_tol = setting(params, "assert_slider_z_tol", "1e-8")        # "slider z should remain 0 by symmetry"
+    rel_tol = setting(params, "assert_rel_tol", "1e-4")                  # pull-down, cable X/Z tension, spring force
+    equal_tension_tol = setting(params, "assert_equal_tension_tol", "1e-6")   # "unequal tension in cable X"
     return f'''\
 """Minimal 3D cable net — Kratos CableNetApplication.
 
@@ -1625,7 +1698,7 @@ try:
     import KratosMultiphysics.CableNetApplication as CNA
 except ImportError as _kratos_app_missing:
     raise SystemExit(
-        "This template needs KratosMultiphysics.CableNetApplication (cable-net elements), which is NOT present in this Kratos install. It is a real Kratos capability, not a stub, but it is outside the minimal pip stack (StructuralMechanics, ConvectionDiffusion, ContactStructuralMechanics, LinearSolvers). It is published as its own wheel: pip install KratosCableNetApplication, or ask openPASO for a physics your installed applications can solve: discover(query='physics', solver='kratos')."
+        "This template needs KratosMultiphysics.CableNetApplication (cable-net elements), which is NOT present in this Kratos install. It is a real Kratos capability, not a stub, but it is outside the minimal pip stack (StructuralMechanics, ConvectionDiffusion, ContactStructuralMechanics, LinearSolvers). Install a Kratos build that includes it, or ask openPASO for a physics your installed applications can solve: discover(query='physics', solver='kratos')."
         + ' [' + str(_kratos_app_missing) + ']')
 
 t_start = time.time()
@@ -1676,12 +1749,14 @@ for node in mp.Nodes:
     node.AddDof(KM.DISPLACEMENT_Y, KM.REACTION_Y)
     node.AddDof(KM.DISPLACEMENT_Z, KM.REACTION_Z)
 
-for nid in (1, 3, 4, 5, 6):
+for nid in (1, 3, 4, 5, 6):                 # the anchors, their displacement given
     n = mp.Nodes[nid]
-    for var in (KM.DISPLACEMENT_X, KM.DISPLACEMENT_Y, KM.DISPLACEMENT_Z):
+    for var, val in ((KM.DISPLACEMENT_X, {u_anchor_x}), (KM.DISPLACEMENT_Y, {u_anchor_y}),
+                     (KM.DISPLACEMENT_Z, {u_anchor_z})):
         n.Fix(var)
-        n.SetSolutionStepValue(var, 0.0)
+        n.SetSolutionStepValue(var, val)
 nS.Fix(KM.DISPLACEMENT_Y)
+nS.SetSolutionStepValue(KM.DISPLACEMENT_Y, {u_slider_y})
 
 scheme = KM.ResidualBasedIncrementalUpdateStaticScheme()
 builder_and_solver = KM.ResidualBasedBlockBuilderAndSolver(
@@ -1803,13 +1878,18 @@ print(f"spring force:    fem {{Fs_fem:.3f}}  analytic {{Fs_an:.3f}}")
 print(f"pull-down force: fem {{abs(ry_slider):.3f}}  analytic {{Ry_up_an:.3f}}")
 print(f"runtime: {{runtime:.2f}} s")
 
-assert abs(xs - x_an) < 1e-4, "slider x mismatch"
-assert abs(zs) < 1e-8, "slider z should remain 0 by symmetry"
-assert abs(abs(ry_slider) - Ry_up_an) / Ry_up_an < 1e-4, "pull-down mismatch"
-assert abs(Nx_fem_A - Nx_fem_B) / Nx_an < 1e-6, "unequal tension in cable X"
-assert abs(Nx_fem_A - Nx_an) / Nx_an < 1e-4, "cable X tension mismatch"
-assert abs(Nz_fem_C - Nz_an) / Nz_an < 1e-4, "cable Z tension mismatch"
-assert abs(Fs_fem - Fs_an) / Fs_an < 1e-4, "spring force mismatch"
+# SETTINGS: the thresholds of the asserts below decide only whether this script stops instead of printing OK, never a verdict.
+# The closed forms they compare with hold for anchors at rest (and the slider on its line), so they run only then.
+if all(v == 0 for v in ({u_anchor_x}, {u_anchor_y}, {u_anchor_z}, {u_slider_y})):
+    assert abs(xs - x_an) < {slider_x_tol}, "slider x mismatch"
+    assert abs(zs) < {slider_z_tol}, "slider z should remain 0 by symmetry"
+    assert abs(abs(ry_slider) - Ry_up_an) / Ry_up_an < {rel_tol}, "pull-down mismatch"
+    assert abs(Nx_fem_A - Nx_fem_B) / Nx_an < {equal_tension_tol}, "unequal tension in cable X"
+    assert abs(Nx_fem_A - Nx_an) / Nx_an < {rel_tol}, "cable X tension mismatch"
+    assert abs(Nz_fem_C - Nz_an) / Nz_an < {rel_tol}, "cable Z tension mismatch"
+    assert abs(Fs_fem - Fs_an) / Fs_an < {rel_tol}, "spring force mismatch"
+else:
+    print("no closed-form check: the anchors or the slider were given a displacement")
 
 with open("results_summary.json", "w") as f:
     json.dump(summary, f, indent=2)
@@ -1832,9 +1912,7 @@ def _optimization_2d(params: dict) -> str:
       * `Kratos.TensorAdaptors` (VariableTensorAdaptor wrapped in a
         DoubleCombinedTensorAdaptor over the element container — same
         construction as MasterControl.GetPhysicalKratosVariableMap) to
-        receive the gradients. This needs Kratos >= 10.4.2: TensorAdaptors
-        does not exist in 10.3.x, and in 10.3.0 and 10.4.0 CalculateGradient
-        takes list_of_container_expressions instead.
+        receive the gradients.
 
     The script verifies the gradient against a forward finite difference
     (asserts rel. error < 1e-4) and runs `n_iter` mass-constrained projected
@@ -1846,19 +1924,27 @@ def _optimization_2d(params: dict) -> str:
     MoveMeshFlag=False, otherwise the deformed coordinates corrupt the
     geometric responses (mass evaluated on the deformed mesh).
     """
-    nx = params.get("nx", 20)
-    ny = params.get("ny", 5)
-    lx = params.get("lx", 4.0)
-    ly = params.get("ly", 1.0)
-    E = params.get("E", 1000.0)
-    nu = params.get("nu", 0.3)
-    t0 = params.get("t0", 1.0)
-    rho = params.get("rho", 1.0)
-    load = params.get("load", -10.0)
-    n_iter = params.get("n_iter", 5)
-    step_size = params.get("step_size", 0.15)
-    t_min = params.get("t_min", 0.2)
-    t_max = params.get("t_max", 3.0)
+    # every problem value from params, else its SET_<name> placeholder (no anchoring)
+    nx = _v(params, "nx")
+    ny = _v(params, "ny")
+    lx = _v(params, "lx")
+    ly = _v(params, "ly")
+    E = _v(params, "E")
+    nu = _v(params, "nu")
+    t0 = _v(params, "t0")                       # initial thickness; it also fixes the mass constraint
+    rho = _v(params, "rho")
+    load = _v(params, "load")                   # tip point load, y component
+    load_x = _v(params, "load_x")               # tip point load, x component
+    t_min = _v(params, "t_min")                 # thickness bounds of the design
+    t_max = _v(params, "t_max")
+    u_left_x, u_left_y = _v(params, "u_left_x"), _v(params, "u_left_y")   # the support: the left edge's displacement
+    # settings of the optimiser (not problem values): n_iter is the descent-iteration count (it decides
+    # when the descent stops), step_size the descent step length (how the optimiser moves)
+    n_iter = setting(params, "n_iter", 5)
+    step_size = setting(params, "step_size", 0.15)
+    # setting: decides whether the script stops with the AssertionError "semi-analytic gradient disagrees
+    # with finite difference" (a refusal to continue), never a verdict
+    fd_check_tol = setting(params, "fd_check_tol", "1e-4")
     return f'''\
 """Compliance + thickness-sensitivity + projected descent — Kratos OptimizationApplication.
 
@@ -1880,7 +1966,7 @@ try:
     import KratosMultiphysics.OptimizationApplication as KOA
 except ImportError as _kratos_app_missing:
     raise SystemExit(
-        "This template needs KratosMultiphysics.OptimizationApplication (the optimization driver), which is NOT present in this Kratos install. It is a real Kratos capability, not a stub, but it is outside the minimal pip stack (StructuralMechanics, ConvectionDiffusion, ContactStructuralMechanics, LinearSolvers). It is published as its own wheel: pip install KratosOptimizationApplication (this template uses the Kratos >= 10.4.2 gradient API), or ask openPASO for a physics your installed applications can solve: discover(query='physics', solver='kratos')."
+        "This template needs KratosMultiphysics.OptimizationApplication (the optimization driver), which is NOT present in this Kratos install. It is a real Kratos capability, not a stub, but it is outside the minimal pip stack (StructuralMechanics, ConvectionDiffusion, ContactStructuralMechanics, LinearSolvers). Install a Kratos build that includes it, or ask openPASO for a physics your installed applications can solve: discover(query='physics', solver='kratos')."
         + ' [' + str(_kratos_app_missing) + ']')
 
 t_start = time.perf_counter()
@@ -1932,7 +2018,7 @@ for j in range(ny):
 j_mid = ny // 2
 tip = mp.Nodes[node_id(nx, j_mid)]
 mp.CreateNewCondition("PointLoadCondition2D1N", 1, [tip.Id], mp.CreateNewProperties(2))
-tip.SetSolutionStepValue(SMA.POINT_LOAD, [0.0, P, 0.0])
+tip.SetSolutionStepValue(SMA.POINT_LOAD, [{load_x}, P, 0.0])
 
 for node in mp.Nodes:
     node.AddDof(KM.DISPLACEMENT_X, KM.REACTION_X)
@@ -1945,8 +2031,8 @@ for j in range(ny + 1):
     n = mp.Nodes[node_id(0, j)]
     n.Fix(KM.DISPLACEMENT_X)
     n.Fix(KM.DISPLACEMENT_Y)
-    n.SetSolutionStepValue(KM.DISPLACEMENT_X, 0.0)
-    n.SetSolutionStepValue(KM.DISPLACEMENT_Y, 0.0)
+    n.SetSolutionStepValue(KM.DISPLACEMENT_X, {u_left_x})
+    n.SetSolutionStepValue(KM.DISPLACEMENT_Y, {u_left_y})
 
 # every element gets its own Properties clone -> per-element THICKNESS design var
 KOA.OptimizationUtils.CreateEntitySpecificPropertiesForContainer(mp, mp.Elements, False)
@@ -2002,7 +2088,8 @@ fd_grad = (J_pert - J0) / fd_h
 fd_rel_err = abs(fd_grad - g0[0]) / abs(fd_grad)
 print(f"FD check (elem 1): analytic dJ/dt = {{g0[0]:.8f}}, FD = {{fd_grad:.8f}}, "
       f"rel. err = {{fd_rel_err:.3e}}")
-assert fd_rel_err < 1e-4, "semi-analytic gradient disagrees with finite difference"
+# SETTINGS: the thresholds of the asserts below decide only whether this script stops instead of printing OK, never a verdict.
+assert fd_rel_err < {fd_check_tol}, "semi-analytic gradient disagrees with finite difference"
 
 # verification 2: mass-constrained projected steepest descent
 elems = list(mp.Elements)
@@ -2093,11 +2180,11 @@ KNOWLEDGE = {
         "capabilities": ["u-pl coupling (formerly u-pw)", "fracture_propagation", "interface_elements"],
         "pitfalls": [
             "[Physics] Different from GeoMechanicsApplication \u2014 this focuses on fracture in porous media Signal: the two applications register different element stems for the same u-p formulation \u2014 PoromechanicsApplication uses UPl* with LIQUID_PRESSURE, GeoMechanicsApplication uses UPw* with WATER_PRESSURE \u2014 so an element name valid under one raises 'is not registered' under the other.",
-            "[API] PoromechanicsApplication uses the u-Pl formulation (already so in 10.2.3 and 10.3.0, unchanged in 10.4.2; the UPw* names belong to GeoMechanicsApplication): registered elements are UPlSmallStrainElement2D3N/2D4N/3D4N/3D8N, SmallStrainUPlDiffOrderElement*, FIC and interface variants; conditions are UPlFaceLoadCondition2D2N / UPlNormalFaceLoadCondition2D2N / UPlNormalLiquidFluxCondition2D2N. The pressure DOF is LIQUID_PRESSURE (reaction REACTION_LIQUID_PRESSURE), not WATER_PRESSURE. Signal: CreateNewElement('UPwSmallStrainElement2D4N', ...) raises 'The Element UPwSmallStrainElement2D4N is not registered!'; the exception message of a bogus element name dumps the full registered list, which shows only UPl* names. (Verified empirically 2026-06-12.)",
-            "[API] Poromechanics material variables (DENSITY_SOLID, DENSITY_LIQUID, POROSITY, BULK_MODULUS_SOLID, BULK_MODULUS_LIQUID, PERMEABILITY_XX/YY/XY, DYNAMIC_VISCOSITY_LIQUID) are registered in the C++ kernel only \u2014 they are attributes of neither KratosMultiphysics nor the Poromechanics module. Fetch them via KM.KratosGlobals.GetVariable(\"DENSITY_SOLID\"). Note the names are *_LIQUID, not *_FLUID / *_WATER. Signal: AttributeError: Module KratosMultiphysics has no attribute DENSITY_SOLID. (Verified empirically 2026-06-12.)",
-            "[Input] BIOT_COEFFICIENT is a required Properties entry of the UPl elements and is NOT derived from the bulk moduli \u2014 set prop.SetValue(P.BIOT_COEFFICIENT, 1.0) explicitly. Signal: element Check() fails with 'Error: BIOT_COEFFICIENT has Key zero, is not defined or has an invalid value at element N'. (Verified empirically 2026-06-12.)",
-            "[Input] UPl element Initialize reads exotic nodal historical variables; a minimal nodal-variable list crashes inside C++. Mirror the full poromechanics_U_Pl_solver.AddVariables() set: INITIAL_STRESS_TENSOR, NODAL_EFFECTIVE_STRESS_TENSOR, NODAL_AREA, NODAL_JOINT_AREA/WIDTH/DAMAGE, NODAL_MID_PLANE_LIQUID_PRESSURE, NODAL_SLIP_TENDENCY, VELOCITY, ACCELERATION, FACE_LOAD, FORCE, DT_LIQUID_PRESSURE, NORMAL_LIQUID_FLUX, LIQUID_DISCHARGE. Signal: 'Error: This container only can store the variables specified in its variables list. The variables list doesn't have this variable: INITIAL_STRESS_TENSOR'; multi-threaded the same defect surfaces as an uninformative 'terminate called recursively' core dump \u2014 rerun with OMP_NUM_THREADS=1 to see the real exception. (Verified empirically 2026-06-12.)",
-            "[API] PoroNewmarkQuasistaticUPlScheme takes (theta_u, theta_p, beta, gamma) \u2014 thetas FIRST (defaults 0.5, 0.5, 0.25, 0.5); a wrong order still runs but mis-weights the time integration. The scheme also requires ProcessInfo VELOCITY_COEFFICIENT, DT_LIQUID_PRESSURE_COEFFICIENT, TIME_UNIT_CONVERTER, NODAL_SMOOTHING, G_COEFFICIENT and RAYLEIGH_ALPHA/RAYLEIGH_BETA \u2014 the Rayleigh variables only exist after importing StructuralMechanicsApplication. Signal: KM.KratosGlobals.GetVariable('RAYLEIGH_ALPHA') fails with 'Variable RAYLEIGH_ALPHA is unknown' unless StructuralMechanicsApplication is imported; scheme Check() names whichever ProcessInfo entry is missing. (Verified empirically 2026-06-12.)",
+            "[API] Kratos 10.4.x renamed the u-Pw formulation to u-Pl: registered elements are UPlSmallStrainElement2D3N/2D4N/3D4N/3D8N, SmallStrainUPlDiffOrderElement*, FIC and interface variants; conditions are UPlFaceLoadCondition2D2N / UPlNormalFaceLoadCondition2D2N / UPlNormalLiquidFluxCondition2D2N. The pressure DOF is LIQUID_PRESSURE (reaction REACTION_LIQUID_PRESSURE), not WATER_PRESSURE. Signal: CreateNewElement('UPwSmallStrainElement2D4N', ...) raises 'The Element UPwSmallStrainElement2D4N is not registered!'; the exception message of a bogus element name dumps the full registered list, which shows only UPl* names. (Verified empirically.)",
+            "[API] Poromechanics material variables (DENSITY_SOLID, DENSITY_LIQUID, POROSITY, BULK_MODULUS_SOLID, BULK_MODULUS_LIQUID, PERMEABILITY_XX/YY/XY, DYNAMIC_VISCOSITY_LIQUID) are registered in the C++ kernel only \u2014 they are attributes of neither KratosMultiphysics nor the Poromechanics module. Fetch them via KM.KratosGlobals.GetVariable(\"DENSITY_SOLID\"). Note the names are *_LIQUID, not *_FLUID / *_WATER. Signal: AttributeError: Module KratosMultiphysics has no attribute DENSITY_SOLID. (Verified empirically.)",
+            "[Input] BIOT_COEFFICIENT is a required Properties entry of the UPl elements and is NOT derived from the bulk moduli \u2014 set prop.SetValue(P.BIOT_COEFFICIENT, 1.0) explicitly. Signal: element Check() fails with 'Error: BIOT_COEFFICIENT has Key zero, is not defined or has an invalid value at element N'. (Verified empirically.)",
+            "[Input] UPl element Initialize reads exotic nodal historical variables; a minimal nodal-variable list crashes inside C++. Mirror the full poromechanics_U_Pl_solver.AddVariables() set: INITIAL_STRESS_TENSOR, NODAL_EFFECTIVE_STRESS_TENSOR, NODAL_AREA, NODAL_JOINT_AREA/WIDTH/DAMAGE, NODAL_MID_PLANE_LIQUID_PRESSURE, NODAL_SLIP_TENDENCY, VELOCITY, ACCELERATION, FACE_LOAD, FORCE, DT_LIQUID_PRESSURE, NORMAL_LIQUID_FLUX, LIQUID_DISCHARGE. Signal: 'Error: This container only can store the variables specified in its variables list. The variables list doesn't have this variable: INITIAL_STRESS_TENSOR'; multi-threaded the same defect surfaces as an uninformative 'terminate called recursively' core dump \u2014 rerun with OMP_NUM_THREADS=1 to see the real exception. (Verified empirically.)",
+            "[API] PoroNewmarkQuasistaticUPlScheme takes (theta_u, theta_p, beta, gamma) \u2014 thetas FIRST (defaults 0.5, 0.5, 0.25, 0.5); a wrong order still runs but mis-weights the time integration. The scheme also requires ProcessInfo VELOCITY_COEFFICIENT, DT_LIQUID_PRESSURE_COEFFICIENT, TIME_UNIT_CONVERTER, NODAL_SMOOTHING, G_COEFFICIENT and RAYLEIGH_ALPHA/RAYLEIGH_BETA \u2014 the Rayleigh variables only exist after importing StructuralMechanicsApplication. Signal: KM.KratosGlobals.GetVariable('RAYLEIGH_ALPHA') fails with 'Variable RAYLEIGH_ALPHA is unknown' unless StructuralMechanicsApplication is imported; scheme Check() names whichever ProcessInfo entry is missing. (Verified empirically.)",
         ]    },
     "shallow_water": {
         "description": "Shallow water equations (Saint-Venant) for flood/dam-break/coastal simulation",
@@ -2123,11 +2210,11 @@ KNOWLEDGE = {
         ],
         "solver_types": ["explicit", "semi-implicit"],
         "pitfalls": [
-            "[API] The KratosShallowWaterApplication element name is BoussinesqElement2D3N / BoussinesqElement2D4N, NOT ShallowWaterElement2D3N. The Application class is named \"ShallowWater\" but the underlying element registration uses the \"Boussinesq\" stem (after the Boussinesq equations underlying the depth-averaged formulation). Signal: calling model_part.CreateNewElement with the unregistered name ShallowWaterElement2D3N raises 'is not registered' from kratos/python/add_model_part_to_python.cpp:159 on 10.3.0 (:154 in 10.4.0 to 10.4.3); the same call with 'BoussinesqElement2D3N' succeeds. (Verified empirically 2026-06-01 \u2014 same Tier-2 fixture as the RANS naming entry, rans_shallowwater_element_naming in scripts/tier2_fixtures/kratos/.)",
+            "[API] The KratosShallowWaterApplication element name is BoussinesqElement2D3N / BoussinesqElement2D4N, NOT ShallowWaterElement2D3N. The Application class is named \"ShallowWater\" but the underlying element registration uses the \"Boussinesq\" stem (after the Boussinesq equations underlying the depth-averaged formulation). Signal: calling model_part.CreateNewElement with the unregistered name ShallowWaterElement2D3N raises 'is not registered' from kratos/python/add_model_part_to_python.cpp:173; the same call with 'BoussinesqElement2D3N' succeeds. (Verified empirically \u2014 same fixture as the RANS naming entry, rans_shallowwater_element_naming in scripts/tier2_fixtures/kratos/.)",
             "[Numerical] 2D only (depth-averaged) Signal: enforced by the element registry rather than by a convergence failure: the 2D Boussinesq elements construct while every 3D spelling raises 'is not registered', so a 3D shallow-water model cannot be assembled at all.",
-            "[Input] Gravity is the SCALAR ProcessInfo[KM.GRAVITY_Z] (not a GRAVITY vector, not a nodal variable) \u2014 the base shallow-water solver sets ProcessInfo[GRAVITY_Z] = 9.81 and the elements read only that. Signal: silent g=0 \u2014 the initial free-surface perturbation never moves, all velocities stay exactly 0, rc=0. (Verified empirically 2026-06-12.)",
-            "[Numerical] The BDF2 wave scheme (ShallowWaterResidualBasedBDFScheme) needs SetBufferSize(3) and the time loop must NOT solve until the buffer is full \u2014 replicate _TimeBufferIsInitialized (STEP + 1 >= 3); the first CloneTimeStep only shifts the initial condition into history. Signal: solving at step 1 uses a zero-filled history slot and corrupts the BDF time derivative \u2014 first-step velocities are wildly wrong, then the run \"recovers\" with a polluted transient. (Verified empirically 2026-06-12.)",
-            "[API] FREE_SURFACE_ELEVATION is a derived variable, not solved: it stays at its initial value unless SW.ShallowWaterUtilities().ComputeFreeSurfaceElevation(model_part) is called after each step (the WaveSolver does this in FinalizeSolutionStep). Sign conventions: TOPOGRAPHY = -still_depth, HEIGHT = still_depth + eta, FREE_SURFACE_ELEVATION = HEIGHT + TOPOGRAPHY. Signal: HEIGHT evolves but FREE_SURFACE_ELEVATION stays frozen at the initial field. (Verified empirically 2026-06-12.)",
+            "[Input] Gravity is the SCALAR ProcessInfo[KM.GRAVITY_Z] (not a GRAVITY vector, not a nodal variable) \u2014 the base shallow-water solver sets ProcessInfo[GRAVITY_Z] = 9.81 and the elements read only that. Signal: silent g=0 \u2014 the initial free-surface perturbation never moves, all velocities stay exactly 0, rc=0. (Verified empirically.)",
+            "[Numerical] The BDF2 wave scheme (ShallowWaterResidualBasedBDFScheme) needs SetBufferSize(3) and the time loop must NOT solve until the buffer is full \u2014 replicate _TimeBufferIsInitialized (STEP + 1 >= 3); the first CloneTimeStep only shifts the initial condition into history. Signal: solving at step 1 uses a zero-filled history slot and corrupts the BDF time derivative \u2014 first-step velocities are wildly wrong, then the run \"recovers\" with a polluted transient. (Verified empirically.)",
+            "[API] FREE_SURFACE_ELEVATION is a derived variable, not solved: it stays at its initial value unless SW.ShallowWaterUtilities().ComputeFreeSurfaceElevation(model_part) is called after each step (the WaveSolver does this in FinalizeSolutionStep). Sign conventions: TOPOGRAPHY = -still_depth, HEIGHT = still_depth + eta, FREE_SURFACE_ELEVATION = HEIGHT + TOPOGRAPHY. Signal: HEIGHT evolves but FREE_SURFACE_ELEVATION stays frozen at the initial field. (Verified empirically.)",
         ],
         "guidance": [
             "[Numerical] Wetting/drying needs special treatment",
@@ -2140,7 +2227,7 @@ KNOWLEDGE = {
         "capabilities": ["ABL_inlet_generation", "wind_pressure_coefficients", "vortex_shedding"],
         "pitfalls": [
             "[Numerical] Requires FluidDynamicsApplication + RANSApplication Signal: FluidDynamicsApplication and RANSApplication both import while WindEngineeringApplication itself does not \u2014 the dependencies are satisfiable and the application is the missing piece, which is the opposite of where a convergence-shaped hint would send a reader.",
-            "[Integration] There is no catalog template for this physics. The availability-probe stub generators were removed in the 2026-06-26 honesty audit, so generate_input raises rather than emitting a script that exits 0 without solving. No KratosWindEngineeringApplication wheel is published, so a real template is impossible on a pip stack; a source build with that application enabled is required. Signal: `import KratosMultiphysics.WindEngineeringApplication` raises ModuleNotFoundError while both its stated prerequisites import; the physics key is present in the knowledge catalog while the generator registry holds no entry for it.",
+            "[Integration] There is no catalog template for this physics. The availability-probe stub generators were removed, so generate_input raises rather than emitting a script that exits 0 without solving. No KratosWindEngineeringApplication wheel is published, so a real template is impossible on a pip stack; a source build with that application enabled is required. Signal: `import KratosMultiphysics.WindEngineeringApplication` raises ModuleNotFoundError while both its stated prerequisites import; the physics key is present in the knowledge catalog while the generator registry holds no entry for it.",
         ],
     },
     "dam": {
@@ -2166,7 +2253,7 @@ KNOWLEDGE = {
             'Signal: hasattr(DAM, "ThermalLinearElastic2DPlaneStrain") is True while '
             'KratosGlobals.HasConstitutiveLaw("ThermalLinearElastic2DPlaneStrain") is False '
             'and HasConstitutiveLaw("ThermalLinearPlaneStrain") is True. (Verified by '
-            'execution 2026-08-03 on Kratos 10.4.0 with the 10.4.0 Dam wheel.)',
+            'execution on Kratos 10.4.0 with the 10.4.0 Dam wheel.)',
             '[Input] DamHydroConditionLoadProcess (C++-only, defaults undocumented '
             'in the wheel) requires keys model_part_name, variable_name '
             '("POSITIVE_FACE_PRESSURE"), Modify, Gravity_Direction ("Y"), '
@@ -2177,7 +2264,7 @@ KNOWLEDGE = {
             'the process silently does nothing. '
             'Signal: rc=0 with zero hydrostatic load (zero POSITIVE_FACE_PRESSURE '
             'everywhere) when TIME falls outside interval; ValidateAndAssignDefaults '
-            'errors on any wrong key name. (Verified empirically 2026-06-12.)',
+            'errors on any wrong key name. (Verified empirically.)',
             '[Input] DamHydroConditionLoadProcess only SETS nodal '
             'POSITIVE_FACE_PRESSURE; nothing applies it as a force unless load '
             'conditions exist. DamApplication registers no 2D pressure condition of '
@@ -2188,13 +2275,13 @@ KNOWLEDGE = {
             'Signal: rc=0 with zero displacement and zero reactions (silent '
             'wrongness) when the conditions are missing; sum(REACTION_X) flips '
             'sign vs the analytic -0.5*gamma_w*Hw^2 when the node order is '
-            'reversed. (Verified empirically 2026-06-12.)',
+            'reversed. (Verified empirically.)',
             '[API] SmallDisplacementThermoMechanicElement2D4N requires nodal '
             'solution-step variables TEMPERATURE and DAM.NODAL_REFERENCE_TEMPERATURE '
             '(both set), and Properties needs DAM.THERMAL_EXPANSION (the Dam '
             'variable, not the SMA one). '
             "Signal: 'Missing variable ...' at strategy Check() or first "
-            'GetSolutionStepValue. (Verified empirically 2026-06-12.)',
+            'GetSolutionStepValue. (Verified empirically.)',
             '[API] IncrementalUpdateStaticSmoothingScheme smooths Cauchy stress to '
             'the nodes in FinalizeSolutionStep and therefore needs the full '
             'dam_mechanical_solver.AddVariables() nodal set — in particular '
@@ -2204,7 +2291,7 @@ KNOWLEDGE = {
             'the per-node 3x3 NODAL_CAUCHY_STRESS_TENSOR Matrix.) '
             "Signal: 'This container only can store the variables specified in its "
             "variables list' naming NODAL_AREA / NODAL_CAUCHY_STRESS_TENSOR during "
-            'FinalizeSolutionStep. (Verified empirically 2026-06-12.)',
+            'FinalizeSolutionStep. (Verified empirically.)',
         ],
     },
     "constitutive_laws": {
@@ -2241,14 +2328,14 @@ KNOWLEDGE = {
         "pitfalls": [
             "[Numerical] These laws extend StructuralMechanicsApplication Signal: ConstitutiveLawsApplication's loader imports StructuralMechanicsApplication first; the composite law names resolve through KratosGlobals.HasConstitutiveLaw only once both applications are loaded, so a stack with one of them fails on the inner import.",
             "[API] Must be registered via constitutive_law.name in MaterialsDEM.json Signal: the law name is matched verbatim \u2014 the full registered name resolves as an attribute of DEMApplication while natural abbreviations of it raise AttributeError. Nothing normalises, completes or fuzzy-matches the string.",
-            "[Numerical] SmallStrainJ2PlasticityPlaneStrain2DLaw has GetStrainSize() == 4 (xx, yy, zz, xy) and is silently incompatible with the 2D solid elements (SmallDisplacementElement2D4N builds a 3-component B-matrix). Use the generic CLA plane-strain plasticity laws with strain size 3 instead, e.g. SmallStrainIsotropicPlasticityPlaneStrainVonMisesVonMises. Signal: no exception \u2014 the solve \"converges\" to garbage: reactions ~20x the elastic force, accumulated plastic strain O(10). (Verified empirically 2026-06-12 on the 10.4.2 wheel.)",
-            "[Numerical] TANGENT_OPERATOR_ESTIMATION for the generic isotropic plasticity laws: the default second-order perturbation tangent throws condition-number errors and diverges after first yield; 0 (elastic tangent) makes Newton stagnate on a flat post-yield branch; 3 (secant) is the robust choice \u2014 prop.SetValue(CLA.TANGENT_OPERATOR_ESTIMATION, 3). Signal: 'Error: Condition number of the matrix is too high!, cond_number = 1.4e16' sprayed from OpenMP threads (MathUtils::CheckConditionNumber via SmallDisplacement::CalculateAll) and the NR residual diverges to ~1e13 N. (Verified empirically 2026-06-12.)",
-            "[Input] The generic isotropic plasticity laws Check() requires YIELD_STRESS_TENSION + YIELD_STRESS_COMPRESSION (CLA variables), FRACTURE_ENERGY (KM) and HARDENING_CURVE (CLA, int enum: 0 LinearSoftening, 1 ExponentialSoftening, 2 InitialHardeningExponentialSoftening, 3 PerfectPlasticity, 4 CurveFittingHardening, 5 LinearExponentialSoftening, 6 CurveDefinedByPoints). Plain KM.YIELD_STRESS is NOT accepted. Curve 3 makes the perturbation tangent exactly singular; curve 0 with a huge FRACTURE_ENERGY is the practical near-perfect-plasticity setting. Signal: 'Error: HARDENING_CURVE is not a defined value', then the same for FRACTURE_ENERGY / YIELD_STRESS_TENSION / YIELD_STRESS_COMPRESSION one by one at law Check(). (Verified empirically 2026-06-12.)",
-            "[Numerical] SmallStrainKinematicPlasticityPlaneStrainVonMisesVonMises segfaults during the first FE solve even though its Check() passes (KINEMATIC_HARDENING_TYPE is a CLA variable, KINEMATIC_HARDENING_MODULUS is a KM variable). Avoid; use the isotropic family. Signal: SIGSEGV, rc=139, no Python traceback, during the first strategy.Solve(). (Verified empirically 2026-06-12 on 10.4.2; REPRODUCED by execution 2026-08-03 on 10.4.0 \u2014 single SmallDisplacementElement2D4N, plane-strain uniaxial stretch past yield, TANGENT_OPERATOR_ESTIMATION=3, law assigned as a Python instance: rc=139, while the identical case with SmallStrainIsotropicPlasticityPlaneStrainVonMisesVonMises exits 0.) THIS LAW IS ALSO THE ONE REGISTRY HOLE: of the 254 SmallStrain*/FiniteStrain* Python classes exported by ConstitutiveLawsApplication 10.4.0, exactly two are absent from the string registry that Materials.json uses \u2014 this law and FiniteStrainIsotropicPlasticityFactory. So the JSON route fails LOUDLY (HasConstitutiveLaw is False, \"not registered\") while the Python-instance route reaches the solver and dies with SIGSEGV. Two different failure modes for the same law, depending on how you assign it.",
-            "[Input] HARDENING_CURVE is NOT range-checked by the law Check(): values 7 and 8 \u2014 outside the documented 0..6 enum \u2014 pass Check() without any complaint on SmallStrainIsotropicPlasticity3DVonMisesVonMises. Two curves need extra properties that Check() DOES demand: curve 2 (InitialHardeningExponentialSoftening) needs MAXIMUM_STRESS, curve 4 (CurveFittingHardening) needs CURVE_FITTING_PARAMETERS; curves 0, 1, 3, 5, 6 pass with only YIELD_STRESS_TENSION / YIELD_STRESS_COMPRESSION / FRACTURE_ENERGY set. Signal: 'Error: MAXIMUM_STRESS is not a defined value' (curve 2), 'Error: CURVE_FITTING_PARAMETERS is not a defined value' (curve 4); an out-of-range curve index produces NO error at all. (Verified by execution 2026-08-03 on Kratos 10.4.0.)",
-            "[API] The yield-surface tags VonMises / Tresca / DruckerPrager / MohrCoulomb / ModifiedMohrCoulomb / Rankine / SimoJu are NOT laws on their own \u2014 they only exist as substrings inside a composite law name. Writing {\"constitutive_law\": {\"name\": \"VonMises\"}} in Materials.json fails. Signal: KratosGlobals.HasConstitutiveLaw(\"VonMises\") is False while HasConstitutiveLaw(\"SmallStrainIsotropicPlasticity3DVonMisesVonMises\") is True. (Verified by execution 2026-08-03 on Kratos 10.4.0.)",
-            "[API] EQUIVALENT_PLASTIC_STRAIN / PLASTIC_DISSIPATION / UNIAXIAL_STRESS cannot be read from the law object \u2014 use element.CalculateOnIntegrationPoints(CLA.EQUIVALENT_PLASTIC_STRAIN, mp.ProcessInfo) (PLASTIC_DISSIPATION is a KM variable, the other two CLA). Signal: law.Has(CLA.EQUIVALENT_PLASTIC_STRAIN) returns False / GetValue returns 0.0 while the integration points have demonstrably yielded. (Verified empirically 2026-06-12.)",
-            "[Performance] Cap OpenMP threads BEFORE importing Kratos for small plasticity models \u2014 os.environ.setdefault(\"OMP_NUM_THREADS\", \"4\") at the top of the script. Signal: identical model and results, 59 s wall at 20 threads vs 0.6 s at 4 threads (thread-spin overhead dominates the per-Gauss-point return mapping). (Measured 2026-06-12.)",
+            "[Numerical] SmallStrainJ2PlasticityPlaneStrain2DLaw has GetStrainSize() == 4 (xx, yy, zz, xy) and is silently incompatible with the 2D solid elements (SmallDisplacementElement2D4N builds a 3-component B-matrix). Use the generic CLA plane-strain plasticity laws with strain size 3 instead, e.g. SmallStrainIsotropicPlasticityPlaneStrainVonMisesVonMises. Signal: no exception \u2014 the solve \"converges\" to garbage: reactions ~20x the elastic force, accumulated plastic strain O(10). (Verified empirically on the 10.4.2 wheel.)",
+            "[Numerical] TANGENT_OPERATOR_ESTIMATION for the generic isotropic plasticity laws: the default second-order perturbation tangent throws condition-number errors and diverges after first yield; 0 (elastic tangent) makes Newton stagnate on a flat post-yield branch; 3 (secant) is the robust choice \u2014 prop.SetValue(CLA.TANGENT_OPERATOR_ESTIMATION, 3). Signal: 'Error: Condition number of the matrix is too high!, cond_number = 1.4e16' sprayed from OpenMP threads (MathUtils::CheckConditionNumber via SmallDisplacement::CalculateAll) and the NR residual diverges to ~1e13 N. (Verified empirically.)",
+            "[Input] The generic isotropic plasticity laws Check() requires YIELD_STRESS_TENSION + YIELD_STRESS_COMPRESSION (CLA variables), FRACTURE_ENERGY (KM) and HARDENING_CURVE (CLA, int enum: 0 LinearSoftening, 1 ExponentialSoftening, 2 InitialHardeningExponentialSoftening, 3 PerfectPlasticity, 4 CurveFittingHardening, 5 LinearExponentialSoftening, 6 CurveDefinedByPoints). Plain KM.YIELD_STRESS is NOT accepted. Curve 3 makes the perturbation tangent exactly singular; curve 0 with a huge FRACTURE_ENERGY is the practical near-perfect-plasticity setting. Signal: 'Error: HARDENING_CURVE is not a defined value', then the same for FRACTURE_ENERGY / YIELD_STRESS_TENSION / YIELD_STRESS_COMPRESSION one by one at law Check(). (Verified empirically.)",
+            "[Numerical] SmallStrainKinematicPlasticityPlaneStrainVonMisesVonMises segfaults during the first FE solve even though its Check() passes (KINEMATIC_HARDENING_TYPE is a CLA variable, KINEMATIC_HARDENING_MODULUS is a KM variable). Avoid; use the isotropic family. Signal: SIGSEGV, rc=139, no Python traceback, during the first strategy.Solve(). (Verified empirically on 10.4.2; REPRODUCED by execution on 10.4.0 \u2014 single SmallDisplacementElement2D4N, plane-strain uniaxial stretch past yield, TANGENT_OPERATOR_ESTIMATION=3, law assigned as a Python instance: rc=139, while the identical case with SmallStrainIsotropicPlasticityPlaneStrainVonMisesVonMises exits 0.) THIS LAW IS ALSO THE ONE REGISTRY HOLE: of the 254 SmallStrain*/FiniteStrain* Python classes exported by ConstitutiveLawsApplication 10.4.0, exactly two are absent from the string registry that Materials.json uses \u2014 this law and FiniteStrainIsotropicPlasticityFactory. So the JSON route fails LOUDLY (HasConstitutiveLaw is False, \"not registered\") while the Python-instance route reaches the solver and dies with SIGSEGV. Two different failure modes for the same law, depending on how you assign it.",
+            "[Input] HARDENING_CURVE is NOT range-checked by the law Check(): values 7 and 8 \u2014 outside the documented 0..6 enum \u2014 pass Check() without any complaint on SmallStrainIsotropicPlasticity3DVonMisesVonMises. Curves 2 and 4 need extra properties that Check() DOES demand: curve 2 (InitialHardeningExponentialSoftening) needs MAXIMUM_STRESS, curve 4 (CurveFittingHardening) needs CURVE_FITTING_PARAMETERS; curves 0, 1, 3, 5 pass with only YIELD_STRESS_TENSION / YIELD_STRESS_COMPRESSION / FRACTURE_ENERGY set. Curve 6 (CurveDefinedByPoints) passes with only those on 10.3.0, while on 10.4.4 Check() demands its points too: 'Error: EQUIVALENT_STRESS_VECTOR_PLASTICITY_POINT_CURVE is required when using HARDENING_CURVE = CurveDefinedByPoints.' Signal: 'Error: MAXIMUM_STRESS is not a defined value' (curve 2), 'Error: CURVE_FITTING_PARAMETERS is not a defined value' (curve 4); an out-of-range curve index produces NO error at all. (Verified by execution on Kratos 10.3.0 and 10.4.4.)",
+            "[API] The yield-surface tags VonMises / Tresca / DruckerPrager / MohrCoulomb / ModifiedMohrCoulomb / Rankine / SimoJu are NOT laws on their own \u2014 they only exist as substrings inside a composite law name. Writing {\"constitutive_law\": {\"name\": \"VonMises\"}} in Materials.json fails. Signal: KratosGlobals.HasConstitutiveLaw(\"VonMises\") is False while HasConstitutiveLaw(\"SmallStrainIsotropicPlasticity3DVonMisesVonMises\") is True. (Verified by execution on Kratos 10.4.0.)",
+            "[API] EQUIVALENT_PLASTIC_STRAIN / PLASTIC_DISSIPATION / UNIAXIAL_STRESS cannot be read from the law object \u2014 use element.CalculateOnIntegrationPoints(CLA.EQUIVALENT_PLASTIC_STRAIN, mp.ProcessInfo) (PLASTIC_DISSIPATION is a KM variable, the other two CLA). Signal: law.Has(CLA.EQUIVALENT_PLASTIC_STRAIN) returns False / GetValue returns 0.0 while the integration points have demonstrably yielded. (Verified empirically.)",
+            "[Performance] Cap OpenMP threads BEFORE importing Kratos for small plasticity models \u2014 os.environ.setdefault(\"OMP_NUM_THREADS\", \"4\") at the top of the script. Signal: identical model and results, 59 s wall at 20 threads vs 0.6 s at 4 threads (thread-spin overhead dominates the per-Gauss-point return mapping). (Measured.)",
         ],
     },
     "thermal_dem": {
@@ -2257,7 +2344,7 @@ KNOWLEDGE = {
         "capabilities": ["particle_heat_conduction", "convection", "radiation", "sintering"],
         "pitfalls": [
             "[Numerical] Requires DEMApplication as base Signal: ThermalDEMApplication is built on DEMApplication: the application's Python loader imports its dependencies first, so a build missing one fails on that inner import line rather than on the user's own import statement.",
-            "[Integration] There is no catalog template for this physics. The availability-probe stub generators were removed in the 2026-06-26 honesty audit, so generate_input raises rather than emitting a script that exits 0 without solving. No KratosThermalDEMApplication wheel is published either, so a real template is impossible on a pip stack; a source build with that application enabled (plus DEM) is required. Signal: `import KratosMultiphysics.ThermalDEMApplication` raises ModuleNotFoundError while its DEMApplication prerequisite imports, so the absence is specific to this wheel rather than to the stack.",
+            "[Integration] There is no catalog template for this physics. The availability-probe stub generators were removed, so generate_input raises rather than emitting a script that exits 0 without solving. No KratosThermalDEMApplication wheel is published either, so a real template is impossible on a pip stack; a source build with that application enabled (plus DEM) is required. Signal: `import KratosMultiphysics.ThermalDEMApplication` raises ModuleNotFoundError while its DEMApplication prerequisite imports, so the absence is specific to this wheel rather than to the stack.",
         ],
         "guidance": [
             "[Physics] Temperature DOF per particle",
@@ -2270,7 +2357,7 @@ KNOWLEDGE = {
                          "Schiller-Naumann_drag", "virtual_mass", "Basset_history"],
         "pitfalls": [
             "[Numerical] Requires FluidDynamicsApplication + DEMApplication Signal: SwimmingDEMApplication needs both FluidDynamicsApplication and DEMApplication: the application's Python loader imports its dependencies first, so a build missing one fails on that inner import line rather than on the user's own import statement.",
-            "[Integration] There is no catalog template for this physics. The availability-probe stub generators were removed in the 2026-06-26 honesty audit, so generate_input raises rather than emitting a script that exits 0 without solving. Installing the application is also not a free action: the published KratosSwimmingDEMApplication wheel pins an OLDER kratosmultiphysics patch release, so installing it downgrades the core out from under every other Kratos wheel in the environment. Signal: after a naive install, pip check reports the other Kratos application wheels requiring the newer core that was just downgraded; without the install, `import KratosMultiphysics.SwimmingDEMApplication` raises ModuleNotFoundError while both its prerequisites import.",
+            "[Integration] There is no catalog template for this physics. The availability-probe stub generators were removed, so generate_input raises rather than emitting a script that exits 0 without solving. Installing the application is also not a free action: the published KratosSwimmingDEMApplication wheel pins an OLDER kratosmultiphysics patch release, so installing it downgrades the core out from under every other Kratos wheel in the environment. Signal: after a naive install, pip check reports the other Kratos application wheels requiring the newer core that was just downgraded; without the install, `import KratosMultiphysics.SwimmingDEMApplication` raises ModuleNotFoundError while both its prerequisites import.",
         ],
         "guidance": [
             "[Numerical] Two-way coupling: particles affect fluid momentum",
@@ -2282,12 +2369,12 @@ KNOWLEDGE = {
         "capabilities": ["impact_loading", "blast_on_structures", "wear"],
         "pitfalls": [
             "[Numerical] Requires DEMApplication + StructuralMechanicsApplication Signal: DemStructuresCouplingApplication needs both DEMApplication and StructuralMechanicsApplication: the application's Python loader imports its dependencies first, so a build missing one fails on that inner import line rather than on the user's own import statement.",
-            "[Input] The DEM wall submodelpart created at runtime for DemStructuresCouplingUtilities().TransferStructuresSkinToDem must carry dem_walls_mp.SetValue(Dem.PROPERTIES_ID, <id>) where <id> appears in a material_relations entry of MaterialsDEM.json together with the sphere material (particle-wall contact law lookup is by Properties Id). Signal: RuntimeError assembled from two literals with the part name between them \u2014 'PROPERTIES_ID is not set for SubModelPart' and '. Make sure the Materials file contains material assignation for this SubModelPart' \u2014 so the line reads PROPERTIES_ID is not set for SubModelPart SkinTransferredFromStructure . Make sure ... ; raised from ExplicitSolverStrategy::InitializeFEMElements. (Verified empirically 2026-06-12.)",
-            "[API] SurfaceLoadFromDEMCondition3D4N is NOT registered on the 10.4.2 wheel \u2014 only SurfaceLoadFromDEMCondition3D3N and LineLoadFromDEMCondition2D2N. Mesh the structure with TETRAHEDRA so SkinDetectionProcess3D creates triangle skin conditions; a hexahedral mesh (quad skin) cannot get the DEM load applied. Signal: condition creation fails with 'not registered' for SurfaceLoadFromDEMCondition3D4N during SkinDetectionProcess3D on a quad skin. (Verified empirically 2026-06-12.)",
-            "[Input] Wall nodal forces stay identically zero unless COMPUTE_FEM_RESULTS_OPTION is enabled \u2014 DEM_procedures.DEMFEMProcedures only turns it on when one of PostElasticForces / PostContactForces / PostPressure / PostNodalArea is true in the DEM parameters; without it ComputeDEMFaceLoadUtility.CalculateDEMFaceLoads transfers nothing. Signal: rc=0 but DEM_SURFACE_LOAD is identically zero on every wall node while the particle visibly bounces (silent one-way decoupling). (Verified empirically 2026-06-12.)",
-            "[Physics] DEM_SURFACE_LOAD is a TRACTION (N/m2), not a nodal force \u2014 cross-checking action=reaction requires integrating it with DEM_NODAL_AREA (needs PostNodalArea: true). Also: TOTAL_FORCES lives in core KratosMultiphysics, not the DEM module (unlike CONTACT_FORCES / ELASTIC_FORCES). Signal: action-reaction check off by the nodal-area factor; AttributeError: module 'KratosMultiphysics.DEMApplication' has no attribute 'TOTAL_FORCES_Z'. (Verified empirically 2026-06-12.)",
-            "[Input] DEM nodal variables (DEM_SURFACE_LOAD, BACKUP_LAST_STRUCTURAL_*, SMOOTHED_STRUCTURAL_VELOCITY, DELTA_DISPLACEMENT, DEM_PRESSURE, DEM_NODAL_AREA, ELASTIC_FORCES, CONTACT_FORCES, TANGENTIAL_ELASTIC_FORCES, SHEAR_STRESS, NON_DIMENSIONAL_VOLUME_WEAR, IMPACT_WEAR) must be added to the STRUCTURAL model part before its Initialize() \u2014 the transferred wall conditions reuse the structural nodes and their variable list. Also set dem_inlet_option: false (the default true with empty dem_inlets_settings breaks FinalizeSolutionStep). Signal: 'This container only can store the variables specified in its variables list' on the first coupling step; NameError/AttributeError on an undefined DEM_inlet in FinalizeSolutionStep when dem_inlet_option is left true. (Verified empirically 2026-06-12.)",
-            "[Performance] OpenMP thread-spin overhead dominates few-particle DEM: set OMP_NUM_THREADS=1 (or a small number) BEFORE importing Kratos. Signal: ~88 ms per DEM substep at 20 threads on a 1-particle problem (~400 s total) vs 4 s single-threaded, identical results. (Measured 2026-06-12.)",
+            "[Input] The DEM wall submodelpart created at runtime for DemStructuresCouplingUtilities().TransferStructuresSkinToDem must carry dem_walls_mp.SetValue(Dem.PROPERTIES_ID, <id>) where <id> appears in a material_relations entry of MaterialsDEM.json together with the sphere material (particle-wall contact law lookup is by Properties Id). Signal: RuntimeError assembled from two literals with the part name between them \u2014 'PROPERTIES_ID is not set for SubModelPart' and '. Make sure the Materials file contains material assignation for this SubModelPart' \u2014 so the line reads PROPERTIES_ID is not set for SubModelPart SkinTransferredFromStructure . Make sure ... ; raised from ExplicitSolverStrategy::InitializeFEMElements. (Verified empirically.)",
+            "[API] SurfaceLoadFromDEMCondition3D4N is NOT registered on the 10.4.2 wheel \u2014 only SurfaceLoadFromDEMCondition3D3N and LineLoadFromDEMCondition2D2N. Mesh the structure with TETRAHEDRA so SkinDetectionProcess3D creates triangle skin conditions; a hexahedral mesh (quad skin) cannot get the DEM load applied. Signal: condition creation fails with 'not registered' for SurfaceLoadFromDEMCondition3D4N during SkinDetectionProcess3D on a quad skin. (Verified empirically.)",
+            "[Input] Wall nodal forces stay identically zero unless COMPUTE_FEM_RESULTS_OPTION is enabled \u2014 DEM_procedures.DEMFEMProcedures only turns it on when one of PostElasticForces / PostContactForces / PostPressure / PostNodalArea is true in the DEM parameters; without it ComputeDEMFaceLoadUtility.CalculateDEMFaceLoads transfers nothing. Signal: rc=0 but DEM_SURFACE_LOAD is identically zero on every wall node while the particle visibly bounces (silent one-way decoupling). (Verified empirically.)",
+            "[Physics] DEM_SURFACE_LOAD is a TRACTION (N/m2), not a nodal force \u2014 cross-checking action=reaction requires integrating it with DEM_NODAL_AREA (needs PostNodalArea: true). Also: TOTAL_FORCES lives in core KratosMultiphysics, not the DEM module (unlike CONTACT_FORCES / ELASTIC_FORCES). Signal: action-reaction check off by the nodal-area factor; AttributeError: module 'KratosMultiphysics.DEMApplication' has no attribute 'TOTAL_FORCES_Z'. (Verified empirically.)",
+            "[Input] DEM nodal variables (DEM_SURFACE_LOAD, BACKUP_LAST_STRUCTURAL_*, SMOOTHED_STRUCTURAL_VELOCITY, DELTA_DISPLACEMENT, DEM_PRESSURE, DEM_NODAL_AREA, ELASTIC_FORCES, CONTACT_FORCES, TANGENTIAL_ELASTIC_FORCES, SHEAR_STRESS, NON_DIMENSIONAL_VOLUME_WEAR, IMPACT_WEAR) must be added to the STRUCTURAL model part before its Initialize() \u2014 the transferred wall conditions reuse the structural nodes and their variable list. Also set dem_inlet_option: false (the default true with empty dem_inlets_settings breaks FinalizeSolutionStep). Signal: 'This container only can store the variables specified in its variables list' on the first coupling step; NameError/AttributeError on an undefined DEM_inlet in FinalizeSolutionStep when dem_inlet_option is left true. (Verified empirically.)",
+            "[Performance] OpenMP thread-spin overhead dominates few-particle DEM: set OMP_NUM_THREADS=1 (or a small number) BEFORE importing Kratos. Signal: ~88 ms per DEM substep at 20 threads on a 1-particle problem (~400 s total) vs 4 s single-threaded, identical results. (Measured.)",
         ],
     },
     "fem_to_dem": {
@@ -2295,7 +2382,7 @@ KNOWLEDGE = {
         "application": "FemToDemApplication",
         "capabilities": ["progressive_fracture", "concrete_cracking", "rock_fragmentation"],
         "pitfalls": [
-            "[Integration] There is no catalog template for this physics. The availability-probe stub generators were removed in the 2026-06-26 honesty audit, so generate_input raises rather than emitting a script that exits 0 without solving. The KratosFemToDemApplication wheel is also frozen at an older release with no wheel for current CPython, so it cannot be installed into a modern Kratos stack. A source build with applications/FemToDemApplication enabled is required. Signal: `import KratosMultiphysics.FemToDemApplication` raises ModuleNotFoundError while its prerequisites DEMApplication and StructuralMechanicsApplication both import; pip finds no installable distribution for the running interpreter.",
+            "[Integration] There is no catalog template for this physics. The availability-probe stub generators were removed, so generate_input raises rather than emitting a script that exits 0 without solving. The KratosFemToDemApplication wheel is also frozen at an older release with no wheel for current CPython, so it cannot be installed into a modern Kratos stack. A source build with applications/FemToDemApplication enabled is required. Signal: `import KratosMultiphysics.FemToDemApplication` raises ModuleNotFoundError while its prerequisites DEMApplication and StructuralMechanicsApplication both import; pip finds no installable distribution for the running interpreter.",
         ],
         "guidance": [
             "[Numerical] Mesh-dependent fracture \u2014 requires damage regularization",
@@ -2330,7 +2417,7 @@ KNOWLEDGE = {
             'strat.Initialize() first (the solid-element reference pattern calls '
             'Check() directly, which is fine there but not here). '
             "Signal: 'Fatal Python error: Segmentation fault' (no Kratos exception) "
-            'pointing at the Check() line. (Verified empirically 2026-06-12 on the '
+            'pointing at the Check() line. (Verified empirically on the '
             '10.4.2 wheel.)',
             '[API] KM.VtkOutput rejects the sliding-cable/ring generic Line3DN '
             'geometry. Workaround: after the solve, build a visualization '
@@ -2343,7 +2430,7 @@ KNOWLEDGE = {
             "joins and prefixes, so the line reads: Error: Modelpart contains "
             "elements or conditions with geometries for which no VTK-output is "
             "implemented! (Verified "
-            'empirically 2026-06-12.)',
+            'empirically.)',
             '[Numerical] EmpiricalSpringElement3D2N has a uBLAS aliasing bug in its '
             'RHS (GlobalizeVector does noalias(rInputVector) = prod(Matrix(trans(T)), '
             'rInputVector) — an in-place sequential update of the vector being read; '
@@ -2356,13 +2443,12 @@ KNOWLEDGE = {
             'Signal: probe CalculateRightHandSide on a skewed spring: RHS/F matches '
             '(ex_x, ex_x*ey_x, ex_x*(ez_x+ez_y*ey_x)) instead of (ex_x, ey... ) — '
             'i.e. components vanish as the axis rotates away from global x; a pure '
-            'x-stretch returns R = k*dl exactly. (Verified empirically 2026-06-12, '
+            'x-stretch returns R = k*dl exactly. (Verified empirically, '
             'predicted vs measured to 4 decimals.)',
             "[API] CableNetApplication's own Register() exposes "
             "5 elements with a Sliding/Ring/EmpiricalSpring "
             "vocabulary, NOT the simpler CableElement3D2N / "
-            "MembraneElement3D3N / MembraneElement3D4N that the "
-            "catalog historically grouped under cable_net. The "
+            "MembraneElement3D3N / MembraneElement3D4N. The "
             "simpler-named elements ARE usable from a CableNet "
             "ProjectParameters.json — they exist because "
             "CableNetApplication's Python loader imports "
@@ -2379,7 +2465,7 @@ KNOWLEDGE = {
             "If a user removes the SMA dependency or loads "
             "CableNetApplication in isolation, the simpler "
             "names fail with 'Element <X> is not registered'. "
-            "(File walk 2026-06-02.)",
+            "(File walk.)",
             "[Input] EmpiricalSpringElement3D2N's "
             "SPRING_DEFORMATION_EMPIRICAL_POLYNOMIAL Vector "
             "follows the highest-degree-first NumPy "
@@ -2399,8 +2485,7 @@ KNOWLEDGE = {
             "NOT a wrong-order vector. Signal: integrated "
             "force at a known displacement is off by a "
             "factor of `disp^(degree)` from the expected "
-            "value. (File walk empirical_spring.cpp "
-            "2026-06-03.)",
+            "value. (File walk empirical_spring.cpp.)",
             "[Numerical] EmpiricalSpringElement3D2N's "
             "CalculateMassMatrix (empirical_spring.cpp:443) "
             "UNCONDITIONALLY calls CalculateLumpedMassVector "
@@ -2421,7 +2506,7 @@ KNOWLEDGE = {
             "running form-finding without dynamics still "
             "hit 'DENSITY not provided' / 'CROSS_AREA not "
             "provided' KRATOS_ERROR at element-Check time. "
-            "(File walk empirical_spring.cpp 2026-06-03.)",
+            "(File walk empirical_spring.cpp.)",
             "[Input]+[Numerical] SlidingCableElement3D3N "
             "(sliding_cable_element_3D.cpp) is the most "
             "feature-rich of the CableNet elements and has "
@@ -2466,8 +2551,7 @@ KNOWLEDGE = {
             "freely through intermediate nodes with no force "
             "redistribution. Users who assume a real cable "
             "must have friction need to set this explicitly. "
-            "(File walk sliding_cable_element_3D.cpp "
-            "2026-06-03.)",
+            "(File walk sliding_cable_element_3D.cpp.)",
             "[Input]+[Numerical] RingElement3D3N / "
             "RingElement3D4N (ring_element_3D.cpp) has TWO "
             "sharp edges users routinely miss: "
@@ -2518,7 +2602,7 @@ KNOWLEDGE = {
             "factor of sqrt(3*N_nodes) from analytic — the "
             "lumped-mass artifact (every translational DOF gets "
             "full ring mass). "
-            "(File walk ring_element_3D.cpp 2026-06-03.)",
+            "(File walk ring_element_3D.cpp.)",
             "[Input] EdgeCableElementProcess "
             "(custom_processes/edge_cable_element_process.h) "
             "creates ONE SlidingCable or Ring element from "
@@ -2556,8 +2640,8 @@ KNOWLEDGE = {
             "ApplyWeakSlidingProcess's "
             "`computing_model_part_name` (edge a of pitfall 6). "
             "(d) Underlying geometry is Line3DN<NodeType> (the "
-            "stub geometry documented in pitfall 8 from tick "
-            "#116) — number_nodes comes from "
+            "stub geometry documented in pitfall 8) — "
+            "number_nodes comes from "
             "node_id_order.size() and is unchecked at "
             "construction (Line3DN's own PointsNumber check is "
             "commented out). Supplying 5 node IDs with "
@@ -2580,8 +2664,7 @@ KNOWLEDGE = {
             "SlidingCableElement3D3N::Create on a node_id_order "
             "length that disagrees with element_type. "
             "(File walk applications/CableNetApplication/"
-            "custom_processes/edge_cable_element_process.h "
-            "2026-06-03.)",
+            "custom_processes/edge_cable_element_process.h.)",
             "[Input]+[Performance] ApplyWeakSlidingProcess "
             "(custom_processes/apply_weak_sliding_process.h) is the "
             "auto-creator for WeakSlidingElement3D3N elements — it "
@@ -2633,7 +2716,7 @@ KNOWLEDGE = {
             "Slave-node-3 topology in CreateElements (line 127-129: "
             "[master_n0, master_n1, slave_node]) MATCHES the "
             "WeakSlidingElement3D3N hard-coded topology contract "
-            "(edge 1 of pitfall 7 from tick #100) — confirming the "
+            "(edge 1 of pitfall 7) — confirming the "
             "two are co-designed. "
             "Signal: O(N·M) per-step rebuild dominates wall-time "
             "on N slave × M master meshes (the Bucket+KDTree "
@@ -2646,10 +2729,7 @@ KNOWLEDGE = {
             "unchanged → master_part.pGetNode(0), and Kratos IDs are "
             "1-based) — the message for that is "
             "'RuntimeError: Error: Node index not found: 0.' from "
-            "kratos/includes/mesh.h:288, NOT the "
-            "'There is no node with id 0' / 'index out of bounds' "
-            "previously quoted here, neither of which is emitted by "
-            "any Kratos library in this build (measured directly: "
+            "kratos/includes/mesh.h:288, NOT 'There is no node with id 0' or 'index out of bounds', which appear nowhere in any Kratos library in this build (measured directly: "
             "mp.GetNode(0) on a populated model part gives exactly "
             "the mesh.h text); KRATOS_ERROR 'There is no sub model "
             "part with name \"<X>\" in model part \"<Y>\"' deep in "
@@ -2657,10 +2737,10 @@ KNOWLEDGE = {
             "_master (no Check() override) — that one reproduces "
             "verbatim, with both names interpolated and in double "
             "quotes. (Node-lookup and sub-model-part messages "
-            "verified by execution 2026-08-07, Kratos 10.4.3.) "
+            "verified by execution on Kratos 10.4.3.) "
             "(File walk applications/"
             "CableNetApplication/custom_processes/"
-            "apply_weak_sliding_process.h 2026-06-03.)",
+            "apply_weak_sliding_process.h.)",
             "[API]+[Reference] Line3DN<TPointType> "
             "(custom_geometries/line_3d_n.h) is the SHARED "
             "geometry class used by all four sliding-/cable-/ring-"
@@ -2728,7 +2808,7 @@ KNOWLEDGE = {
             "and FacesNumber() returns 0 (correct for 1D-in-3D, "
             "but unusual). "
             "(File walk applications/CableNetApplication/"
-            "custom_geometries/line_3d_n.h 2026-06-03.)",
+            "custom_geometries/line_3d_n.h.)",
             "[Input]+[Numerical] WeakSlidingElement3D3N "
             "(weak_coupling_slide.cpp) has FOUR edges users "
             "routinely miss when wiring slave-node sliding "
@@ -2794,7 +2874,7 @@ KNOWLEDGE = {
             "accepts wrong role-ordering (slave listed at node "
             "position 1 instead of node position 3) — wrong "
             "constraint, no exception. "
-            "(File walk weak_coupling_slide.cpp 2026-06-03.)",
+            "(File walk weak_coupling_slide.cpp.)",
             "[Validation] EmpiricalSpringElementProcess "
             "(custom_processes/empirical_spring_element_process.h, "
             "the C++ class wrapped by python_scripts/"
@@ -2842,8 +2922,7 @@ KNOWLEDGE = {
             "the data-array mismatch). Fix is to make sure "
             "len(displacement_data) == len(force_data); "
             "node_ids is unrelated. "
-            "(File walk empirical_spring_element_process.h "
-            "2026-06-03.)",
+            "(File walk empirical_spring_element_process.h.)",
             "[Validation]+[Integration] SlidingEdgeProcess "
             "(custom_processes/sliding_edge_process.h + the "
             "python_scripts/sliding_edge_process.py wrapper) is "
@@ -2893,8 +2972,7 @@ KNOWLEDGE = {
             "ApplyWeakSlidingProcess (separate edge in this "
             "cable_net pitfall list) or hand-craft "
             "MasterSlaveConstraint objects via the core API. "
-            "Signal: NOT the NameError, which is what this entry "
-            "used to promise and is unreachable in practice. The "
+            "Signal: NOT the NameError, which is unreachable in practice. The "
             "undefined `model_part_name` at "
             "python_scripts/sliding_edge_process.py:32 is real as a "
             "static defect, but the wrapper never gets there: line 28 "
@@ -2905,7 +2983,7 @@ KNOWLEDGE = {
             "'RuntimeError: Error: The item with name "
             "\"computing_model_part\" is present in this Parameters "
             "but NOT in the default values'. That is the message to "
-            "match on. (Measured 2026-08-07 on Kratos 10.4.3, "
+            "match on. (Measured on Kratos 10.4.3, "
             "CableNetApplication: the wrapper Factory was called with "
             "all 8 documented keys and raised the Parameters error, "
             "never a NameError.) Beyond the wrapper: "
@@ -2923,7 +3001,7 @@ KNOWLEDGE = {
             "or hand-craft MasterSlaveConstraint via the "
             "ModelPart core API. "
             "(File walk sliding_edge_process.h + "
-            "python_scripts/sliding_edge_process.py 2026-06-03.)",
+            "python_scripts/sliding_edge_process.py.)",
         ],
     },
     "chimera": {
@@ -2932,7 +3010,7 @@ KNOWLEDGE = {
         "capabilities": ["overset_grids", "moving_bodies", "interpolation_at_interfaces"],
         "pitfalls": [
             "[Numerical] Requires FluidDynamicsApplication Signal: ChimeraApplication cannot load without FluidDynamicsApplication: the application's Python loader imports its dependencies first, so a build missing one fails on that inner import line rather than on the user's own import statement.",
-            "[Integration] Catalog template is an availability-probe STUB, not a solver \u2014 and the KratosChimeraApplication 10.4.2 wheel on PyPI is BROKEN: it ships the pybind module (KratosChimeraApplication.cpython-312-*.so) but omits libKratosChimeraApplicationCore.so it links against, so the import fails even after a successful pip install (verified 2026-06-12; the wheel RECORD lists no Core lib). Requires a Kratos source build with applications/ChimeraApplication enabled. Signal: ImportError: libKratosChimeraApplicationCore.so: cannot open shared object file: No such file or directory \u2014 immediately after 'pip install KratosChimeraApplication' succeeds.",
+            "[Integration] Catalog template is an availability-probe STUB, not a solver \u2014 and the KratosChimeraApplication 10.4.2 wheel on PyPI is BROKEN: it ships the pybind module (KratosChimeraApplication.cpython-312-*.so) but omits libKratosChimeraApplicationCore.so it links against, so the import fails even after a successful pip install (verified; the wheel RECORD lists no Core lib). Requires a Kratos source build with applications/ChimeraApplication enabled. Signal: ImportError: libKratosChimeraApplicationCore.so: cannot open shared object file: No such file or directory \u2014 immediately after 'pip install KratosChimeraApplication' succeeds.",
         ],
         "guidance": [
             "[Numerical] Hole-cutting algorithm needed",
@@ -2944,7 +3022,7 @@ KNOWLEDGE = {
         "application": "DropletDynamicsApplication",
         "capabilities": ["droplet_impact", "contact_angle", "surface_tension", "two_phase"],
         "pitfalls": [
-            "[Integration] There is no catalog template for this physics. The availability-probe stub generators were removed in the 2026-06-26 honesty audit, so generate_input raises rather than emitting a script that exits 0 without solving. Nor is a real template possible on a pip stack: no KratosDropletDynamicsApplication wheel is published. A Kratos source build with applications/DropletDynamicsApplication enabled is required. Signal: `import KratosMultiphysics.DropletDynamicsApplication` raises ModuleNotFoundError and the package index offers no distribution at any version; the physics key is present in the knowledge catalog while the generator registry holds no entry for it, so generate_input raises a ValueError naming the missing template and the physics key. That ValueError is openPASO's own, raised in src/backends/kratos/backend.py, not a Kratos diagnostic — nothing in Kratos is reached at all. (pip index versions KratosDropletDynamicsApplication re-run 2026-08-09: no matching distribution, confirming the wheel is still unpublished.)",
+            "[Integration] There is no catalog template for this physics. The availability-probe stub generators were removed, so generate_input raises rather than emitting a script that exits 0 without solving. Nor is a real template possible on a pip stack: no KratosDropletDynamicsApplication wheel is published. A Kratos source build with applications/DropletDynamicsApplication enabled is required. Signal: `import KratosMultiphysics.DropletDynamicsApplication` raises ModuleNotFoundError and the package index offers no distribution at any version; the physics key is present in the knowledge catalog while the generator registry holds no entry for it, so generate_input raises a ValueError naming the missing template and the physics key. That ValueError is openPASO's own, raised in src/backends/kratos/backend.py, not a Kratos diagnostic — nothing in Kratos is reached at all. (pip index versions KratosDropletDynamicsApplication re-run: no matching distribution, confirming the wheel is still unpublished.)",
         ],
     },
     "free_surface": {
@@ -2952,7 +3030,7 @@ KNOWLEDGE = {
         "application": "FreeSurfaceApplication",
         "capabilities": ["free_surface_tracking", "wave_propagation", "sloshing"],
         "pitfalls": [
-            "[Integration] There is no catalog template for this physics. The availability-probe stub generators were removed in the 2026-06-26 honesty audit, so generate_input raises rather than emitting a script that exits 0 without solving. No KratosFreeSurfaceApplication wheel is published; a source build with that application enabled is required. Signal: `import KratosMultiphysics.FreeSurfaceApplication` raises ModuleNotFoundError and the package index offers no distribution at any version; the physics key is present in the knowledge catalog while the generator registry holds no entry for it.",
+            "[Integration] There is no catalog template for this physics. The availability-probe stub generators were removed, so generate_input raises rather than emitting a script that exits 0 without solving. No KratosFreeSurfaceApplication wheel is published; a source build with that application enabled is required. Signal: `import KratosMultiphysics.FreeSurfaceApplication` raises ModuleNotFoundError and the package index offers no distribution at any version; the physics key is present in the knowledge catalog while the generator registry holds no entry for it.",
         ],
     },
     "fluid_biomedical": {
@@ -2960,7 +3038,7 @@ KNOWLEDGE = {
         "application": "FluidDynamicsBiomedicalApplication",
         "capabilities": ["blood_flow", "WSS_computation", "aneurysm_risk", "stent_flow"],
         "pitfalls": [
-            "[Integration] There is no catalog template for this physics. The availability-probe stub generators were removed in the 2026-06-26 honesty audit, so generate_input raises rather than emitting a script that exits 0 without solving. No KratosFluidDynamicsBiomedicalApplication wheel is published, so a real template is impossible on a pip stack; a source build with that application enabled (plus FluidDynamics) is required. Signal: `import KratosMultiphysics.FluidDynamicsBiomedicalApplication` raises ModuleNotFoundError while its FluidDynamicsApplication prerequisite imports; the physics key is present in the knowledge catalog while the generator registry holds no entry for it.",
+            "[Integration] There is no catalog template for this physics. The availability-probe stub generators were removed, so generate_input raises rather than emitting a script that exits 0 without solving. No KratosFluidDynamicsBiomedicalApplication wheel is published, so a real template is impossible on a pip stack; a source build with that application enabled (plus FluidDynamics) is required. Signal: `import KratosMultiphysics.FluidDynamicsBiomedicalApplication` raises ModuleNotFoundError while its FluidDynamicsApplication prerequisite imports; the physics key is present in the knowledge catalog while the generator registry holds no entry for it.",
         ],
         "guidance": [
             "[Numerical] Non-Newtonian blood models (Carreau-Yasuda)",
@@ -2972,7 +3050,7 @@ KNOWLEDGE = {
         "application": "FluidDynamicsHydraulicsApplication",
         "capabilities": ["open_channel", "pipe_network", "spillway", "hydraulic_jump"],
         "pitfalls": [
-            "[Integration] There is no catalog template for this physics. The availability-probe stub generators were removed in the 2026-06-26 honesty audit, so generate_input raises rather than emitting a script that exits 0 without solving. No KratosFluidDynamicsHydraulicsApplication wheel is published; a source build with that application enabled (plus FluidDynamics) is required. Signal: `import KratosMultiphysics.FluidDynamicsHydraulicsApplication` raises ModuleNotFoundError while its FluidDynamicsApplication prerequisite imports; the physics key is present in the knowledge catalog while the generator registry holds no entry for it.",
+            "[Integration] There is no catalog template for this physics. The availability-probe stub generators were removed, so generate_input raises rather than emitting a script that exits 0 without solving. No KratosFluidDynamicsHydraulicsApplication wheel is published; a source build with that application enabled (plus FluidDynamics) is required. Signal: `import KratosMultiphysics.FluidDynamicsHydraulicsApplication` raises ModuleNotFoundError while its FluidDynamicsApplication prerequisite imports; the physics key is present in the knowledge catalog while the generator registry holds no entry for it.",
         ],
     },
     "optimization": {
@@ -2981,11 +3059,11 @@ KNOWLEDGE = {
         "capabilities": ["gradient_based", "adjoint_sensitivity", "constraint_handling",
                          "multi_objective", "response_function_library"],
         "pitfalls": [
-            "[Numerical] MoveMeshFlag=True (the last ResidualBasedNewtonRaphsonStrategy ctor argument, as in the solid reference template) silently corrupts every GEOMETRIC response: the strategy moves the node coordinates by the converged displacements, so mass/volume responses integrate on the deformed mesh. Pass False for response evaluation. Signal: MassResponseUtils.CalculateValue returns e.g. 5.94 instead of the exact rho*L*h*t = 4.0 and the mass gradient becomes non-uniform; the compliance FD-check still passes (consistent configuration), which masks the defect. (Verified empirically 2026-06-12.)",
-            "[API] On Kratos 10.4.2 and 10.4.3, KOA.ResponseUtils.*.CalculateGradient wants a DoubleCombinedTensorAdaptor, not a numpy array or raw VariableTensorAdaptor: build it exactly like MasterControl.GetPhysicalKratosVariableMap does \u2014 inner DoubleTensorAdaptor(VariableTensorAdaptor(mp.Elements, KM.THICKNESS), copy=False), combined adaptor with perform_collect_data_recursively=False, perform_store_data_recursively=False; read cta.data (a numpy view \u2014 copy it before reuse). Per-element design variables also need per-element Properties first: KOA.OptimizationUtils.CreateEntitySpecificPropertiesForContainer(mp, mp.Elements, False). Signal: TypeError: incompatible function arguments on CalculateGradient with anything but the combined adaptor; with shared Properties, perturbing THICKNESS changes EVERY element at once \u2014 the FD check returns the SUM of all sensitivities instead of one. In 10.3.0 and 10.4.0 CalculateGradient takes list_of_container_expressions (ContainerExpressions such as Kratos.Expression.ElementExpression) instead, and KM.TensorAdaptors does not exist in 10.3.x. (Verified empirically 2026-06-12; the version split read from the 10.3.0, 10.4.0 and 10.4.2 sources.)",
-            "[Physics] Plane-STRAIN constitutive laws ignore THICKNESS \u2014 for thickness-design optimization use LinearElasticPlaneStress2DLaw (the 2D solid element scales integration weights by the THICKNESS property); set both THICKNESS and DENSITY on the Properties. Signal: thickness gradient is meaningless/zero-effect under a plane-strain law; MassResponseUtils.Check(mp) raises if DENSITY (or THICKNESS in 2D) is missing. (Verified empirically 2026-06-12.)",
-            "[API] POINT_LOAD lives in StructuralMechanicsApplication, not core (SMA.POINT_LOAD; KM.POINT_LOAD does not exist), must be added via AddNodalSolutionStepVariable BEFORE creating nodes, and needs a PointLoadCondition2D1N on the loaded node \u2014 the nodal value alone is never assembled. Same module split for SMA.THICKNESS_SENSITIVITY. Signal: AttributeError: Module KratosMultiphysics has no attribute POINT_LOAD; or rc=0 with exactly zero deflection when the condition is missing. (Verified empirically 2026-06-12.)",
-            "[API] The python-layer LinearStrainEnergyResponseFunction class requires the full OptimizationProblem + ExecutionPolicyDecorator stack wrapping an AnalysisStage; for a programmatic ModelPart the compiled statics KOA.ResponseUtils.LinearStrainEnergyResponseUtils / MassResponseUtils.CalculateValue/CalculateGradient give the same values directly. Signal: RuntimeError/KeyError about a missing execution policy or optimization problem component when instantiating the python response class standalone. (Verified empirically 2026-06-12.)",
+            "[Numerical] MoveMeshFlag=True (the last ResidualBasedNewtonRaphsonStrategy ctor argument, as in the solid reference template) silently corrupts every GEOMETRIC response: the strategy moves the node coordinates by the converged displacements, so mass/volume responses integrate on the deformed mesh. Pass False for response evaluation. Signal: MassResponseUtils.CalculateValue returns e.g. 5.94 instead of the exact rho*L*h*t = 4.0 and the mass gradient becomes non-uniform; the compliance FD-check still passes (consistent configuration), which masks the defect. (Verified empirically.)",
+            "[API] KOA.ResponseUtils.*.CalculateGradient wants a DoubleCombinedTensorAdaptor, not a numpy array or raw VariableTensorAdaptor: build it exactly like MasterControl.GetPhysicalKratosVariableMap does \u2014 inner DoubleTensorAdaptor(VariableTensorAdaptor(mp.Elements, KM.THICKNESS), copy=False), combined adaptor with perform_collect_data_recursively=False, perform_store_data_recursively=False; read cta.data (a numpy view \u2014 copy it before reuse). Per-element design variables also need per-element Properties first: KOA.OptimizationUtils.CreateEntitySpecificPropertiesForContainer(mp, mp.Elements, False). Signal: TypeError: incompatible function arguments on CalculateGradient with anything but the combined adaptor; with shared Properties, perturbing THICKNESS changes EVERY element at once \u2014 the FD check returns the SUM of all sensitivities instead of one. (Verified empirically.)",
+            "[Physics] Plane-STRAIN constitutive laws ignore THICKNESS \u2014 for thickness-design optimization use LinearElasticPlaneStress2DLaw (the 2D solid element scales integration weights by the THICKNESS property); set both THICKNESS and DENSITY on the Properties. Signal: thickness gradient is meaningless/zero-effect under a plane-strain law; MassResponseUtils.Check(mp) raises if DENSITY (or THICKNESS in 2D) is missing. (Verified empirically.)",
+            "[API] POINT_LOAD lives in StructuralMechanicsApplication, not core (SMA.POINT_LOAD; KM.POINT_LOAD does not exist), must be added via AddNodalSolutionStepVariable BEFORE creating nodes, and needs a PointLoadCondition2D1N on the loaded node \u2014 the nodal value alone is never assembled. Same module split for SMA.THICKNESS_SENSITIVITY. Signal: AttributeError: Module KratosMultiphysics has no attribute POINT_LOAD; or rc=0 with exactly zero deflection when the condition is missing. (Verified empirically.)",
+            "[API] The python-layer LinearStrainEnergyResponseFunction class requires the full OptimizationProblem + ExecutionPolicyDecorator stack wrapping an AnalysisStage; for a programmatic ModelPart the compiled statics KOA.ResponseUtils.LinearStrainEnergyResponseUtils / MassResponseUtils.CalculateValue/CalculateGradient give the same values directly. Signal: RuntimeError/KeyError about a missing execution policy or optimization problem component when instantiating the python response class standalone. (Verified empirically.)",
         ],
         "guidance": [
             "[Numerical] Adjoint requires application-specific adjoint solver support",

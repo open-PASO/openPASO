@@ -1,16 +1,21 @@
 """NGSolve linear elasticity generators and knowledge."""
 
 
+from ..._placeholders import as_float, expression, is_placeholder, setting, value as _v
+
+
 def _elasticity_2d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values for your specific problem.
+    """FORMAT TEMPLATE — every problem value is a SET_<name> placeholder unless params give it; determine each one for your specific problem.
 
     Linear elasticity on rectangular domain, fixed left edge, body force."""
-    nx = params.get("nx", 40)
-    ny = params.get("ny", 4)
-    lx = params.get("lx", 10.0)
-    ly = params.get("ly", 1.0)
-    E = params.get("E", 1000.0)
-    nu = params.get("nu", 0.3)
+    nx = _v(params, "nx")                                 # the mesh size is maxh = lx / nx (no ny is used)
+    lx = _v(params, "lx")
+    ly = _v(params, "ly")
+    E = _v(params, "E")
+    nu = _v(params, "nu")
+    degree = _v(params, "degree")
+    fx, fy = _v(params, "fx"), _v(params, "fy")          # the body force
+    u_left_x, u_left_y = _v(params, "u_left_x"), _v(params, "u_left_y")   # the support: the left edge's displacement
     maxh = lx / nx
     mu = E / (2 * (1 + nu))
     lam = E * nu / ((1 + nu) * (1 - 2 * nu))
@@ -31,7 +36,7 @@ geo.Append(["line", p[3], p[0]], leftdomain=1, rightdomain=0, bc="left")
 mesh = Mesh(geo.GenerateMesh(maxh={maxh}))
 
 # Vector FE space
-fes = VectorH1(mesh, order=1, dirichlet="left")
+fes = VectorH1(mesh, order={degree}, dirichlet="left")
 u, v = fes.TnT()
 
 mu_val = {mu}
@@ -44,10 +49,16 @@ def Stress(u):
     return 2 * mu_val * Strain(u) + lam_val * Trace(Strain(u)) * Id(2)
 
 a = BilinearForm(InnerProduct(Stress(u), Strain(v)) * dx).Assemble()
-f = LinearForm(CoefficientFunction((0, -1)) * v * dx).Assemble()
+# the body force enters through Parameters: a zero constant collapses and NGSolve refuses it
+# ('Linearform must have TestFunction'); a Parameter assembles every value, 0 included
+f = LinearForm(CoefficientFunction((Parameter({fx}), Parameter({fy}))) * v * dx).Assemble()
 
 gfu = GridFunction(fes)
-gfu.vec.data = a.mat.Inverse(fes.FreeDofs()) * f.vec
+# the support's displacement on its dofs, then the correction on the free dofs
+gfu.Set(CoefficientFunction(({u_left_x}, {u_left_y})), definedon=mesh.Boundaries("left"))
+r = f.vec.CreateVector()
+r.data = f.vec - a.mat * gfu.vec
+gfu.vec.data += a.mat.Inverse(fes.FreeDofs()) * r
 
 # Max tip displacement
 disp = gfu.components
@@ -75,15 +86,18 @@ print("Elasticity solve complete.")
 
 
 def _elasticity_3d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values for your specific problem.
+    """FORMAT TEMPLATE — every problem value is a SET_<name> placeholder unless params give it; determine each one for your specific problem.
 
     3D linear elasticity with OCC geometry."""
-    E = params.get("E", 1000.0)
-    nu = params.get("nu", 0.3)
-    lx = params.get("lx", 10)
-    ly = params.get("ly", 1)
-    lz = params.get("lz", 1)
-    maxh = params.get("maxh", 0.5)
+    E = _v(params, "E")
+    nu = _v(params, "nu")
+    lx = _v(params, "lx")
+    ly = _v(params, "ly")
+    lz = _v(params, "lz")
+    maxh = _v(params, "maxh")
+    degree = _v(params, "degree")
+    fx, fy, fz = _v(params, "fx"), _v(params, "fy"), _v(params, "fz")   # the body force
+    u_left_x, u_left_y, u_left_z = _v(params, "u_left_x"), _v(params, "u_left_y"), _v(params, "u_left_z")   # the support: the left face's displacement
     mu = E / (2 * (1 + nu))
     lam = E * nu / ((1 + nu) * (1 - 2 * nu))
     return f'''\
@@ -94,12 +108,12 @@ import json
 
 # Geometry — set dimensions for your problem
 box = Box((0,0,0), ({lx},{ly},{lz}))
+box.faces.Min(X).name = "left"      # x = 0: the support (an unnamed OCC face is "default")
 geo = OCCGeometry(box)
 mesh = Mesh(geo.GenerateMesh(maxh={maxh}))
 
-fes = VectorH1(mesh, order=2, dirichlet=".*")
-# Fix left face only
-fes = VectorH1(mesh, order=2, dirichlet="face3")  # face numbering depends on OCC
+# the support: the left face only
+fes = VectorH1(mesh, order={degree}, dirichlet="left")
 u, v = fes.TnT()
 
 mu_val, lam_val = {mu}, {lam}
@@ -107,10 +121,16 @@ def Strain(u): return 0.5*(Grad(u) + Grad(u).trans)
 def Stress(u): return 2*mu_val*Strain(u) + lam_val*Trace(Strain(u))*Id(3)
 
 a = BilinearForm(InnerProduct(Stress(u), Strain(v))*dx).Assemble()
-f = LinearForm(CoefficientFunction((0, -1, 0))*v*dx).Assemble()
+# the body force enters through Parameters: a zero constant collapses and NGSolve refuses it
+# ('Linearform must have TestFunction'); a Parameter assembles every value, 0 included
+f = LinearForm(CoefficientFunction((Parameter({fx}), Parameter({fy}), Parameter({fz})))*v*dx).Assemble()
 
 gfu = GridFunction(fes)
-gfu.vec.data = a.mat.Inverse(fes.FreeDofs()) * f.vec
+# the support's displacement on its dofs, then the correction on the free dofs
+gfu.Set(CoefficientFunction(({u_left_x}, {u_left_y}, {u_left_z})), definedon=mesh.Boundaries("left"))
+r = f.vec.CreateVector()
+r.data = f.vec - a.mat * gfu.vec
+gfu.vec.data += a.mat.Inverse(fes.FreeDofs()) * r
 print(f"DOFs: {{fes.ndof}}")
 
 vtk = VTKOutput(mesh, coefs=[gfu], names=["displacement"], filename="result", subdivision=1)
@@ -154,11 +174,10 @@ KNOWLEDGE = {
             "norm. Signal: type(VectorH1(...)).__name__ == "
             "'VectorH1', type(H1(..., dim=d)).__name__ == 'H1' "
             "(NOT 'CompoundFESpace'); norm of gfu.vec matches "
-            "between the two formulations. (Verified empirically "
-            "2026-06-01 — Tier-2 fixture vector_h1_vs_h1_dim2_"
+            "between the two formulations. (Verified empirically"
+            " — fixture vector_h1_vs_h1_dim2_"
             "equivalence in scripts/tier2_fixtures/ngsolve/. "
-            "Catalog-drift correction: the previous claim "
-            "'NOT H1(dim=2)' was false.)",
+            "It IS equivalent to H1(dim=2).)",
             "[Syntax] Body forces are constructed with "
             "CoefficientFunction taking a Python tuple shaped to "
             "match the vector FESpace: "
@@ -167,26 +186,19 @@ KNOWLEDGE = {
             "really is 'match the space' — a 3-tuple is the "
             "mismatch in 2D and the correct one in 3D, with the "
             "2-tuple swapping roles. "
-            "Signal: THREE corrections to where and how the "
-            "mismatch shows up. (a) It is raised by "
+            "Signal: three facts about where and how the mismatch shows up. (a) It is raised by "
             "LinearForm.__iadd__, at the `f += ...` line, never "
-            "reaching .Assemble() — so a guard wrapped around "
-            "Assemble(), which the old wording invited, sees "
-            "neither variant. (b) A SCALAR source on a vector "
-            "space, the very example the old text gave, produces "
-            "NO dimension message at all: the product is "
+            "reaching .Assemble() — so a guard wrapped around Assemble() sees neither variant. (b) A SCALAR source on a vector space produces NO dimension message at all: the product is "
             "vector-valued and NGSolve says 'SymbolicLFI needs "
             "scalar-valued CoefficientFunction', so grepping for "
             "a dimension mismatch on that case finds nothing. "
             "(c) A wrong-length TUPLE does give a dimension "
             "message, but the literal text is contracted — "
             "\"Dimensions don't match, op = *\" followed by the "
-            "two dims — not 'dimensions do not match', so a "
-            "substring guard written from the old wording "
-            "misses it. Guard on the exception type at form "
+            "two dims — not 'dimensions do not match', so a substring guard written for that misses it. Guard on the exception type at form "
             "construction and assert the source's .dim against "
-            "the space's dimension before assembling. (Verified "
-            "2026-08-06 on NGSolve 6.2.2604 — previously carried "
+            "the space's dimension before assembling. (Verified"
+            " on NGSolve 6.2.2604 — previously carried "
             "as an inherited claim.)",
             "[API] gfu.components on a VectorH1 GridFunction "
             "returns a tuple of ComponentGridFunction views (NOT "
@@ -195,8 +207,8 @@ KNOWLEDGE = {
             "pointwise evaluation of the i-th displacement "
             "component. Signal: type(gfu.components).__name__ "
             "== 'tuple' and type(gfu.components[0]).__name__ == "
-            "'ComponentGridFunction'. (Verified empirically "
-            "2026-06-01 — same Tier-2 fixture as #0.)",
+            "'ComponentGridFunction'. (Verified empirically"
+            " — same fixture as #0.)",
             "[API] Stress visualization uses MatrixValued(H1(mesh, "
             "order=k), symmetric=True). The 'symmetric=True' "
             "kwarg packs only the upper triangle into the dof "
@@ -206,7 +218,7 @@ KNOWLEDGE = {
             "Signal: type(MatrixValued(...)).__name__ == "
             "'MatrixValued'; ndof differs by a factor of "
             "d^2/(d*(d+1)/2) between symmetric=False and "
-            "symmetric=True. (Verified empirically 2026-06-01 — "
+            "symmetric=True. (Verified empirically — "
             "for 2D: ndof_full=32, ndof_sym=24 with scalar_ndof=8.)",
             "[Physics] For plane strain use the standard 3D Lame "
             "parameters lambda = E*nu / ((1+nu)*(1-2*nu)) and "
@@ -219,8 +231,18 @@ KNOWLEDGE = {
             "a VectorH1 cantilever solve produced by the Stress "
             "operator with plane-strain lambda differs from the "
             "plane-stress lambda formulation by a factor on the "
-            "order of 1/(1-nu^2). (Advisory pitfall — not "
-            "empirically falsified this iteration.)",
+            "order of 1/(1-nu^2). (Advisory pitfall — not empirically verified.)",
+            # measured by tests/test_the_ngsolve_edge_names_are_served_as_measured.py, which re-runs the calls
+            "[API] THE EDGE NAMES OF A STRUCTURED MESH: MakeStructured2DMesh (ngsolve.meshes) names the four edges "
+            "of its box bottom, right, top, left itself and takes no bcs, and an NGSolve Mesh has no SetBCName of "
+            "its own. Edge i is renamed on the netgen mesh the Mesh wraps, mesh.ngmesh.SetBCName(i, '<name>') with "
+            "i = 0 bottom, 1 right, 2 top, 3 left, then mesh = Mesh(mesh.ngmesh). Measured on this install "
+            "(NGSolve 6.2.2604, MakeStructured2DMesh of 4 x 4 quadrilaterals and of 4 x 4 squares of triangles on "
+            "the unit square): mesh.ngmesh.SetBCName(2, 'interface') renamed the top edge, mesh.GetBoundaries() then "
+            "read ('bottom', 'right', 'interface', 'left'), and ds('interface') integrated 1 to length 1. Signal: "
+            "mesh.SetBCName(2, 'interface') raises AttributeError: 'ngsolve.comp.Mesh' object has no attribute "
+            "'SetBCName', and MakeStructured2DMesh(quads=True, nx=4, ny=4, bcs=[...]) raises TypeError: "
+            "MakeStructured2DMesh() got an unexpected keyword argument 'bcs'.",
         ],
     },
 }

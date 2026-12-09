@@ -3,25 +3,35 @@
 Based on deal.II tutorial step-8.
 """
 
+from ..._placeholders import count, is_placeholder, value as _v
+
 
 def _elasticity_2d(params: dict) -> str:
     """FORMAT TEMPLATE: generates a compilable deal.II C++ program.
 
-    All parameter defaults are placeholders. The user/agent must set values
-    appropriate to the specific problem being solved.
+    Every problem value is a SET_<name> placeholder unless params give it;
+    determine each one for your specific problem.
     Based on deal.II step-8.
     """
-    refinements = params.get("refinements", 4)
-    E_val = params.get("E", 1000.0)
-    nu_val = params.get("nu", 0.3)
-    lx = params.get("lx", 10.0)
-    ly = params.get("ly", 1.0)
-    nx_cells = int(lx * 4)
-    ny_cells = max(int(ly * 4), 1)
+    degree = _v(params, ("degree", "order"), count)        # FE_Q degree: 1 Q1, 2 Q2
+    # (a "refinements" value was read here and entered no text: the program never refines; dropped)
+    E_val = _v(params, "E")
+    nu_val = _v(params, "nu")
+    lx = _v(params, "lx")                                 # domain [0, lx] x [0, ly]
+    ly = _v(params, "ly")
+    nx_cells = _v(params, "nx", count)                      # cells along x and y
+    ny_cells = _v(params, "ny", count)
+    f_x, f_y = _v(params, "f_x"), _v(params, "f_y")      # body force components
+    u_left_x, u_left_y = _v(params, "u_left_x"), _v(params, "u_left_y")   # the support: the left edge's displacement
+    # the C++ unsigned suffix u goes on a given count only, so a placeholder stays a clean name
+    nx_u = nx_cells if is_placeholder(nx_cells) else f"{nx_cells}u"
+    ny_u = ny_cells if is_placeholder(ny_cells) else f"{ny_cells}u"
     return f'''\
 /* Linear elasticity — based on deal.II step-8
- * 2D plane strain, fixed left edge, body force pointing down
+ * 2D plane strain, the left edge's displacement given (the support), a body force
  */
+#include <deal.II/base/logstream.h>
+#include <deal.II/base/revision.h>
 #include <deal.II/grid/tria.h>
 #include <deal.II/grid/grid_generator.h>
 #include <deal.II/dofs/dof_handler.h>
@@ -54,21 +64,26 @@ public:
   BodyForce() : Function<dim>(dim) {{}}
   virtual void vector_value(const Point<dim> &, Vector<double> &values) const override
   {{
-    values    = 0;
-    values[1] = -1.0; // downward
+    values    = {f_x};
+    values[1] = {f_y}; // downward
   }}
 }};
 
 int main()
 {{
+  deallog.depth_console(2);   // and SolverControl at its defaults: a log flag adds a line per iteration
+  // the library's own line, its version and git revision from its headers, so the console shows
+  // which code ran whatever the solve (a direct one prints none)
+  deallog << DEAL_II_PACKAGE_NAME << ' ' << DEAL_II_PACKAGE_VERSION << ", git revision " << DEAL_II_GIT_REVISION
+          << std::endl;
   const int dim = 2;
 
   // Domain
   Triangulation<dim> triangulation;
   GridGenerator::subdivided_hyper_rectangle(triangulation,
-    {{{nx_cells}u, {ny_cells}u}}, Point<dim>(0, 0), Point<dim>({lx}, {ly}), true /*colorize*/);
+    {{{nx_u}, {ny_u}}}, Point<dim>(0, 0), Point<dim>({lx}, {ly}), true /*colorize*/);
 
-  FESystem<dim> fe(FE_Q<dim>(1), dim);
+  FESystem<dim> fe(FE_Q<dim>({degree}), dim);
   DoFHandler<dim> dof_handler(triangulation);
   dof_handler.distribute_dofs(fe);
 
@@ -123,6 +138,8 @@ int main()
                 {{
                   const unsigned int cj = fe.system_to_component_index(j).first;
 
+                  // step-8's cell matrix, the same for dim = 2 and dim = 3 (only dim changes):
+                  // lambda d_ci phi_i d_cj phi_j + mu delta_(ci cj) grad phi_i . grad phi_j + mu d_cj phi_i d_ci phi_j
                   cell_matrix(i, j) +=
                     (fe_values.shape_grad(i, q)[ci] *
                      fe_values.shape_grad(j, q)[cj] * lambda
@@ -152,11 +169,11 @@ int main()
         }}
     }}
 
-  // BC: fix left edge (x=0), all components
+  // BC: the support on the left edge (x=0), its displacement given
   std::map<types::global_dof_index, double> boundary_values;
   // Left boundary = id 0 for hyper_rectangle
   VectorTools::interpolate_boundary_values(dof_handler,
-    0, Functions::ZeroFunction<dim>(dim), boundary_values);
+    0, Functions::ConstantFunction<dim>(std::vector<double>{{{u_left_x}, {u_left_y}}}), boundary_values);
   MatrixTools::apply_boundary_values(boundary_values,
     system_matrix, solution, system_rhs);
 
@@ -184,22 +201,270 @@ int main()
 '''
 
 
+def _elasticity_3d(params: dict) -> str:
+    """FORMAT TEMPLATE: generates a compilable deal.II C++ program, linear elasticity in 3-D.
+
+    Every problem value is a SET_<name> placeholder unless params give it; determine each one for your specific
+    problem. The program is written for any dimension (dim = 3 here): the operator through FEValuesExtractors, the
+    boundary data on every colorized boundary id, AffineConstraints, CG with SSOR, deal.II's own console line first,
+    the dof count, and the field at the points of a file read inside the program by VectorTools::point_value.
+    """
+    degree = _v(params, ("degree", "order"), count)        # FE_Q degree: 1 Q1, 2 Q2
+    lam, mu = _v(params, "lam"), _v(params, "mu")          # Lame parameters
+    x0, x1 = _v(params, "x0"), _v(params, "x1")            # the box (x0, x1) x (y0, y1) x (z0, z1)
+    y0, y1 = _v(params, "y0"), _v(params, "y1")
+    z0, z1 = _v(params, "z0"), _v(params, "z1")
+    # the body force and the boundary data: C++ expressions of x, y, z (a number is one too)
+    f_x, f_y, f_z = _v(params, "source_ux"), _v(params, "source_uy"), _v(params, "source_uz")
+    g_x, g_y, g_z = _v(params, "u_outer_x"), _v(params, "u_outer_y"), _v(params, "u_outer_z")
+    return f'''\
+/* Linear elasticity, -div(sigma(u)) = f in a box, u = g on its whole boundary,
+ * sigma(u) = 2 mu eps(u) + lambda tr(eps(u)) I -- based on deal.II step-8. main() is written for any dim; dim = 3
+ * here, and the data above main() (the box, f and g) is the 3-D problem's.
+ * One level per run:
+ *   ./<program> <k> <cells along x> <cells along y> <cells along z> <points.csv> <values.csv> > <the level's log> 2>&1
+ * It solves on the box with those cells, prints deal.II's own line, the dof count and the solve, and writes
+ * <values.csv>: the field at every point of <points.csv> (a header line, then x,y,z first on each row), read inside
+ * this program by VectorTools::point_value; and solution_level<k>.vtu, the field for viewing (single precision).
+ */
+#include <deal.II/base/function.h>
+#include <deal.II/base/logstream.h>
+#include <deal.II/base/quadrature_lib.h>
+#include <deal.II/base/revision.h>
+#include <deal.II/base/symmetric_tensor.h>
+#include <deal.II/dofs/dof_handler.h>
+#include <deal.II/dofs/dof_tools.h>
+#include <deal.II/fe/fe_q.h>
+#include <deal.II/fe/fe_system.h>
+#include <deal.II/fe/fe_values.h>
+#include <deal.II/grid/grid_generator.h>
+#include <deal.II/grid/tria.h>
+#include <deal.II/lac/affine_constraints.h>
+#include <deal.II/lac/dynamic_sparsity_pattern.h>
+#include <deal.II/lac/full_matrix.h>
+#include <deal.II/lac/precondition.h>
+#include <deal.II/lac/solver_cg.h>
+#include <deal.II/lac/sparse_matrix.h>
+#include <deal.II/lac/sparsity_pattern.h>
+#include <deal.II/lac/vector.h>
+#include <deal.II/numerics/data_out.h>
+#include <deal.II/numerics/vector_tools.h>
+#include <algorithm>
+#include <cmath>
+#include <fstream>
+#include <iomanip>
+#include <iostream>
+#include <sstream>
+#include <string>
+#include <vector>
+
+using namespace dealii;
+constexpr int dim = 3;
+
+// THE PROBLEM'S DATA: each SET_<name> is a value of your problem
+const double lambda = {lam}, mu = {mu};
+const double lo[dim] = {{{x0}, {y0}, {z0}}};      // the box: lo[d] < x_d < hi[d]
+const double hi[dim] = {{{x1}, {y1}, {z1}}};
+
+// the body force f, one component per line, a C++ expression of x, y, z (pow(x, 3) for x**3)
+class BodyForce : public Function<dim>
+{{
+public:
+  BodyForce() : Function<dim>(dim) {{}}
+  void vector_value(const Point<dim> &p, Vector<double> &v) const override
+  {{
+    const double x = p[0], y = p[1], z = p[2];
+    v[0] = {f_x};
+    v[1] = {f_y};
+    v[2] = {f_z};
+  }}
+}};
+
+// the displacement g the boundary holds, one component per line, a C++ expression of x, y, z
+class BoundaryData : public Function<dim>
+{{
+public:
+  BoundaryData() : Function<dim>(dim) {{}}
+  void vector_value(const Point<dim> &p, Vector<double> &v) const override
+  {{
+    const double x = p[0], y = p[1], z = p[2];
+    v[0] = {g_x};
+    v[1] = {g_y};
+    v[2] = {g_z};
+  }}
+}};
+
+int main(int argc, char **argv)
+{{
+  deallog.depth_console(2);   // and SolverControl at its defaults: a log flag adds a line per iteration
+  // the library's own line, its version and git revision from its headers, so the console shows
+  // which code ran whatever the solve
+  deallog << DEAL_II_PACKAGE_NAME << ' ' << DEAL_II_PACKAGE_VERSION << ", git revision " << DEAL_II_GIT_REVISION
+          << std::endl;
+  if (argc != dim + 4)
+    {{
+      std::cerr << "usage: " << argv[0] << " <k> <cells along each of the " << dim
+                << " axes> <points.csv> <values.csv>" << std::endl;
+      return 2;
+    }}
+  const std::string level = argv[1];
+  std::vector<unsigned int> cells(dim);
+  Point<dim> p_lo, p_hi;      // set coordinate by coordinate: Point<3>(L) is the origin
+  for (unsigned int d = 0; d < dim; ++d)
+    {{
+      cells[d] = std::stoul(argv[2 + d]);
+      p_lo[d] = lo[d];
+      p_hi[d] = hi[d];
+    }}
+
+  Triangulation<dim> triangulation;
+  // colorize = true: boundary id 2 d on the face x_d = lo[d], id 2 d + 1 on x_d = hi[d]
+  GridGenerator::subdivided_hyper_rectangle(triangulation, cells, p_lo, p_hi, true);
+
+  const FESystem<dim> fe(FE_Q<dim>({degree}), dim);
+  DoFHandler<dim> dof_handler(triangulation);
+  dof_handler.distribute_dofs(fe);
+  std::cout << "NDOF = " << dof_handler.n_dofs() << std::endl;   // every dof, the held ones included
+
+  // the boundary data on EVERY colorized id, 0 .. 2 dim - 1, the whole boundary: an id left out leaves its face free
+  AffineConstraints<double> constraints;
+  for (types::boundary_id id = 0; id < 2 * dim; ++id)
+    VectorTools::interpolate_boundary_values(dof_handler, id, BoundaryData(), constraints);
+  constraints.close();
+
+  DynamicSparsityPattern dsp(dof_handler.n_dofs());
+  DoFTools::make_sparsity_pattern(dof_handler, dsp, constraints, false);
+  SparsityPattern sparsity_pattern;
+  sparsity_pattern.copy_from(dsp);
+  SparseMatrix<double> system_matrix(sparsity_pattern);
+  Vector<double> solution(dof_handler.n_dofs());
+  Vector<double> system_rhs(dof_handler.n_dofs());
+
+  // the form 2 mu eps(u):eps(v) + lambda div(u) div(v) and the load f.v, read through the vector extractor;
+  // the Gauss rule has degree + 2 points in each direction
+  const QGauss<dim> quadrature(fe.degree + 2);
+  FEValues<dim> fe_values(fe, quadrature,
+                          update_values | update_gradients | update_quadrature_points | update_JxW_values);
+  const FEValuesExtractors::Vector displacement(0);
+  const unsigned int dofs_per_cell = fe.n_dofs_per_cell();
+  FullMatrix<double> cell_matrix(dofs_per_cell, dofs_per_cell);
+  Vector<double> cell_rhs(dofs_per_cell);
+  std::vector<types::global_dof_index> local_dof_indices(dofs_per_cell);
+  const BodyForce body_force;
+  Vector<double> f(dim);
+  for (const auto &cell : dof_handler.active_cell_iterators())
+    {{
+      fe_values.reinit(cell);
+      cell_matrix = 0;
+      cell_rhs = 0;
+      for (const unsigned int q : fe_values.quadrature_point_indices())
+        {{
+          body_force.vector_value(fe_values.quadrature_point(q), f);
+          Tensor<1, dim> f_q;
+          for (unsigned int d = 0; d < dim; ++d)
+            f_q[d] = f[d];
+          for (const unsigned int i : fe_values.dof_indices())
+            {{
+              const SymmetricTensor<2, dim> eps_i = fe_values[displacement].symmetric_gradient(i, q);
+              const double div_i = fe_values[displacement].divergence(i, q);
+              for (const unsigned int j : fe_values.dof_indices())
+                cell_matrix(i, j) += (2.0 * mu * scalar_product(eps_i, fe_values[displacement].symmetric_gradient(j, q))
+                                      + lambda * div_i * fe_values[displacement].divergence(j, q))
+                                     * fe_values.JxW(q);
+              cell_rhs(i) += fe_values[displacement].value(i, q) * f_q * fe_values.JxW(q);
+            }}
+        }}
+      cell->get_dof_indices(local_dof_indices);
+      // the held rows take the boundary data here, and the other rows the held values' share
+      constraints.distribute_local_to_global(cell_matrix, cell_rhs, local_dof_indices, system_matrix, system_rhs);
+    }}
+
+  // CG with SSOR; it stops where the residual's 2-norm is 1e-12 of the right-hand side's
+  SolverControl solver_control(100000, 1e-12 * system_rhs.l2_norm());
+  SolverCG<Vector<double>> solver(solver_control);
+  PreconditionSSOR<SparseMatrix<double>> preconditioner;
+  preconditioner.initialize(system_matrix, 1.2);
+  solver.solve(system_matrix, solution, system_rhs, preconditioner);
+  constraints.distribute(solution);
+  std::cout << "CG converged in " << solver_control.last_step() << " steps, residual "
+            << solver_control.last_value() << " (tolerance " << solver_control.tolerance() << ")" << std::endl;
+
+  // the field at the points of <points.csv>, read inside this program by deal.II's own point evaluation: the vector
+  // form VectorTools::point_value(dof_handler, solution, p, values), values one entry per component
+  std::ifstream points_in(argv[2 + dim]);
+  if (!points_in)
+    {{
+      std::cerr << "cannot read " << argv[2 + dim] << std::endl;
+      return 1;
+    }}
+  std::ofstream values_out(argv[3 + dim]);
+  const char *axis[3] = {{"x", "y", "z"}};
+  for (unsigned int d = 0; d < dim; ++d)
+    values_out << axis[d] << ", ";
+  for (unsigned int d = 0; d < dim; ++d)
+    values_out << "u" << axis[d] << (d + 1 < dim ? ", " : "\\n");
+  values_out << std::scientific << std::setprecision(16);      // 17 significant digits
+  std::string line;
+  std::getline(points_in, line);                               // the header
+  Vector<double> u_p(dim);
+  unsigned int n_points = 0;
+  while (std::getline(points_in, line))
+    {{
+      if (line.find_first_not_of(" \\t\\r") == std::string::npos)
+        continue;
+      std::replace(line.begin(), line.end(), ',', ' ');
+      std::istringstream row(line);
+      Point<dim> p;
+      for (unsigned int d = 0; d < dim; ++d)
+        row >> p[d];
+      VectorTools::point_value(dof_handler, solution, p, u_p);
+      for (unsigned int d = 0; d < dim; ++d)
+        values_out << p[d] << ", ";
+      for (unsigned int d = 0; d < dim; ++d)
+        values_out << u_p[d] << (d + 1 < dim ? ", " : "\\n");
+      ++n_points;
+    }}
+  std::cout << n_points << " points written to " << argv[3 + dim] << std::endl;
+
+  DataOut<dim> data_out;
+  data_out.attach_dof_handler(dof_handler);
+  std::vector<std::string> names;
+  for (unsigned int d = 0; d < dim; ++d)
+    names.push_back(std::string("u") + axis[d]);
+  data_out.add_data_vector(solution, names);
+  data_out.build_patches();
+  std::ofstream vtu("solution_level" + level + ".vtu");
+  data_out.write_vtu(vtu);
+  return 0;
+}}
+'''
+
+
 def _elasticity_thick_beam(params: dict) -> str:
     """FORMAT TEMPLATE: generates a compilable deal.II C++ program.
 
-    All parameter defaults are placeholders. The user/agent must set values
-    appropriate to the specific problem being solved.
+    Every problem value is a SET_<name> placeholder unless params give it;
+    determine each one for your specific problem.
     """
-    lx = params.get("lx", 5.0)
-    ly = params.get("ly", 2.0)
-    E = params.get("E", 1000.0)
-    nu = params.get("nu", 0.3)
-    nx = int(lx * 8)
-    ny = int(ly * 8)
+    degree = _v(params, ("degree", "order"), count)        # FE_Q degree: 1 Q1, 2 Q2
+    lx = _v(params, "lx")                                 # domain [0, lx] x [0, ly]
+    ly = _v(params, "ly")
+    E = _v(params, "E")
+    nu = _v(params, "nu")
+    nx = _v(params, "nx", count)                            # cells along x and y
+    ny = _v(params, "ny", count)
+    f_x, f_y = _v(params, "f_x"), _v(params, "f_y")      # body force components
+    u_left_x, u_left_y = _v(params, "u_left_x"), _v(params, "u_left_y")   # the support: the left edge's displacement
+    # "LXxLY" in the header: a space keeps two placeholders apart; given values render as before
+    size = (f"{lx} x {ly}" if is_placeholder(lx) or is_placeholder(ly) else f"{lx}x{ly}")
+    # the C++ unsigned suffix u goes on a given count only, so a placeholder stays a clean name
+    nx_u, ny_u = (nx if is_placeholder(nx) else f"{nx}u"), (ny if is_placeholder(ny) else f"{ny}u")
     return f'''\
-/* Linear elasticity on {lx}x{ly} domain — deal.II
- * Fixed left edge, body force.
+/* Linear elasticity on {size} domain — deal.II
+ * The left edge's displacement given (the support), a body force.
  */
+#include <deal.II/base/logstream.h>
+#include <deal.II/base/revision.h>
 #include <deal.II/grid/tria.h>
 #include <deal.II/grid/grid_generator.h>
 #include <deal.II/dofs/dof_handler.h>
@@ -230,19 +495,24 @@ public:
   BodyForce() : Function<dim>(dim) {{}}
   virtual void vector_value(const Point<dim> &, Vector<double> &values) const override
   {{
-    values = 0;
-    values[1] = -1.0;
+    values = {f_x};
+    values[1] = {f_y};
   }}
 }};
 
 int main()
 {{
+  deallog.depth_console(2);   // and SolverControl at its defaults: a log flag adds a line per iteration
+  // the library's own line, its version and git revision from its headers, so the console shows
+  // which code ran whatever the solve (a direct one prints none)
+  deallog << DEAL_II_PACKAGE_NAME << ' ' << DEAL_II_PACKAGE_VERSION << ", git revision " << DEAL_II_GIT_REVISION
+          << std::endl;
   const int dim = 2;
   Triangulation<dim> triangulation;
   GridGenerator::subdivided_hyper_rectangle(triangulation,
-    {{{nx}u, {ny}u}}, Point<dim>(0, 0), Point<dim>({lx}, {ly}), true /*colorize*/);
+    {{{nx_u}, {ny_u}}}, Point<dim>(0, 0), Point<dim>({lx}, {ly}), true /*colorize*/);
 
-  FESystem<dim> fe(FE_Q<dim>(1), dim);
+  FESystem<dim> fe(FE_Q<dim>({degree}), dim);
   DoFHandler<dim> dof_handler(triangulation);
   dof_handler.distribute_dofs(fe);
   std::cout << "DOFs: " << dof_handler.n_dofs() << std::endl;
@@ -286,6 +556,8 @@ int main()
               for (unsigned int j = 0; j < dpc; ++j)
                 {{
                   const unsigned int cj = fe.system_to_component_index(j).first;
+                  // step-8's cell matrix, the same for dim = 2 and dim = 3 (only dim changes):
+                  // lambda d_ci phi_i d_cj phi_j + mu delta_(ci cj) grad phi_i . grad phi_j + mu d_cj phi_i d_ci phi_j
                   cell_matrix(i, j) +=
                     (fe_values.shape_grad(i, q)[ci] *
                      fe_values.shape_grad(j, q)[cj] * lambda
@@ -309,7 +581,7 @@ int main()
 
   std::map<types::global_dof_index, double> boundary_values;
   VectorTools::interpolate_boundary_values(dof_handler, 0,
-    Functions::ZeroFunction<dim>(dim), boundary_values);
+    Functions::ConstantFunction<dim>(std::vector<double>{{{u_left_x}, {u_left_y}}}), boundary_values);   // the support
   MatrixTools::apply_boundary_values(boundary_values, system_matrix, solution, system_rhs);
 
   SolverControl solver_control(5000, 1e-12);
@@ -376,10 +648,9 @@ KNOWLEDGE = {
             "Placeholder inside FESystem on subdomains where "
             "displacement should be inactive (FSI solid region "
             "when modelling the fluid, or vice versa). Zero "
-            "DoFs there, but you still need a manifold-id or a "
-            "cell->set_active_fe_index() switch (DoFHandler + "
-            "hp::FECollection; hp::DoFHandler was removed in 9.5) "
-            "to actually skip assembly.",
+            "DoFs there, but you still need a manifold-id or "
+            "hp::DoFHandler::active_fe_index switch to actually "
+            "skip assembly.",
         "FESystem":
             "The vector wrapper. A bare FE_Q gives scalar u, "
             "NOT the displacement field — forgetting FESystem is "
@@ -398,7 +669,7 @@ KNOWLEDGE = {
     },
     "preconditioners": [
         "PreconditionSSOR<>          — serial default for symmetric positive-definite elasticity stiffness; cheap, works well up to ~10^5 DoFs",
-        "PreconditionAMG / BoomerAMG — parallel AMG for >10^5 DoFs; TrilinosWrappers::PreconditionAMG (Trilinos ML; MueLu via TrilinosWrappers::PreconditionAMGMueLu) or PETScWrappers::PreconditionBoomerAMG (HYPRE through PETSc)",
+        "PreconditionAMG / BoomerAMG — parallel AMG for >10^5 DoFs; via TrilinosWrappers (BoomerAMG is HYPRE through Trilinos)",
         "PreconditionJacobi          — diagonal scaling only; useful baseline when debugging convergence stall",
         "PreconditionChebyshev       — for smoothing inside multigrid; not a top-level preconditioner for direct CG use",
     ],
@@ -414,8 +685,7 @@ KNOWLEDGE = {
         "strain and volumetric parts directly. Plain "
         "fe_values.shape_value(i, q) returns ONE scalar component "
         "and silently ignores the vector structure. Signal: there is "
-        "no exception named ExcSolverFail — that name does not exist "
-        "in deal.II and this entry used to invent it. When an "
+        "no exception named ExcSolverFail — that name does not exist in deal.II. When an "
         "iterative solver fails, deal.II throws "
         "SolverControl::NoConvergence, whose text is 'Iterative "
         "method reported convergence failure in step <N>. The "
@@ -450,13 +720,8 @@ KNOWLEDGE = {
         "alone gives the wrong scalar component. Signal: DataOut "
         "writes a displacement field where only the first component "
         "is non-zero (u_x has the expected gravity-driven profile, "
-        "u_y is identically zero); the norm of the u_y DoFs is 0 "
-        "(with a Vector<double> solution select them via "
-        "DoFTools::extract_dofs(dof_handler, "
-        "fe.component_mask(FEValuesExtractors::Scalar(1))); "
-        "`solution.block(1)` exists only for a BlockVector sized by "
-        "DoFTools::count_dofs_per_fe_block after "
-        "DoFRenumbering::component_wise).",
+        "u_y is identically zero); per-component norm "
+        "`solution.block(1).l2_norm() == 0` on a vector FESystem.",
         "[Integration] deal.II reads BOTH triangles and quads from "
         "Gmsh in 2D. `gmsh.option.setNumber"
         "('Mesh.RecombineAll', 1)` is a preference (tensor-product "
@@ -472,11 +737,7 @@ KNOWLEDGE = {
         "and everything downstream (FEValues, VectorTools, DataOut, "
         "KellyErrorEstimator) needs that mapping passed EXPLICITLY. "
         "(MatrixFree itself does support FE_SimplexP on a tet mesh "
-        "on deal.II 9.8 — verified; this entry used to say it did "
-        "not.) (This entry "
-        "carried the earlier claim 'ONLY QUADS — no triangles', false since deal.II "
-        "9.3 added simplex support — that phrasing was this catalog's "
-        "own emphasis, never a deal.II message.)",
+        "on deal.II 9.8 — verified.) ('ONLY QUADS — no triangles' is wrong since deal.II 9.3 added simplex support, and it is no deal.II message.)",
         "[API] Gmsh element order != FE polynomial degree. ALWAYS use "
         "first-order geometry elements in Gmsh (default). The FE degree "
         "(Q1, Q2) is set in the C++ code via `FE_Q<dim>(degree)`. Do "
@@ -486,9 +747,7 @@ KNOWLEDGE = {
         "the deal.II library when reading meshes in 2 dimensions\" "
         "for Tri6, and the same message with <10> for Quad9 — those "
         "numbers are GMSH element types, captured verbatim from a "
-        "real GridIn run. (This entry used to quote '25' and '28', which "
-        "are VTK cell-type codes and never appear in a GridIn "
-        "message.)",
+        "real GridIn run. ('25' and '28' are VTK cell-type codes and never appear in a GridIn message.)",
         # New entries shipped with this encoding pass — each lifted
         # from concrete deal.II tutorials or upstream issues.
         "[Numerical] FE_Q<dim>(1) locks in nearly-incompressible "
@@ -505,9 +764,7 @@ KNOWLEDGE = {
         "uniformly refined meshes: "
         "at nu = 0.3 the FE_Q(1) deficit fell steadily from roughly "
         "a third of the reference on the coarsest mesh to about one "
-        "per cent on the finest — that is ordinary h-error, NOT "
-        "locking, and an earlier version of this entry quoted the "
-        "one middling mesh's ~13 % as if it were a locking figure; "
+        "per cent on the finest — that is ordinary h-error, NOT locking; "
         "at nu = 0.499 FE_Q(1) started near three per cent of the "
         "reference and was still only about a third of it after "
         "three refinements — improving, but hopelessly slowly; "
@@ -530,8 +787,7 @@ KNOWLEDGE = {
         "raised toward 0.5 is locking. Do not compare against a "
         "textbook Euler-Bernoulli value for this — the beam formula "
         "carries its own modelling error and hides the trend. "
-        "CAVEAT on the nonconforming cure this entry used to "
-        "recommend: FE_RannacherTurek is locking-free in theory but "
+        "CAVEAT on the nonconforming cure: FE_RannacherTurek is locking-free in theory but "
         "has no support points (has_support_points() == false), so "
         "VectorTools::interpolate_boundary_values on "
         "FESystem(FE_RannacherTurek<dim>(), dim) SEGFAULTS on a "
@@ -539,9 +795,7 @@ KNOWLEDGE = {
         "aborts with ExcFEHasNoSupportPoints, which opens 'You are "
         "trying to access the support points of a finite' and closes "
         "'which the corresponding tables have not been implemented.' "
-        "— three adjacent literals of ExcFEHasNoSupportPoints "
-        "(fe/fe.h lines 2466-2468 in deal.II 9.8.0, 2443-2445 in "
-        "9.7.1) that read as "
+        "— three adjacent literals at fe/fe.h:2441-2443 that read as "
         "one sentence: You are trying to access the support points of "
         "a finite element that either has no support points at all, "
         "or for which the corresponding tables have not been "
@@ -552,8 +806,7 @@ KNOWLEDGE = {
         "where displacement should be inactive does NOT skip "
         "assembly on those cells — it just makes the DoF count zero "
         "there. You still need to mark the cells with a manifold ID "
-        "or a DoFHandler<dim> + hp::FECollection "
-        "cell->set_active_fe_index() switch. Signal: "
+        "or a hp::DoFHandler<dim> active_fe_index switch. Signal: "
         "DataOut shows non-zero residual values on cells that should "
         "be 'off'; `system_rhs.l2_norm()` is larger than expected "
         "even though `dof_handler.n_dofs_on_subdomain()` reports the "
@@ -576,5 +829,33 @@ KNOWLEDGE = {
         "the last step was <R>.'), a residual that stalls above the "
         "tolerance, or silent convergence to the wrong answer — "
         "SolverGMRES on the same matrix is the cross-check.",
+        # The two entries below: measured on this install by
+        # tests/test_the_dealii_vector_vertex_facts_are_measured.py,
+        # which rebuilds the programs and compares their output with the
+        # numbers served here.
+        "[API] A VECTOR FIELD AT A VERTEX: with FESystem<dim>(FE_Q<dim>(k), "
+        "dim), component c at vertex v of a cell is "
+        "solution(cell->vertex_dof_index(v, c)); cell->get_dof_indices "
+        "lists the cell's dof numbers, 24 on an FE_Q(1) hexahedron (local "
+        "dof 3 v + c) and 81 on FE_Q(2), not its 8 vertices. Measured on "
+        "this install (deal.II 9.8.0-pre, a linear field interpolated on "
+        "3-D FE_Q(1) and FE_Q(2) hexahedra): vertex_dof_index read it to "
+        "round-off at every vertex. Signal: solution(3 * vertex_index(v) + "
+        "c) read another dof at 240 and solution(vertex_index(v) + c * "
+        "n_vertices) at 284 of 288 readings (FE_Q(1)), the latter at 240 "
+        "after DoFRenumbering::component_wise too.",
+        "[API] deal.II numbers a hexahedron's vertices lexicographically, "
+        "x fastest: v = 0..7 at the cell's (0,0,0), (1,0,0), (0,1,0), "
+        "(1,1,0), (0,0,1), (1,0,1), (0,1,1), (1,1,1); a quadrilateral's "
+        "v = 0..3 likewise. VTK's corner k is deal.II's vertex "
+        "{0, 1, 3, 2, 4, 5, 7, 6}[k] ({0, 1, 3, 2}[k] for a "
+        "quadrilateral), the number "
+        "cell->reference_cell().vtk_vertex_to_deal_vertex(k) returns. "
+        "Measured on this install (deal.II 9.8.0-pre, the unit cell). "
+        "Signal: a hexahedron listed in deal.II's order and read in VTK's "
+        "is twisted: its isoparametric map's Jacobian determinant runs "
+        "from -1 to 1 inside the unit cell. openPASO's cell reader "
+        "refuses it as degenerate where the cell is axis-parallel "
+        "(measured: the 12 cells of a subdivided_hyper_rectangle); where it is not (the same cells after GridTools::distort_random(0.3)), the catalogue names it folded, as it does the axis-parallel ones, and no check reads a field through a folded cell.",
     ],
 }

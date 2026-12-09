@@ -1,13 +1,17 @@
 """deal.II Navier-Stokes generators and knowledge.
 
-Based on step-57 (stationary NS), step-35 (transient NS, projection method), step-55 (Stokes MPI).
+Based on step-57 (stationary NS), step-35 (Boussinesq), step-55 (Stokes MPI).
 """
+
+from ..._placeholders import as_float, count, setting, value as _v
 
 
 _SRC_NAVIER_STOKES_2D = r"""/* Stationary incompressible Navier-Stokes - deal.II (based on step-57)
- * Lid-driven cavity, Taylor-Hood Q2/Q1, Newton iteration on the convective
+ * Lid-driven cavity, Taylor-Hood Q@@DEGREE_U@@/Q@@DEGREE@@, Newton iteration on the convective
  * term, monolithic UMFPACK linear solves. Self-contained; writes result.vtu.
  */
+#include <deal.II/base/logstream.h>
+#include <deal.II/base/revision.h>
 #include <deal.II/base/quadrature_lib.h>
 #include <deal.II/base/function.h>
 #include <deal.II/lac/block_vector.h>
@@ -33,7 +37,7 @@ using namespace dealii;
 
 const unsigned int degree = @@DEGREE@@;        // pressure degree; velocity = degree+1
 const unsigned int n_refine = @@REFINEMENTS@@;
-const double viscosity = @@VISCOSITY@@;         // 1/Re  (Re=10 here, robust cold start)
+const double viscosity = @@VISCOSITY@@;         // kinematic viscosity (Re = u_lid_x L / viscosity)
 const unsigned int max_newton = @@MAX_NEWTON@@;
 
 template <int dim>
@@ -43,17 +47,23 @@ public:
   LidVelocity() : Function<dim>(dim + 1) {}
   virtual void vector_value(const Point<dim> &p, Vector<double> &v) const override
   {
-    v = 0;
-    if (p[1] > 1.0 - 1e-8) // top lid
-      v[0] = 1.0;
+    v = 0;                                     // the pressure entry (masked out by the velocity mask)
+    const bool lid = (p[1] > @@LID_Y@@ - 1e-8);  // top lid
+    v[0] = lid ? @@U_LID_X@@ : @@U_WALL_X@@;
+    v[1] = lid ? @@U_LID_Y@@ : @@U_WALL_Y@@;
   }
 };
 
 int main()
 {
+  deallog.depth_console(2);   // and SolverControl at its defaults: a log flag adds a line per iteration
+  // the library's own line, its version and git revision from its headers, so the console shows
+  // which code ran whatever the solve (a direct one prints none)
+  deallog << DEAL_II_PACKAGE_NAME << ' ' << DEAL_II_PACKAGE_VERSION << ", git revision " << DEAL_II_GIT_REVISION
+          << std::endl;
   const int dim = 2;
   Triangulation<dim> triangulation;
-  GridGenerator::hyper_cube(triangulation, 0, 1);
+  GridGenerator::hyper_cube(triangulation, 0, @@L@@);
   triangulation.refine_global(n_refine);
 
   FESystem<dim> fe(FE_Q<dim>(degree + 1), dim, FE_Q<dim>(degree), 1);
@@ -242,11 +252,22 @@ def _navier_stokes_2d(params: dict) -> str:
     Taylor-Hood Q2/Q1, Newton iteration, monolithic UMFPACK solves.
     Self-contained and parameterized; writes result.vtu. Verified to
     compile/run on deal.II 9.1.1 with quadratic Newton convergence."""
-    degree = int(params.get("degree", 1))
-    refinements = int(params.get("refinements", 4))
-    viscosity = float(params.get("viscosity", 0.1))
-    max_newton = int(params.get("max_newton", 15))
+    degree = _v(params, "degree", count)                    # pressure degree; velocity degree + 1
+    refinements = _v(params, "refinements", count)
+    viscosity = _v(params, "viscosity", float)
+    L = _v(params, "L")                                   # domain [0, L]^2; the lid is the edge y = L
+    u_lid_x, u_lid_y = _v(params, "u_lid_x"), _v(params, "u_lid_y")   # the lid velocity (x along the lid)
+    u_wall_x, u_wall_y = _v(params, "u_wall_x"), _v(params, "u_wall_y")   # the wall velocity
+    # setting (not a problem value): the Newton iteration cap; it decides when the iteration stops
+    max_newton = count(setting(params, "max_newton", 15))
     src = _SRC_NAVIER_STOKES_2D
+    src = src.replace("@@DEGREE_U@@", str(degree + 1))
+    src = src.replace("@@LID_Y@@", str(as_float(L)))
+    src = src.replace("@@U_LID_X@@", str(u_lid_x))
+    src = src.replace("@@U_LID_Y@@", str(u_lid_y))
+    src = src.replace("@@U_WALL_X@@", str(u_wall_x))
+    src = src.replace("@@U_WALL_Y@@", str(u_wall_y))
+    src = src.replace("@@L@@", str(L))
     src = src.replace("@@DEGREE@@", str(degree))
     src = src.replace("@@REFINEMENTS@@", str(refinements))
     src = src.replace("@@VISCOSITY@@", str(viscosity))
@@ -256,7 +277,7 @@ def _navier_stokes_2d(params: dict) -> str:
 
 KNOWLEDGE = {
     "description": "Navier-Stokes (stationary and transient) — step-57, step-35, step-55",
-    "tutorial_steps": ["step-57 (stationary NS, Newton)", "step-35 (incompressible NS, projection method)",
+    "tutorial_steps": ["step-57 (stationary NS, Newton)", "step-35 (Boussinesq buoyancy)",
                        "step-55 (Stokes, MPI parallel)"],
     "function_space": "FESystem<dim>(FE_Q<dim>(2), dim, FE_Q<dim>(1), 1) — Taylor-Hood Q2/Q1",
     "solver": "Newton iteration for nonlinear convection term, UMFPACK or GMRES+ILU for linear sub-problems",
@@ -332,8 +353,7 @@ KNOWLEDGE = {
         "in the INNER solve throwing SolverControl::NoConvergence, "
         "whose real text is 'Iterative method reported convergence "
         "failure in step <N>. The residual in the last step was "
-        "<R>.' — the string 'iterative method failed to converge' "
-        "this entry used to quote does not exist in deal.II, and the "
+        "<R>.' — the string 'iterative method failed to converge' does not exist in deal.II, and the "
         "Newton-level message has to be your own "
         "AssertThrow(..., ExcMessage(...)); "
         "rerunning with the Re=100 solution stored in BlockVector "

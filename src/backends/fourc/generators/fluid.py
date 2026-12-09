@@ -140,7 +140,7 @@ class FluidGenerator(BaseGenerator):
                     "is ACCEPTED: the run reaches 'processor 0 finished normally' "
                     "at exit 0 and the surplus entry is dropped without a word. A "
                     "3-D block pasted into a 2-D deck is therefore invisible. "
-                    "(Verified by execution 2026-08-09.)"
+                    "(Verified by execution.)"
                 ),
                 (
                     "[Numerical] 4C's FLUID QUAD4/HEX8 are equal-order "
@@ -151,12 +151,11 @@ class FluidGenerator(BaseGenerator):
                     "for a boundary-condition bug. Signal: setting PSPG: false in "
                     "FLUID DYNAMIC/RESIDUAL-BASED STABILIZATION (or STABTYPE: "
                     "no_stabilization, which gives bit-identical numbers) on the "
-                    "Stokes deck keeps velx/vely correct to 4.08e-15 while the "
-                    "pinned pressures explode to -2.84365229115640386e+03 at node "
-                    "19 (expected 0.25), -6.95780745456379373e+04 at node 25 "
-                    "(expected 0.5) and -1.88680047107724422e+04 at node 1 "
-                    "(expected -0.5) — node-to-node sign and magnitude swings, "
-                    "i.e. a checkerboard, not an offset. There is no solver "
+                    "Stokes deck keeps velx/vely correct to rounding while the "
+                    "pinned pressures explode, orders of magnitude off their "
+                    "expected values at the probed nodes, with node-to-node "
+                    "sign and magnitude swings — a checkerboard, not an offset. "
+                    "There is no solver "
                     "warning and no divergence; the only reason the run stops is "
                     "'Result check failed with 3 errors out of 5 tests' from "
                     "core/utils/src/result_test/4C_utils_result_test.cpp:181. "
@@ -168,7 +167,7 @@ class FluidGenerator(BaseGenerator):
                     "default?) for Stokes problems, does not make sense! Please "
                     "turn on brain before using 4C!' from "
                     "src/fluid_ele/4C_fluid_ele_parameter.cpp:188. "
-                    "(Verified by execution 2026-08-09.)"
+                    "(Verified by execution.)"
                 ),
                 (
                     "[Numerical] When the velocity is Dirichlet on the WHOLE "
@@ -181,15 +180,15 @@ class FluidGenerator(BaseGenerator):
                     "Stokes deck still runs to completion, and UMFPACK prints no "
                     "singular-matrix, zero-pivot or rank-deficiency message of "
                     "any kind; the tell is that every pinned pressure is off by "
-                    "the SAME number — abs(diff) = 3.91001280071499053e+01 at "
-                    "node 19, 3.91001280071499053e+01 at node 25 and "
-                    "3.91001280071499124e+01 at node 1, agreeing to 15 digits — "
+                    "the SAME number — the same abs(diff) at every probed node, "
+                    "agreeing to 15 digits — "
                     "while velx/vely stay exact. Pressure DIFFERENCES are right, "
-                    "the level is arbitrary. Pinning one node (VAL: [1, 1, 0.5] "
-                    "with ONOFF: [1, 1, 1]) turns all five result tests CORRECT "
+                    "the level is arbitrary. Pinning one node's pressure (ONOFF: "
+                    "[1, 1, 1] with the node's known values in VAL) turns all five "
+                    "result tests CORRECT "
                     "at exit 0. If your pressures look uniformly shifted, look "
                     "for this before you re-derive the physics. "
-                    "(Verified by execution 2026-08-09.)"
+                    "(Verified by execution.)"
                 ),
                 (
                     "[Syntax] ONOFF, VAL and FUNCT must each hold exactly NUMDOF "
@@ -208,7 +207,7 @@ class FluidGenerator(BaseGenerator):
                     "Note this is a DIFFERENT failure from a wrong NUMDOF with "
                     "consistent arrays, which passes the schema and is caught (or "
                     "not) much later by the dof-count check. "
-                    "(Verified by execution 2026-08-09.)"
+                    "(Verified by execution.)"
                 ),
                 (
                     "[Input] In an exodus-based deck the element category inside "
@@ -265,7 +264,7 @@ class FluidGenerator(BaseGenerator):
                     "that failed. Reproduce with tests/tutorials/preconditioner/"
                     "tutorial_prec_fsi.4C.yaml, FLUID: swapped for SOLID: with "
                     "NA: ALE left in place. "
-                    "(Verified by execution 2026-08-09; re-executed 2026-08-10.)"
+                    "(Verified by execution; re-executed.)"
                 ),
                 (
                     "[Input] Use NA: Euler on FLUID elements of a pure-fluid "
@@ -290,7 +289,7 @@ class FluidGenerator(BaseGenerator):
                     "vector dispnp' from src/fluid_ele/4C_fluid_ele_calc.cpp:7054. "
                     "All three exit 1 before the first time step. Search the log "
                     "for 'dispnp', not for 'ALE'. "
-                    "(Verified by execution 2026-08-09.)"
+                    "(Verified by execution.)"
                 ),
             ],
             "typical_experiments": [
@@ -328,8 +327,8 @@ class FluidGenerator(BaseGenerator):
             {
                 "name": "cavity_2d",
                 "description": (
-                    "2-D lid-driven cavity with unit-velocity lid, no-slip "
-                    "walls, and pressure pin.  Classic CFD benchmark."
+                    "2-D lid-driven cavity with a moving lid (lid_velocity_x, lid_velocity_y), "
+                    "walls with prescribed velocity, and pressure pin.  Classic CFD benchmark."
                 ),
             },
         ]
@@ -355,8 +354,8 @@ class FluidGenerator(BaseGenerator):
             # ---------------------------------------------------------------
             # 2-D Channel Flow (Poiseuille)
             #
-            # Domain: [0, 6] x [0, 1]  (L=6, H=1)
-            # Inlet:  parabolic velocity profile  u(y) = 4*U_max*y*(1-y)
+            # Domain: [0, L] x [0, H]  (the mesh file sets L and H)
+            # Inlet:  parabolic velocity profile  u(y) = 4*U_max*y*(H-y)/H^2
             # Walls:  no-slip (top / bottom)
             # Outlet: natural (do-nothing) boundary
             # ---------------------------------------------------------------
@@ -371,6 +370,8 @@ class FluidGenerator(BaseGenerator):
             FLUID DYNAMIC:
               LINEAR_SOLVER: 1
               TIMEINTEGR: "Np_Gen_Alpha"
+              INITIALFIELD: "field_by_function"
+              STARTFUNCNO: <fluid_initial_function_id>
               PREDICTOR: "explicit_second_order_midpoint"
               NUMSTEP: <number_of_steps>
               TIMESTEP: <timestep>
@@ -407,24 +408,24 @@ class FluidGenerator(BaseGenerator):
                 ENTITY_TYPE: node_set_id
                 NUMDOF: 3
                 ONOFF: [1, 1, 0]
-                VAL: [<inlet_velocity>, 0.0, 0.0]
+                VAL: [<inlet_velocity_x>, <inlet_velocity_y>, 0.0]
                 FUNCT: [1, null, null]
               # node_set_id 2 = bottom wall (y=0)
               - E: 2
                 ENTITY_TYPE: node_set_id
                 NUMDOF: 3
                 ONOFF: [1, 1, 0]
-                VAL: [0.0, 0.0, 0.0]
+                VAL: [<bottom_wall_velocity_x>, <bottom_wall_velocity_y>, 0.0]
                 FUNCT: [null, null, null]
-              # node_set_id 3 = top wall (y=1)
+              # node_set_id 3 = top wall (y=H)
               - E: 3
                 ENTITY_TYPE: node_set_id
                 NUMDOF: 3
                 ONOFF: [1, 1, 0]
-                VAL: [0.0, 0.0, 0.0]
+                VAL: [<top_wall_velocity_x>, <top_wall_velocity_y>, 0.0]
                 FUNCT: [null, null, null]
 
-            # Parabolic inlet profile: u(y) = 4*y*(1-y)
+            # Parabolic inlet profile: u(y) = 4*y*(H-y)/H^2, scaled by VAL <inlet_velocity_x>
             FUNCT1:
               - SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<inlet_profile_expression>"
 
@@ -444,9 +445,9 @@ class FluidGenerator(BaseGenerator):
             # ---------------------------------------------------------------
             # 2-D Lid-Driven Cavity
             #
-            # Domain: [0, 1] x [0, 1]
-            # Lid:    u_x = 1 on top edge (y=1)
-            # Walls:  no-slip on left, right, bottom
+            # Domain: a rectangle (the mesh file sets its extents)
+            # Lid:    velocity (<lid_velocity_x>, <lid_velocity_y>) on the top edge
+            # Walls:  left, right and bottom, their velocity prescribed
             # Pressure: pinned to 0 at bottom-left corner
             # ---------------------------------------------------------------
             TITLE:
@@ -460,6 +461,8 @@ class FluidGenerator(BaseGenerator):
             FLUID DYNAMIC:
               LINEAR_SOLVER: 1
               TIMEINTEGR: "Np_Gen_Alpha"
+              INITIALFIELD: "field_by_function"
+              STARTFUNCNO: <fluid_initial_function_id>
               PREDICTOR: "explicit_second_order_midpoint"
               NUMSTEP: <number_of_steps>
               TIMESTEP: <timestep>
@@ -491,34 +494,34 @@ class FluidGenerator(BaseGenerator):
                       NA: Euler
 
             # -- Boundary conditions ---------------------------------------
-            # node_set_id 1 = bottom wall (y=0, no-slip)
+            # node_set_id 1 = bottom wall (y=0, its velocity prescribed)
             DESIGN LINE DIRICH CONDITIONS:
               - E: 1
                 ENTITY_TYPE: node_set_id
                 NUMDOF: 3
                 ONOFF: [1, 1, 0]
-                VAL: [0.0, 0.0, 0.0]
+                VAL: [<bottom_wall_velocity_x>, <bottom_wall_velocity_y>, 0.0]
                 FUNCT: [null, null, null]
-              # node_set_id 2 = right wall (x=1, no-slip)
+              # node_set_id 2 = right wall (its velocity prescribed)
               - E: 2
                 ENTITY_TYPE: node_set_id
                 NUMDOF: 3
                 ONOFF: [1, 1, 0]
-                VAL: [0.0, 0.0, 0.0]
+                VAL: [<right_wall_velocity_x>, <right_wall_velocity_y>, 0.0]
                 FUNCT: [null, null, null]
-              # node_set_id 3 = top lid (y=1, u_x = lid_velocity)
+              # node_set_id 3 = top lid (velocity (lid_velocity_x, lid_velocity_y))
               - E: 3
                 ENTITY_TYPE: node_set_id
                 NUMDOF: 3
                 ONOFF: [1, 1, 0]
-                VAL: [<lid_velocity>, 0.0, 0.0]
+                VAL: [<lid_velocity_x>, <lid_velocity_y>, 0.0]
                 FUNCT: [null, null, null]
-              # node_set_id 4 = left wall (x=0, no-slip)
+              # node_set_id 4 = left wall (x=0, its velocity prescribed)
               - E: 4
                 ENTITY_TYPE: node_set_id
                 NUMDOF: 3
                 ONOFF: [1, 1, 0]
-                VAL: [0.0, 0.0, 0.0]
+                VAL: [<left_wall_velocity_x>, <left_wall_velocity_y>, 0.0]
                 FUNCT: [null, null, null]
 
             # Pin pressure at bottom-left corner (node_set_id 5)
@@ -541,91 +544,3 @@ class FluidGenerator(BaseGenerator):
 
     # ── Validation ────────────────────────────────────────────────────
 
-    def validate_parameters(self, params: dict[str, Any]) -> list[str]:
-        """Validate fluid-specific parameters.
-
-        Checks:
-        - viscosity > 0
-        - density > 0
-        - Reynolds number warning if very high (> 5000)
-        - NUMDOF consistency with DIM
-        """
-        issues: list[str] = []
-
-        viscosity = params.get("viscosity") or params.get("DYNVISCOSITY")
-        density = params.get("density") or params.get("DENSITY")
-
-        if viscosity is not None:
-            try:
-                mu = float(viscosity)
-                if mu <= 0:
-                    issues.append(
-                        f"DYNVISCOSITY must be positive, got {mu}."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"DYNVISCOSITY must be a number, got {viscosity!r}."
-                )
-        else:
-            issues.append(
-                "DYNVISCOSITY not provided -- required for MAT_fluid."
-            )
-
-        if density is not None:
-            try:
-                rho = float(density)
-                if rho <= 0:
-                    issues.append(
-                        f"DENSITY must be positive, got {rho}."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"DENSITY must be a number, got {density!r}."
-                )
-        else:
-            issues.append(
-                "DENSITY not provided -- required for MAT_fluid."
-            )
-
-        # Reynolds number check
-        velocity = params.get("velocity") or params.get("U")
-        length = params.get("length") or params.get("L")
-        if (
-            viscosity is not None
-            and density is not None
-            and velocity is not None
-            and length is not None
-        ):
-            try:
-                mu = float(viscosity)
-                rho = float(density)
-                U = float(velocity)
-                L = float(length)
-                if mu > 0:
-                    Re = rho * U * L / mu
-                    if Re > 5000:
-                        issues.append(
-                            f"Reynolds number Re = {Re:.0f} is very high.  "
-                            f"Consider using finer mesh or turbulence model.  "
-                            f"Laminar solver may not converge."
-                        )
-            except (TypeError, ValueError):
-                pass
-
-        # NUMDOF vs DIM
-        dim = params.get("DIM") or params.get("dim")
-        numdof = params.get("NUMDOF") or params.get("numdof")
-        if dim is not None and numdof is not None:
-            try:
-                d = int(dim)
-                n = int(numdof)
-                expected = d + 1  # pressure adds one DOF
-                if n != expected:
-                    issues.append(
-                        f"NUMDOF should be {expected} for {d}-D fluid "
-                        f"(velocity DOFs + pressure), got {n}."
-                    )
-            except (TypeError, ValueError):
-                pass
-
-        return issues

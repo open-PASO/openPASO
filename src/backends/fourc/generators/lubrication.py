@@ -213,8 +213,7 @@ class LubricationGenerator(BaseGenerator):
                     "rejects outright with \"Fluid element "
                     "types FLUID2 and FLUID3 are no longer in "
                     "use. Switch to FLUID.\" from "
-                    "fluid_ele/4C_fluid_ele.cpp. (Corrected by "
-                    "execution 2026-08-06.)"
+                    "fluid_ele/4C_fluid_ele.cpp. (Verified by execution.)"
                 ),
                 (
                     "[API] Lubrication elements are 2D "
@@ -230,8 +229,7 @@ class LubricationGenerator(BaseGenerator):
                     "before the Reynolds solver exists. "
                     "There is no 4C_lubrication_factory.cpp "
                     "and no 'unsupported element type' "
-                    "message. (Corrected by execution "
-                    "2026-08-06.)"
+                    "message. (Verified by execution.)"
                 ),
                 (
                     "[Input] Film height MUST be specified, "
@@ -249,8 +247,7 @@ class LubricationGenerator(BaseGenerator):
                     "gives no NaN: h enters the operator "
                     "multiplicatively (h^3 grad p) and never "
                     "divides, so h -> 0 zeroes the pressure "
-                    "instead of blowing it up. (Corrected by "
-                    "execution 2026-08-06.)"
+                    "instead of blowing it up. (Verified by execution.)"
                 ),
                 (
                     "[Numerical] Cavitation (sub-ambient "
@@ -264,8 +261,7 @@ class LubricationGenerator(BaseGenerator):
                     "penalty drives it back to ambient. Do "
                     "not go looking for an Elrod-Adams "
                     "option — the string 'elrod' appears "
-                    "nowhere in 4C. (Corrected by execution "
-                    "2026-08-06.)"
+                    "nowhere in 4C. (Verified by execution.)"
                 ),
                 (
                     "[Input] Reynolds equation BCs are "
@@ -280,8 +276,7 @@ class LubricationGenerator(BaseGenerator):
                     "get back an order-of-magnitude wrong "
                     "pressure. Pin pressure at one boundary "
                     "(typically outflow) and verify it is "
-                    "there yourself. (Corrected by execution "
-                    "2026-08-06.)"
+                    "there yourself. (Verified by execution.)"
                 ),
                 (
                     "[Input] Lubrication units must be "
@@ -299,8 +294,7 @@ class LubricationGenerator(BaseGenerator):
                     "mm-vs-m slip moves the pressure by the "
                     "SQUARE of the length factor, not the "
                     "cube. Verify with a Couette-flow sanity "
-                    "check. (Corrected by execution "
-                    "2026-08-06.)"
+                    "check. (Verified by execution.)"
                 ),
             ],
             "typical_experiments": [
@@ -475,94 +469,3 @@ class LubricationGenerator(BaseGenerator):
 
     # -- Validation --------------------------------------------------------
 
-    def validate_parameters(self, params: dict[str, Any]) -> list[str]:
-        issues: list[str] = []
-
-        # Check viscosity.  It belongs to the lubrication-law material
-        # (MAT_lubrication_law_constant/VISCOSITY), NOT to MAT_lubrication.
-        if params.get("DYNVISCOSITY") is not None:
-            issues.append(
-                "DYNVISCOSITY is not a lubrication parameter. Put the "
-                "viscosity on MAT_lubrication_law_constant as VISCOSITY "
-                "and point MAT_lubrication/LUBRICATIONLAWID at it."
-            )
-        viscosity = params.get("VISCOSITY")
-        if viscosity is not None:
-            try:
-                mu = float(viscosity)
-                if mu <= 0:
-                    issues.append(
-                        f"VISCOSITY must be > 0, got {mu}."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"VISCOSITY must be a positive number, "
-                    f"got {viscosity!r}."
-                )
-
-        # Check density
-        density = params.get("DENSITY")
-        if density is not None:
-            try:
-                rho = float(density)
-                if rho <= 0:
-                    issues.append(
-                        f"DENSITY must be > 0, got {rho}."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"DENSITY must be a positive number, got {density!r}."
-                )
-
-        # Surface velocity / film height are prescribed through FUNCT ids,
-        # not through a scalar key.  SURFACE_VELOCITY and HEIGHT_FUNCTION
-        # do not exist in LUBRICATION DYNAMIC.
-        for bogus, real in (
-            ("SURFACE_VELOCITY", 'VELOCITYFIELD: "function" + VELFUNCNO'),
-            ("HEIGHT_FUNCTION", 'HEIGHTFEILD: "function" + HFUNCNO'),
-        ):
-            if params.get(bogus) is not None:
-                issues.append(
-                    f"{bogus} is not a LUBRICATION DYNAMIC key. Use "
-                    f"{real} instead."
-                )
-        if params.get("SOLVERTYPE") is not None:
-            issues.append(
-                "SOLVERTYPE is not a LUBRICATION DYNAMIC key. The Reynolds "
-                "problem always uses the implicit Newton loop; tune it with "
-                "CONVTOL / ITEMAX."
-            )
-
-        # Check the function ids that DO exist
-        for funckey in ("HFUNCNO", "VELFUNCNO"):
-            funcno = params.get(funckey)
-            if funcno is not None:
-                try:
-                    n = int(funcno)
-                    if n < 1:
-                        issues.append(
-                            f"{funckey} must reference an existing FUNCT "
-                            f"section (>= 1), got {n}."
-                        )
-                except (TypeError, ValueError):
-                    issues.append(
-                        f"{funckey} must be an integer FUNCT id, "
-                        f"got {funcno!r}."
-                    )
-
-        # Check timestep
-        timestep = params.get("TIMESTEP")
-        if timestep is not None:
-            try:
-                dt = float(timestep)
-                if dt <= 0:
-                    issues.append(
-                        f"TIMESTEP must be > 0, got {dt}."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"TIMESTEP must be a positive number, "
-                    f"got {timestep!r}."
-                )
-
-        return issues

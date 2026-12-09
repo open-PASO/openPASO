@@ -34,18 +34,11 @@ KNOWLEDGE = {
         "Signal: solution has parasitic high-frequency oscillations at "
         "geometric corners, growing with mesh refinement instead of decaying.",
         "[Syntax] basix N1E element constructor: basix.ufl.element("
-        "basix.ElementFamily.N1E, domain.basix_cell(), order) (the "
-        "strings 'N1curl', 'N1E' or 'Nedelec 1st kind H(curl)' are "
-        "also accepted). "
-        "Signal: passing 'Nedelec' as a string raises ValueError: "
-        "Unknown element family: Nedelec with cell type triangle.",
+        "basix.ElementFamily.N1E, domain.basix_cell(), order). "
+        "Signal: passing 'Nedelec' as a string raises 'unknown family'.",
         "[Numerical] curl-curl is INDEFINITE (like Helmholtz). CG fails. "
         "Use GMRES + AMS (hypre) preconditioner for large problems. "
-        "Signal: PETSc KSP 'cg' on this system returns a negative "
-        "getConvergedReason() without raising: -10 "
-        "DIVERGED_INDEFINITE_MAT, or -8 DIVERGED_INDEFINITE_PC (seen "
-        "with the default ILU); the field LinearProblem.solve() returns "
-        "is unconverged.",
+        "Signal: SolverCG breakdown / oscillating residual on Maxwell.",
         "[Integration] BCs in H(curl): tangential component is "
         "constrained (perfect electric conductor: n × E = 0). Use "
         "fem.locate_dofs_topological on the Nedelec space — Dirichlet "
@@ -54,22 +47,17 @@ KNOWLEDGE = {
         "fixing all components of the Nedelec Function) produces "
         "an over-constrained solution with wrong eigenmodes.",
         "[Output] Nédélec / H(curl) Functions CANNOT be written "
-        "directly to VTX or XDMF for visualization — the VTXWriter "
-        "constructor raises 'RuntimeError: Only (discontinuous) "
-        "Lagrange functions are supported. Interpolate Functions "
-        "before output.' and XDMFFile.write_function raises "
-        "'RuntimeError: Only Lagrange functions are supported. "
-        "Interpolate Functions before output.' ParaView/VisIt also can't "
+        "directly to VTX or XDMF for visualization — both writers "
+        "raise 'Cannot interpolate function ... to the VTX output "
+        "basis' / 'ADIOS2 VTX only supports Lagrange elements' or "
+        "the equivalent XDMF check. ParaView/VisIt also can't "
         "render H(curl) DOFs sensibly because they're edge "
         "tangents, not nodal point values. Workaround (canonical, "
         "from cpp/demo/interpolation-io/main.cpp:interpolate_nedelec): "
         "create a vector-valued DISCONTINUOUS Lagrange space of "
         "the SAME OR HIGHER degree, interpolate the Nedelec "
         "Function into it via `u_dg.interpolate(u_nedelec)`, then "
-        "write u_dg with VTXWriter (XDMFFile.write_function rejects "
-        "the DG Function too: 'Function and Mesh dof layouts do not "
-        "match' for DG1, 'Degree of output Function must be same as "
-        "mesh degree' for DG2 on a degree-1 mesh). The 6th positional arg of "
+        "VTX/XDMF-write u_dg. The 6th positional arg of "
         "basix.create_element / basix.ufl.element is the "
         "`discontinuous` bool — set True. Example: for N1E degree "
         "2, build a degree-2 vector DG Lagrange space (it contains "
@@ -77,12 +65,14 @@ KNOWLEDGE = {
         "ParaView, the tangential component is continuous across "
         "edges while the normal component visibly jumps at "
         "interfaces — that's the correct H(curl) signature, not "
-        "a bug. (File walk cpp/demo/interpolation-io/main.cpp "
-        "2026-06-03.)",
+        "a bug. (File walk cpp/demo/interpolation-io/main.cpp.)",
     ],
 }
 
 VARIANTS = ["2d"]
+
+
+from ..._placeholders import as_float, setting, value as _v
 
 
 def generate(variant: str, params: dict) -> str:
@@ -99,13 +89,18 @@ def generate(variant: str, params: dict) -> str:
 
 
 def _maxwell_2d(params: dict) -> str:
-    """FORMAT TEMPLATE — Maxwell time-harmonic on a unit square
+    """FORMAT TEMPLATE — Maxwell time-harmonic on a rectangle [0, lx] x [0, ly]
     with PEC (tangential E = 0) on the boundary. Source is a
     centered current density. H(curl) discretization via Nédélec
     first-kind elements. Real-valued (no complex source); for
     complex problems switch scalar_type=np.complex128."""
-    nx = params.get("nx", 32)
-    k0_val = params.get("k0", 3.0)
+    nx = _v(params, "nx")
+    k0_val = _v(params, "k0")
+    degree = _v(params, "degree")
+    # source current: J = (exp(-J_a * ((x - J_xc)^2 + (y - J_yc)^2)), J_y)
+    J_a, J_xc, J_yc, J_y = _v(params, "J_a"), _v(params, "J_xc"), _v(params, "J_yc"), _v(params, "J_y")
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # the rectangle [0, lx] x [0, ly]
+    E_boundary_x, E_boundary_y = _v(params, "E_boundary_x"), _v(params, "E_boundary_y")   # a field whose tangential trace is the boundary datum
     return f'''\
 """Maxwell curl-curl — FEniCSx/dolfinx (Nédélec H(curl))"""
 from mpi4py import MPI
@@ -116,14 +111,14 @@ import basix.ufl
 import ufl
 import numpy as np
 
-domain = mesh.create_unit_square(MPI.COMM_WORLD, {nx}, {nx},
-                                 mesh.CellType.triangle)
+domain = mesh.create_rectangle(MPI.COMM_WORLD, [[0.0, 0.0], [{lx}, {ly}]], [{nx}, {nx}],
+                               mesh.CellType.triangle)
 
-# H(curl) — Nédélec 1st kind, order 1
+# H(curl) — Nédélec 1st kind, order {degree}
 V = fem.functionspace(
     domain,
     basix.ufl.element(basix.ElementFamily.N1E,
-                       domain.basix_cell(), 1))
+                       domain.basix_cell(), {degree}))
 
 k0 = fem.Constant(domain, default_scalar_type({k0_val}))
 
@@ -132,25 +127,26 @@ v = ufl.TestFunction(V)
 x = ufl.SpatialCoordinate(domain)
 # Localized current source: J = exp(-r²/sigma²) * e_x
 J = ufl.as_vector([
-    ufl.exp(-20.0 * ((x[0] - 0.5)**2 + (x[1] - 0.5)**2)),
-    0.0,
+    ufl.exp(-{J_a} * ((x[0] - {J_xc})**2 + (x[1] - {J_yc})**2)),
+    {J_y},
 ])
 a = (ufl.inner(ufl.curl(E), ufl.curl(v)) * ufl.dx
      - k0 * k0 * ufl.inner(E, v) * ufl.dx)
 L = ufl.inner(J, v) * ufl.dx
 
-# PEC: n × E = 0 on boundary (tangential component zero)
+# The tangential trace n × E on the boundary is prescribed (n × E = 0 is a perfect conductor)
 def boundary(x):
-    return (np.isclose(x[0], 0.0) | np.isclose(x[0], 1.0)
-            | np.isclose(x[1], 0.0) | np.isclose(x[1], 1.0))
+    return (np.isclose(x[0], 0.0) | np.isclose(x[0], {as_float(lx)})
+            | np.isclose(x[1], 0.0) | np.isclose(x[1], {as_float(ly)}))
 tdim = domain.topology.dim
 fdim = tdim - 1
 domain.topology.create_connectivity(fdim, tdim)
 boundary_facets = mesh.locate_entities_boundary(
     domain, fdim, boundary)
 dofs = fem.locate_dofs_topological(V, fdim, boundary_facets)
-bc = fem.dirichletbc(
-    fem.Function(V), dofs)  # zero by default
+E_bc = fem.Function(V)
+E_bc.interpolate(lambda x: (np.full(x.shape[1], {E_boundary_x}), np.full(x.shape[1], {E_boundary_y})))
+bc = fem.dirichletbc(E_bc, dofs)   # its tangential trace on these facets is the datum
 
 problem = LinearProblem(
     a, L, bcs=[bc],

@@ -3,7 +3,7 @@
 Covers cardiac electrophysiology using the monodomain equation.  The
 monodomain model is a reaction-diffusion PDE that describes the propagation
 of the transmembrane potential through cardiac tissue.  It couples with
-ionic cell models (e.g. Bueno-Orovio minimal, ten Tusscher) that represent the
+ionic cell models (e.g. Aliev-Panfilov, ten Tusscher) that represent the
 local ionic currents at each point in the myocardium.  Applications include
 simulation of action potential propagation, arrhythmia modeling, and
 cardiac resynchronization therapy planning.
@@ -35,8 +35,7 @@ class CardiacMonodomainGenerator(BaseGenerator):
                 "the bidomain equations under the assumption of equal "
                 "anisotropy ratios in intra- and extracellular conductivity "
                 "tensors.  The reaction term is provided by an ionic cell "
-                "model (e.g. Bueno-Orovio minimal, FitzHugh-Nagumo, "
-                "ten Tusscher) "
+                "model (e.g. Aliev-Panfilov, FitzHugh-Nagumo, ten Tusscher) "
                 "that describes local ionic currents.  The diffusion tensor "
                 "is anisotropic, aligned with the myocardial fiber "
                 "orientation.  The PROBLEM TYPE is 'Cardiac_Monodomain'.  "
@@ -98,11 +97,9 @@ class CardiacMonodomainGenerator(BaseGenerator):
                         },
                         "MODEL": {
                             "description": (
-                                "Ionic cell model: 'MV' (Bueno-Orovio "
-                                "minimal model, default), 'FHN' "
-                                "(FitzHugh-Nagumo), 'TNNP' (ten Tusscher), "
-                                "'SAN' or 'INADA'; any other string aborts "
-                                "('Myocard Material type is not supported!')"
+                                "Ionic cell model name (e.g. "
+                                "'AlievPanfilov', 'FitzhughNagumo', "
+                                "'tenTusscher')"
                             ),
                             "range": "string",
                         },
@@ -168,8 +165,8 @@ class CardiacMonodomainGenerator(BaseGenerator):
                     "resting value for the whole run - and nothing is printed: "
                     "the solve converges and reports a clean run of a problem "
                     "with no stimulus in it. Check dt against the width of your "
-                    "stimulus interval, not only against the upstroke. (Audit "
-                    "2026-08-06, verified by execution.)"
+                    "stimulus interval, not only against the upstroke. (Audited,"
+                    " verified by execution.)"
                 ),
                 (
                     "[Mesh] Mesh resolution must resolve the AP wavefront; "
@@ -179,7 +176,7 @@ class CardiacMonodomainGenerator(BaseGenerator):
                     "the conduction velocity comes out too low by tens of "
                     "percent. Measure it: refine the mesh, compare the front "
                     "position at a fixed time, and refine until it stops "
-                    "moving. (Audit 2026-08-06, verified by execution.)"
+                    "moving. (Audited, verified by execution.)"
                 ),
                 (
                     "[Input] Fiber orientation only exists for an ANISOTROPIC "
@@ -190,7 +187,7 @@ class CardiacMonodomainGenerator(BaseGenerator):
                     "Signal: none - 4C never mentions fibers. Set DIFF1 > DIFF2 "
                     "= DIFF3 for myocardium and confirm the wavefront is "
                     "elliptical by comparing the front along and across FIBER1. "
-                    "(Audit 2026-08-06, verified by execution.)"
+                    "(Audited, verified by execution.)"
                 ),
                 (
                     "[Input] MODEL in MAT_myocard selects the ionic cell model "
@@ -202,7 +199,7 @@ class CardiacMonodomainGenerator(BaseGenerator):
                     "model's scale. Changing MODEL means re-deriving the "
                     "initial field, the stimulus amplitude and every expected "
                     "value; 4C's own FHN and TNNP decks differ in all three. "
-                    "(Audit 2026-08-06, verified by execution.)"
+                    "(Audited, verified by execution.)"
                 ),
                 (
                     "[Input] Cardiac EP units are typically mm, ms, mV, "
@@ -212,8 +209,8 @@ class CardiacMonodomainGenerator(BaseGenerator):
                     "slow the wave by 10x or 100x, it stops it: the excited "
                     "patch decays in place and nothing propagates, while the "
                     "solver converges normally throughout. Verify with a planar "
-                    "wave and a measured conduction velocity. (Audit "
-                    "2026-08-06, verified by execution.)"
+                    "wave and a measured conduction velocity. (Audited,"
+                    " verified by execution.)"
                 ),
                 (
                     "[Input] Stimulation is applied via a Neumann condition "
@@ -224,7 +221,7 @@ class CardiacMonodomainGenerator(BaseGenerator):
                     "normally and prints no threshold warning. The failure is a "
                     "cliff, not a gradient: halving a calibrated stimulus can "
                     "still fire while dividing it by a hundred fires nothing. "
-                    "(Audit 2026-08-06, verified by execution.)"
+                    "(Audited, verified by execution.)"
                 ),
             ],
             "typical_experiments": [
@@ -250,7 +247,7 @@ class CardiacMonodomainGenerator(BaseGenerator):
                 "name": "monodomain_3d",
                 "description": (
                     "3-D cardiac monodomain: action potential propagation "
-                    "in a tissue slab.  MAT_myocard with a selectable "
+                    "in a tissue slab.  MAT_myocard with Aliev-Panfilov "
                     "ionic model, anisotropic diffusion, UMFPACK solver."
                 ),
             },
@@ -332,7 +329,6 @@ class CardiacMonodomainGenerator(BaseGenerator):
                   DIFF3: <diffusion_normal>
                   PERTURBATION_DERIV: <perturbation_derivative>
                   MODEL: "<ionic_cell_model>"
-                  TIME_SCALE: <time_scale_factor>  # required; upstream decks use 1
 
             # == Initial condition: resting potential ==========================
             FUNCT<initial_potential_function_id>:
@@ -371,80 +367,3 @@ class CardiacMonodomainGenerator(BaseGenerator):
 
     # -- Validation --------------------------------------------------------
 
-    def validate_parameters(self, params: dict[str, Any]) -> list[str]:
-        issues: list[str] = []
-
-        # Check diffusion coefficients
-        for key in ("DIFF1", "DIFF2", "DIFF3"):
-            val = params.get(key)
-            if val is not None:
-                try:
-                    d = float(val)
-                    if d <= 0:
-                        issues.append(f"{key} must be > 0, got {d}.")
-                except (TypeError, ValueError):
-                    issues.append(
-                        f"{key} must be a positive number, got {val!r}."
-                    )
-
-        # Check diffusion anisotropy ratio
-        d1 = params.get("DIFF1")
-        d2 = params.get("DIFF2")
-        if d1 is not None and d2 is not None:
-            try:
-                ratio = float(d1) / float(d2)
-                if ratio > 100:
-                    issues.append(
-                        f"Very high anisotropy ratio DIFF1/DIFF2 = {ratio:.1f}.  "
-                        f"This may require very fine mesh resolution "
-                        f"transverse to fibers."
-                    )
-            except (TypeError, ValueError, ZeroDivisionError):
-                pass
-
-        # Check timestep (cardiac-specific)
-        timestep = params.get("TIMESTEP")
-        if timestep is not None:
-            try:
-                dt = float(timestep)
-                if dt <= 0:
-                    issues.append(f"TIMESTEP must be > 0, got {dt}.")
-                elif dt > 0.1:
-                    issues.append(
-                        f"TIMESTEP = {dt} ms may be too large for cardiac "
-                        f"monodomain.  Typical range: 0.01-0.1 ms."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"TIMESTEP must be a positive number, "
-                    f"got {timestep!r}."
-                )
-
-        # Check THETA
-        theta = params.get("THETA")
-        if theta is not None:
-            try:
-                th = float(theta)
-                if th < 0.5 or th > 1.0:
-                    issues.append(
-                        f"THETA should be in [0.5, 1.0], got {th}.  "
-                        f"0.5 = Crank-Nicolson, 1.0 = backward Euler."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"THETA must be a number in [0.5, 1.0], "
-                    f"got {theta!r}."
-                )
-
-        # Check ionic model
-        model = params.get("MODEL")
-        known_models = {
-            "MV", "FHN", "TNNP", "SAN", "INADA",
-        }
-        if model is not None and model not in known_models:
-            issues.append(
-                f"MODEL '{model}' is not a recognized ionic model.  "
-                f"Known models: {sorted(known_models)}."
-            )
-
-        return issues

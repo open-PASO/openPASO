@@ -31,9 +31,8 @@ KNOWLEDGE = {
         "unconditionally stable. Signal: an explicit-Euler dolfinx "
         "Function update on a refined mesh reaches NaN within ~5-10 "
         "time steps when dt > 2/lambda_max; the same problem with the "
-        "bilinear form a = (T*v/dt + kappa*ufl.dot(ufl.grad(T), "
-        "ufl.grad(v)))*dx converges "
-        "smoothly to steady state. (Audit 2026-06-02.)",
+        "BilinearForm a = (T*v/dt + kappa*grad(T)*grad(v))*dx converges "
+        "smoothly to steady state. (Audited.)",
         "[Input] Insulated boundary is the NATURAL BC for "
         "-div(kappa*grad(T)) = f — do NOTHING (no dirichletbc, no "
         "Neumann line). Adding a dirichletbc with value=0 on an "
@@ -42,7 +41,7 @@ KNOWLEDGE = {
         "topologically insulated facet set pulls T_boundary to 0 — the "
         "XDMFFile output shows a steep dip near that edge instead of "
         "the expected zero-flux profile, and the integrated flux is "
-        "non-zero. (Audit 2026-06-02.)",
+        "non-zero. (Audited.)",
     ],
     "materials": {
         "conductivity": {"range": [0.01, 1000], "unit": "W/(m*K)"},
@@ -50,6 +49,9 @@ KNOWLEDGE = {
 }
 
 VARIANTS = ["2d_steady", "2d_transient", "rectangle"]
+
+
+from ..._placeholders import as_float, setting, value as _v
 
 
 def generate(variant: str, params: dict) -> str:
@@ -71,11 +73,14 @@ def _heat_2d_steady(params: dict) -> str:
     All parameter defaults are placeholders. The user/agent must set values
     appropriate to the specific problem being solved.
     """
-    k = params.get("conductivity", 1.0)
-    nx = params.get("nx", 32)
-    ny = params.get("ny", 32)
-    T_left = params.get("T_left", 100.0)
-    T_right = params.get("T_right", 0.0)
+    k = _v(params, "conductivity")
+    nx = _v(params, "nx")
+    ny = _v(params, "ny")
+    T_left = _v(params, "T_left")
+    T_right = _v(params, "T_right")
+    degree = _v(params, "degree")
+    source = _v(params, "source")
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # the rectangle [0, lx] x [0, ly]
     return f'''\
 """Steady heat conduction — FEniCSx/dolfinx
 Prescribed temperatures on left/right, insulated top/bottom.
@@ -86,14 +91,14 @@ from dolfinx.fem.petsc import LinearProblem
 import ufl
 import numpy as np
 
-domain = mesh.create_unit_square(MPI.COMM_WORLD, {nx}, {ny}, mesh.CellType.triangle)
-V = fem.functionspace(domain, ("Lagrange", 1))
+domain = mesh.create_rectangle(MPI.COMM_WORLD, [[0.0, 0.0], [{lx}, {ly}]], [{nx}, {ny}], mesh.CellType.triangle)
+V = fem.functionspace(domain, ("Lagrange", {degree}))
 
 def left(x):
     return np.isclose(x[0], 0.0)
 
 def right(x):
-    return np.isclose(x[0], 1.0)
+    return np.isclose(x[0], {as_float(lx)})
 
 tdim = domain.topology.dim
 fdim = tdim - 1
@@ -111,7 +116,7 @@ u = ufl.TrialFunction(V)
 v = ufl.TestFunction(V)
 k = fem.Constant(domain, default_scalar_type({k}))
 a = k * ufl.dot(ufl.grad(u), ufl.grad(v)) * ufl.dx
-L = fem.Constant(domain, default_scalar_type(0.0)) * v * ufl.dx
+L = fem.Constant(domain, default_scalar_type({source})) * v * ufl.dx
 
 problem = LinearProblem(a, L, bcs=[bc_left, bc_right],
                          petsc_options_prefix="solve", petsc_options={{"ksp_type": "preonly", "pc_type": "lu"}})
@@ -131,12 +136,16 @@ print(f"DOFs: {{V.dofmap.index_map.size_global}}")
 
 def _heat_2d_transient(params: dict) -> str:
     """FORMAT TEMPLATE: generates a runnable script. All parameter defaults are placeholders. The user/agent must set values appropriate to the specific problem being solved."""
-    nx = params.get("nx", 32)
-    ny = params.get("ny", 32)
-    conductivity = params.get("conductivity", 1.0)
-    n_steps = params.get("n_steps", 50)
-    dt = params.get("dt", 0.01)
-    T_hot = params.get("T_hot", 100.0)
+    nx = _v(params, "nx")
+    ny = _v(params, "ny")
+    conductivity = _v(params, "conductivity")
+    n_steps = _v(params, "n_steps")
+    dt = _v(params, "dt")
+    T_hot = _v(params, "T_hot")
+    degree = _v(params, "degree")
+    source = _v(params, "source")
+    T_init = _v(params, "T_init")                         # the initial temperature
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # the rectangle [0, lx] x [0, ly]
     return f'''\
 """Transient heat equation — backward Euler — FEniCSx/dolfinx
 dT/dt - kappa * laplacian(T) = f
@@ -149,8 +158,8 @@ import numpy as np
 from petsc4py import PETSc
 
 # Mesh
-domain = mesh.create_unit_square(MPI.COMM_WORLD, {nx}, {ny}, mesh.CellType.triangle)
-V = fem.functionspace(domain, ("Lagrange", 1))
+domain = mesh.create_rectangle(MPI.COMM_WORLD, [[0.0, 0.0], [{lx}, {ly}]], [{nx}, {ny}], mesh.CellType.triangle)
+V = fem.functionspace(domain, ("Lagrange", {degree}))
 tdim = domain.topology.dim
 fdim = tdim - 1
 domain.topology.create_connectivity(fdim, tdim)
@@ -166,11 +175,11 @@ bc = fem.dirichletbc(default_scalar_type({T_hot}), dofs_left, V)
 # Parameters
 kappa = fem.Constant(domain, default_scalar_type({conductivity}))
 dt = fem.Constant(domain, default_scalar_type({dt}))
-f_source = fem.Constant(domain, default_scalar_type(0.0))
+f_source = fem.Constant(domain, default_scalar_type({source}))
 
 # Solution functions
 T_n = fem.Function(V, name="T_prev")  # previous time step
-T_n.x.array[:] = 0.0  # initial condition: T=0
+T_n.x.array[:] = {T_init}  # initial condition: T={T_init:g}
 
 T_h = ufl.TrialFunction(V)
 v = ufl.TestFunction(V)
@@ -234,12 +243,14 @@ def _heat_rectangle(params: dict) -> str:
     All parameter defaults are placeholders. The user/agent must set values
     appropriate to the specific problem being solved.
     """
-    lx = params.get("lx", 2.0)
-    ly = params.get("ly", 1.0)
-    T_left = params.get("T_left", 100.0)
-    T_right = params.get("T_right", 0.0)
-    nx = params.get("nx", 64)
-    ny = params.get("ny", 32)
+    lx = _v(params, "lx")
+    ly = _v(params, "ly")
+    T_left = _v(params, "T_left")
+    T_right = _v(params, "T_right")
+    nx = _v(params, "nx")
+    ny = _v(params, "ny")
+    degree = _v(params, "degree")
+    source = _v(params, "source")
     return f'''\
 """Heat conduction on [{lx}x{ly}] rectangle — FEniCSx/dolfinx"""
 from mpi4py import MPI
@@ -251,7 +262,7 @@ import numpy as np
 domain = mesh.create_rectangle(
     MPI.COMM_WORLD, [[0, 0], [{lx}, {ly}]], [{nx}, {ny}], mesh.CellType.triangle
 )
-V = fem.functionspace(domain, ("Lagrange", 1))
+V = fem.functionspace(domain, ("Lagrange", {degree}))
 
 def left(x):
     return np.isclose(x[0], 0.0)
@@ -271,7 +282,7 @@ bc_right = fem.dirichletbc(default_scalar_type({T_right}), dofs_right, V)
 u = ufl.TrialFunction(V)
 v = ufl.TestFunction(V)
 a = ufl.dot(ufl.grad(u), ufl.grad(v)) * ufl.dx
-L = fem.Constant(domain, default_scalar_type(0.0)) * v * ufl.dx
+L = fem.Constant(domain, default_scalar_type({source})) * v * ufl.dx
 
 problem = LinearProblem(a, L, bcs=[bc_left, bc_right],
     petsc_options_prefix="solve", petsc_options={{"ksp_type": "preonly", "pc_type": "lu"}})

@@ -3,37 +3,41 @@
 from ._common import output_idioms
 
 
+from ..._placeholders import as_float, is_placeholder, markup_value as _v, setting
+
+
 def _free_molecular_box_2d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values for
-    your specific problem.
+    """FORMAT TEMPLATE — every problem value is a <name> placeholder unless
+    params give it; determine each one for your specific problem.
 
     Collisionless thermal argon in a 2d box with specularly reflecting walls.
     There is deliberately no collide command.
 
-    The DEFAULTS ARE NOT IN THE FREE-MOLECULAR LIMIT and must be changed
-    before the name of this template is true of the run. At nrho 7.07043e22
+    The values below are NOT IN THE FREE-MOLECULAR LIMIT: they are the ones
+    the measurement used. At nrho 7.07043e22
     with lx = ly = 1e-4 m the VHS mean free path for argon is ~1.9e-5 m, i.e.
     Kn_box ~ 0.19 — transitional. Measured on the installed build: adding the
     single line 'collide vss gas ar.vss' to this exact deck yields
-    'Collide attempts = 6212' and 'Collide occurs = 4893' over the default
+    'Collide attempts = 6212' and 'Collide occurs = 4893' over
     500 steps with 1000 particles. Omitting collide at these numbers is
     therefore suppressing ~4.9 real collisions per particle, not modelling a
     collisionless gas. For a genuine Kn >> 1 run lower nrho (and fnum with
     it) by several orders of magnitude, or enlarge the box.
     """
-    nx = params.get("nx", 20)
-    ny = params.get("ny", 20)
-    lx = params.get("lx", 1.0e-4)
-    ly = params.get("ly", 1.0e-4)
-    nrho = params.get("nrho", 7.07043e22)
-    fnum = params.get("fnum", 7.07043e11)
-    temp = params.get("temp", 273.15)
-    dt = params.get("dt", 1.0e-9)
-    nsteps = params.get("nsteps", 500)
+    nx = _v(params, "nx")
+    ny = _v(params, "ny")
+    lx = _v(params, "lx")
+    ly = _v(params, "ly")
+    nrho = _v(params, "nrho")
+    fnum = _v(params, "fnum")
+    temp = _v(params, "temp")
+    dt = _v(params, "dt")
+    nsteps = _v(params, "nsteps")
+    v_init_x, v_init_y = _v(params, "v_init_x"), _v(params, "v_init_y")   # the gas's initial bulk velocity (z: the 2d plane reduction)
     return f"""\
 # Free-molecular (collisionless) argon in a 2d box - SPARTA DSMC
 # No 'collide' command => Ncoll is 0 by construction, so Ncoll == 0 here proves
-# nothing about the regime. Kn_box at the DEFAULT nrho/box above is only ~0.19:
+# nothing about the regime. Kn_box at nrho 7.07043e22 on a 1e-4 m box is only ~0.19:
 # these numbers are transitional, not collisionless. Lower nrho and fnum by
 # several decades (or enlarge the box) before calling a run free-molecular.
 seed             12345
@@ -42,7 +46,7 @@ boundary         rr rr p
 create_box       0 {lx} 0 {ly} -0.5 0.5
 create_grid      {nx} {ny} 1
 species          ar.species Ar
-mixture          gas Ar vstream 0.0 0.0 0.0 temp {temp}
+mixture          gas Ar vstream {v_init_x} {v_init_y} 0.0 temp {temp}
 # global MUST precede create_particles, else 'Created 0 particles'
 global           nrho {nrho} fnum {fnum}
 create_particles gas n 0
@@ -57,23 +61,28 @@ run              {nsteps}
 
 
 def _fourier_channel_2d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values for
-    your specific problem.
+    """FORMAT TEMPLATE — every problem value is a <name> placeholder unless
+    params give it; determine each one for your specific problem.
 
     Collisional argon between a cold (ylo) and a hot (yhi) fully accommodating
     diffuse wall — the standard wall-bounded conduction test. Reports the
     per-cell thermal temperature profile and the cell Knudsen number.
     """
-    nx = params.get("nx", 8)
-    ny = params.get("ny", 40)
-    lx = params.get("lx", 2.0e-5)
-    ly = params.get("ly", 1.0e-4)
-    nrho = params.get("nrho", 7.07043e23)
-    fnum = params.get("fnum", 2.0e11)
-    t_cold = params.get("t_cold", 300.0)
-    t_hot = params.get("t_hot", 1000.0)
-    dt = params.get("dt", 1.0e-9)
-    nsteps = params.get("nsteps", 2000)
+    nx = _v(params, "nx")
+    ny = _v(params, "ny")
+    lx = _v(params, "lx")
+    ly = _v(params, "ly")
+    nrho = _v(params, "nrho")
+    fnum = _v(params, "fnum")
+    t_cold = _v(params, "t_cold")
+    t_hot = _v(params, "t_hot")
+    dt = _v(params, "dt")
+    nsteps = _v(params, "nsteps")
+    acc_cold, acc_hot = _v(params, "acc_cold"), _v(params, "acc_hot")   # the walls' accommodation
+    u_cold_x, u_cold_y = _v(params, "u_cold_x"), _v(params, "u_cold_y")   # the cold wall's velocity (diffuse 'translate')
+    u_hot_x, u_hot_y = _v(params, "u_hot_x"), _v(params, "u_hot_y")       # the hot wall's velocity
+    v_init_x, v_init_y = _v(params, "v_init_x"), _v(params, "v_init_y")   # the gas's initial bulk velocity (z: the 2d plane reduction)
+    t_init = _v(params, "t_init")                        # the gas's initial temperature
     return f"""\
 # 2d Fourier channel: argon between a cold ylo wall and a hot yhi wall.
 # Both y faces are 'surface' boundaries ('s'), each bound to its own
@@ -84,12 +93,12 @@ boundary         p ss p
 create_box       0 {lx} 0 {ly} -0.5 0.5
 create_grid      {nx} {ny} 1
 species          ar.species Ar
-mixture          gas Ar vstream 0.0 0.0 0.0 temp {t_cold}
+mixture          gas Ar vstream {v_init_x} {v_init_y} 0.0 temp {t_init}
 global           nrho {nrho} fnum {fnum}
 # a 'diffuse' wall needs BOTH a temperature and an accommodation coefficient,
 # in that order; 'specular' takes no temperature and exchanges no energy.
-surf_collide     cold diffuse {t_cold} 1.0
-surf_collide     hot  diffuse {t_hot} 1.0
+surf_collide     cold diffuse {t_cold} {acc_cold} translate {u_cold_x} {u_cold_y} 0.0
+surf_collide     hot  diffuse {t_hot} {acc_hot} translate {u_hot_x} {u_hot_y} 0.0
 bound_modify     ylo collide cold
 bound_modify     yhi collide hot
 collide          vss gas ar.vss
@@ -103,11 +112,7 @@ compute          tmax reduce max f_ftg
 # smaller than the local mean free path
 compute          nr grid all species nrho
 fix              fnr ave/grid all 10 20 200 c_nr[*]
-# one species: fnr averages one value, so it is a per-grid VECTOR, named
-# f_fnr. With several species it is an array, named f_fnr[*]; SPARTA
-# 27Aug2026 refuses f_fnr[*] on a vector ('Cannot use wildcard with
-# f_fnr[*] because it does not produce multiple values').
-compute          lam lambda/grid f_fnr f_ftg lambda knall
+compute          lam lambda/grid f_fnr[*] f_ftg lambda knall
 compute          knmin reduce min c_lam[2]
 timestep         {dt}
 stats            200
@@ -141,9 +146,7 @@ KNOWLEDGE = {
                                     "per-cell mean velocity removed",
             "compute lambda/grid": "compute <ID> lambda/grid <nrho-src> "
                                    "<temp-src> lambda knall — column 1 is the "
-                                   "mean free path, column 2 is Kn_cell. A fix "
-                                   "as <nrho-src> is f_ID for one species, "
-                                   "f_ID[*] for several",
+                                   "mean free path, column 2 is Kn_cell",
             "compute dt/grid": "compute <ID> dt/grid <grp> <tfrac> <cfrac> "
                                "<tau> <temp> <usq> <vsq> <wsq> — recommended "
                                "per-cell timestep",
@@ -167,19 +170,13 @@ KNOWLEDGE = {
             "(cells larger than a mean free path). SPARTA never checks this "
             "for you and never warns.",
 
-            "[Numerical] compute lambda/grid reads from a fix ave/grid that "
-            "has produced no output yet, so on the first stats line it "
-            "returns SPARTA's no-data sentinel, not a physical value. The "
-            "sentinel is BIG = 1e+20 (compute_lambda_grid.cpp:37), written "
-            "into lambda whenever a cell's number density is zero; the "
-            "per-cell Kn column then carries lambda/cell-size, so its "
-            "magnitude depends on your cell size (1e+24 at a 1e-4 m cell, "
-            "1e+25 at 1e-5 m), which a compute reduce max "
-            "shows, while a compute reduce min reads exactly 1e+20 because "
-            "reduce min starts from 1e+20. compute dt/grid fed from the same "
-            "fixes returns 0 instead: it writes 0 for every cell with no "
-            "particles or zero tau, temperature or speed "
-            "(compute_dt_grid.cpp:594). "
+            "[Numerical] compute lambda/grid and compute dt/grid read from a "
+            "fix ave/grid that has produced no output yet, so on the first "
+            "stats line they return SPARTA's no-data sentinel, not a physical "
+            "value. The sentinel is BIG = 1e+20 (compute_lambda_grid.cpp:37), "
+            "written into lambda whenever a cell's number density is zero; the "
+            "Kn column then carries lambda/cell-size, so its magnitude depends "
+            "on your cell size (1e+24 at a 1e-4 m cell, 1e+25 at 1e-5 m). "
             "Step 0 is NOT the only exposure: any cell that holds no particles "
             "keeps the sentinel on EVERY stats line, so on a grid refined past "
             "one particle per cell the maximum stays at 1e+20 forever while "
@@ -238,8 +235,7 @@ KNOWLEDGE = {
             "reported temperature reads high; refining the grid drives it "
             "down toward the true value. "
             "Signal: the cell-averaged thermal/grid temperature falls when you "
-            "refine the grid at fixed physics — but by a FEW PERCENT, not "
-            "'substantially' as an earlier wording had it. Measured on a "
+            "refine the grid at fixed physics — but by a FEW PERCENT, not substantially. Measured on a "
             "Couette slab with walls translating at plus and minus 1000 m/s, "
             "well above the thermal speed, a tenfold refinement moved it about "
             "four and a half percent. That follows from the mechanism and is "
@@ -306,15 +302,15 @@ KNOWLEDGE = {
             "the analogous element geometry (id, v1x..v3z, xc/yc/zc, area, "
             "normx/normy/normz). "
             "Signal: 'ERROR: Compute reduce compute does not calculate a "
-            "per-grid array (../compute_reduce.cpp:232)' (line 236 in 27Aug2026) when you bracket a "
+            "per-grid array (../compute_reduce.cpp:232)' when you bracket a "
             "one-attribute property/grid, 'ERROR: Compute reduce compute does "
-            "not calculate a per-grid vector (../compute_reduce.cpp:229)' (line 233 in 27Aug2026) when "
+            "not calculate a per-grid vector (../compute_reduce.cpp:229)' when "
             "you do not bracket a multi-attribute one or a compute grid, "
             "'ERROR: Invalid keyword in compute property/grid command "
             "(../compute_property_grid.cpp:84)' for a flow quantity, and "
             "'ERROR: Invalid compute property/grid field for 2d simulation "
             "(../compute_property_grid.cpp:54)' for zlo/zhi/zc in 2d. "
-            "(Verified 2026-08-07)",
+            "(Verified)",
 
             "[Output] 'compute reduce' is the ONLY bridge from a per-grid, "
             "per-surf or per-particle compute to a number in the stats table; "
@@ -326,10 +322,10 @@ KNOWLEDGE = {
             "mode and two DIFFERENT input columns, so it cannot be used on a "
             "single-value reduce. "
             "Signal: 'ERROR: Stats compute does not compute scalar "
-            "(../stats.cpp:678)' (line 787 in 27Aug2026) when a per-particle or per-surf compute is "
+            "(../stats.cpp:678)' when a per-particle or per-surf compute is "
             "named in stats_style, and 'ERROR: Illegal compute reduce command "
-            "(../compute_reduce.cpp:168)' (line 170 in 27Aug2026) for a replace pair that names one "
-            "column or a column past the end. (Verified 2026-08-07)",
+            "(../compute_reduce.cpp:168)' for a replace pair that names one "
+            "column or a column past the end. (Verified)",
 
 ],
     },

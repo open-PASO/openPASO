@@ -125,8 +125,7 @@ class LevelSetGenerator(BaseGenerator):
                     'against a reference solution. Note that some upstream '
                     'level-set decks are convection-DIFFUSION test cases whose '
                     'non-zero DIFFUSIVITY is intentional, so do not copy it '
-                    'blindly. (Audit 2026-06-02; corrected by execution '
-                    '2026-08-06.)'
+                    'blindly. (Verified by execution.)'
                 ),
                 (
                     '[Numerical] Reinitialisation is essential for long runs, or '
@@ -141,7 +140,7 @@ class LevelSetGenerator(BaseGenerator):
                     "'possible values: "
                     "EllipticEq|None|Signed_Distance_Function|Sussman'. Use "
                     'Signed_Distance_Function or EllipticEq exactly as spelled. '
-                    '(Audit 2026-06-02; corrected by execution 2026-08-06.)'
+                    '(Verified by execution.)'
                 ),
                 (
                     '[Input] VELOCITYFIELD in SCALAR TRANSPORT DYNAMIC must be '
@@ -153,8 +152,7 @@ class LevelSetGenerator(BaseGenerator):
                     'field given by a function not yet supported for level-set '
                     "problems' from 4C_levelset_dyn.cpp; 'Navier_Stokes' hits the "
                     'same throw. The run never reaches a time step, so there is no '
-                    'time-independent field to notice. (Audit 2026-06-02; corrected '
-                    'by execution 2026-08-06.)'
+                    'time-independent field to notice. (Verified by execution.)'
                 ),
                 (
                     '[Numerical] Stabilisation matters for advection-dominated '
@@ -166,7 +164,7 @@ class LevelSetGenerator(BaseGenerator):
                     'stabilised reference by well under the several percent usually '
                     'quoted for oscillations, so it can only be caught by comparing '
                     'against a reference rather than by eyeballing the field. '
-                    '(Audit 2026-06-02; corrected by execution 2026-08-06.)'
+                    '(Verified by execution.)'
                 ),
                 (
                     '[Input] The initial level-set field should be a signed '
@@ -177,8 +175,7 @@ class LevelSetGenerator(BaseGenerator):
                     'is not 1 produces nodal values scaled by that same wrong '
                     'gradient, and every interface-position result is off by the '
                     'corresponding factor. 4C prints no warning about the gradient '
-                    'or the missing signed-distance property. (Audit 2026-06-02; '
-                    'corrected by execution 2026-08-06.)'
+                    'or the missing signed-distance property. (Verified by execution.)'
                 ),
                 (
                     '[Numerical] Keep the time step small relative to element size '
@@ -190,8 +187,7 @@ class LevelSetGenerator(BaseGenerator):
                     'kind, while every pinned value ends up BELOW the reference. '
                     'The large step damps the profile rather than making it '
                     'oscillate, which is why only a step-size study or a reference '
-                    'solution exposes it. (Audit 2026-06-02; corrected by execution '
-                    '2026-08-06.)'
+                    'solution exposes it. (Verified by execution.)'
                 ),
             ],
             "typical_experiments": [
@@ -329,76 +325,3 @@ class LevelSetGenerator(BaseGenerator):
 
     # -- Validation --------------------------------------------------------
 
-    def validate_parameters(self, params: dict[str, Any]) -> list[str]:
-        issues: list[str] = []
-
-        # Check diffusivity
-        diffusivity = params.get("DIFFUSIVITY")
-        if diffusivity is not None:
-            try:
-                d = float(diffusivity)
-                if d < 0:
-                    issues.append(
-                        f"DIFFUSIVITY must be >= 0, got {d}."
-                    )
-                if d > 0:
-                    issues.append(
-                        f"DIFFUSIVITY = {d} > 0.  For standard level-set "
-                        f"advection, DIFFUSIVITY should be 0.  Non-zero "
-                        f"diffusion smears the interface."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"DIFFUSIVITY must be a non-negative number, "
-                    f"got {diffusivity!r}."
-                )
-
-        # Check reinitialization method
-        reinit = params.get("REINITIALIZATION")
-        if reinit is not None and reinit not in (
-            "Signed_Distance_Function", "Elliptic", "none"
-        ):
-            issues.append(
-                f"REINITIALIZATION must be 'Signed_Distance_Function', "
-                f"'Elliptic', or 'none', got {reinit!r}."
-            )
-
-        # Check velocity field
-        velfield = params.get("VELOCITYFIELD")
-        if velfield is not None and velfield not in (
-            "function", "Navier_Stokes", "zero"
-        ):
-            issues.append(
-                f"VELOCITYFIELD must be 'function', 'Navier_Stokes', or "
-                f"'zero', got {velfield!r}."
-            )
-
-        # Check TIMESTEP
-        timestep = params.get("TIMESTEP")
-        if timestep is not None:
-            try:
-                dt = float(timestep)
-                if dt <= 0:
-                    issues.append(
-                        f"TIMESTEP must be > 0, got {dt}."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"TIMESTEP must be a positive number, got {timestep!r}."
-                )
-
-        # Check CONVTOL
-        convtol = params.get("CONVTOL")
-        if convtol is not None:
-            try:
-                ct = float(convtol)
-                if ct <= 0:
-                    issues.append(
-                        f"CONVTOL must be > 0, got {ct}."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"CONVTOL must be a positive number, got {convtol!r}."
-                )
-
-        return issues

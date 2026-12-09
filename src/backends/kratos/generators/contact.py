@@ -1,5 +1,7 @@
 """Kratos contact mechanics generators and knowledge."""
 
+from ..._placeholders import value as _v
+
 
 def _contact_2d_kratos(params: dict) -> str:
     """REAL solve — 2D frictionless contact of an elastic block pressed onto
@@ -23,15 +25,16 @@ def _contact_2d_kratos(params: dict) -> str:
     contact nodes, and the max penetration — all physical, cross-checkable
     quantities, NOT an availability note.
     """
-    nx = params.get("nx", 20)
-    ny = params.get("ny", 10)
-    E = params.get("E", 1000.0)
-    nu = params.get("nu", 0.3)
-    lx = params.get("lx", 2.0)
-    ly = params.get("ly", 1.0)
-    gap = params.get("gap", 0.0)        # initial gap block-bottom to wall
-    pressure = params.get("pressure", 5.0)  # downward traction on top edge
-    penalty = params.get("penalty", 1.0e6)  # contact penalty stiffness
+    # every problem value from params, else its SET_<name> placeholder (no anchoring)
+    nx = _v(params, "nx")
+    ny = _v(params, "ny")
+    E = _v(params, "E")
+    nu = _v(params, "nu")
+    lx = _v(params, "lx")
+    ly = _v(params, "ly")
+    gap = _v(params, "gap")             # initial gap block-bottom to wall
+    pressure = _v(params, "pressure")   # downward traction on top edge
+    penalty = _v(params, "penalty")     # contact penalty stiffness
     mu = E / (2 * (1 + nu))
     lam = E * nu / ((1 + nu) * (1 - 2 * nu))
     return f'''\
@@ -242,7 +245,7 @@ KNOWLEDGE = {
                         "that literal at runtime — "
                         "from kratos/python/add_model_part_to_python.cpp:173; "
                         "appending 'Condition2D2N' lets the call succeed. "
-                        "(Verified empirically 2026-06-01 — Tier-2 fixture "
+                        "(Verified empirically — fixture "
                         "contact_condition_naming_with_shape_suffix in "
                         "scripts/tier2_fixtures/kratos/.)",
                         '[Integration] Contact surfaces must be defined as SubModelParts containing Conditions of a Mortar contact type — not Elements. Mixing Element / Condition types on a contact SubModelPart triggers obscure assembly errors. '

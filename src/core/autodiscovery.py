@@ -55,21 +55,47 @@ class ProbeResult:
 # ── Python solver probes ─────────────────────────────────────
 
 
+# SETTING (decides no verdict): how long the probe of one pip package may take before it is reported not found, with
+# the reason in its details (a report of rediscover_backends, read by no check)
+_PIP_PROBE_TIMEOUT_S = 120
+
+
 def _probe_pip_package(name: str, import_name: str, backend: str,
                        install_cmd: str) -> ProbeResult:
-    """Check if a Python package is importable in the current venv."""
+    """Check if a Python package is importable in the current venv: in a CHILD of this interpreter, never in this
+    process (12 Nov 2026). Imported here, dune.fem initialised Open MPI in the server's own process, as a singleton
+    that writes its launcher variables (OMPI_*, PMIX_*) into the process environment; every child started afterwards
+    inherited them, and an MPICH-built code then refused to start MPI ("launcher not compatible with PMI1 client",
+    measured: FEniCSx's availability probe, and with it the interpreter a prepared side's brief names). The version
+    is read as before: the top-level module's __version__, else VERSION, else 'unknown'."""
+    # the version on a line of its own, tagged: a package may print at import and at exit (Kratos: its banner, and
+    # "Deregistering KratosMultiphysics" after the last line of the script)
+    script = (f"m = __import__({import_name!r})\n"
+              "print('OPENPASO_PROBE_VERSION=' + str(getattr(m, '__version__', getattr(m, 'VERSION', 'unknown'))))\n")
     try:
-        mod = __import__(import_name)
-        version = getattr(mod, "__version__", getattr(mod, "VERSION", "unknown"))
+        r = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True,
+                           timeout=_PIP_PROBE_TIMEOUT_S, stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        return ProbeResult(backend=backend, found=False, confidence="not_found", install_hint=install_cmd,
+                           details={"probe_error": f"importing {import_name} did not end within "
+                                                   f"{_PIP_PROBE_TIMEOUT_S} s"})
+    except OSError as exc:
+        return ProbeResult(backend=backend, found=False, confidence="not_found", install_hint=install_cmd,
+                           details={"probe_error": f"the probe could not start ({exc})"})
+    tagged = [ln.strip()[len("OPENPASO_PROBE_VERSION="):] for ln in (r.stdout or "").splitlines()
+              if ln.strip().startswith("OPENPASO_PROBE_VERSION=")]
+    if r.returncode == 0 and tagged:
         return ProbeResult(
             backend=backend, found=True, confidence="definite",
-            location=sys.executable, version=str(version),
+            location=sys.executable, version=tagged[-1],
         )
-    except ImportError:
-        return ProbeResult(
-            backend=backend, found=False, confidence="not_found",
-            install_hint=install_cmd,
-        )
+    err = (r.stderr or "").strip().splitlines()
+    return ProbeResult(
+        backend=backend, found=False, confidence="not_found",
+        install_hint=install_cmd,
+        **({} if any("ModuleNotFoundError" in e or "ImportError" in e for e in err[-3:]) else
+           {"details": {"probe_error": (err[-1] if err else f"exit code {r.returncode}")[:300]}}),
+    )
 
 
 def _probe_conda_env(env_name_hints: list[str], import_name: str,
@@ -167,19 +193,6 @@ def _probe_binary(name: str, backend: str, search_patterns: list[str],
     )
 
 
-def _probe_backend_finder(backend: str, module: str, function: str) -> Optional[ProbeResult]:
-    """What the backend's own finder returns, as a probe result (None if nothing)."""
-    try:
-        import importlib
-        found = getattr(importlib.import_module(module), function)()
-    except Exception:  # noqa: BLE001 -- a finder that cannot run found nothing
-        return None
-    if not found:
-        return None
-    return ProbeResult(backend=backend, found=True, confidence="definite",
-                       location=str(found), details={"source": f"resolver:{function}"})
-
-
 def _probe_source_root(backend: str, env_var: str,
                        search_patterns: list[str]) -> Optional[dict]:
     """Check for source code root (developer mode)."""
@@ -271,7 +284,7 @@ def discover_backends() -> list[ProbeResult]:
         results.append(fenics_conda or fenics_pip)
 
     # Binary solvers
-    fourc_result = _probe_binary(
+    results.append(_probe_binary(
         "4C", "fourc",
         search_patterns=[
             "~/4C/build/4C",
@@ -285,19 +298,7 @@ def discover_backends() -> list[ProbeResult]:
             *(str(d / sub) for d in _desktop_dirs()
               for sub in ("4C/build/4C", "4C-src/4C/build/4C")),
         ],
-    )
-    # The backends' own finders know more places than these lists (FOURC_ROOT,
-    # a Spack build); ask them before reporting "not found", the way the
-    # deal.II probe below does, so this tool and discover agree.
-    if not fourc_result.found:
-        fourc_result = _probe_backend_finder("fourc", "backends.fourc.backend",
-                                             "_find_fourc_binary") or fourc_result
-    results.append(fourc_result)
-    sparta_result = _probe_binary("spa_serial", "sparta", search_patterns=[])
-    if not sparta_result.found:
-        sparta_result = _probe_backend_finder("sparta", "backends.sparta.backend",
-                                              "_find_sparta_binary") or sparta_result
-    results.append(sparta_result)
+    ))
     # deal.II is often installed via conda-forge (env layout
     # ~/miniconda3/envs/<env>/include/deal.II/), but the
     # _probe_binary helper only walks hardcoded paths. Probe

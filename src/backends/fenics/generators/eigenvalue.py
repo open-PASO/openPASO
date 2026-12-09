@@ -22,73 +22,80 @@ KNOWLEDGE = {
         "M the mass matrix. Used for vibration modes, buckling loads and "
         "waveguide modes."
     ),
+    # Settings of the served snippet below (not problem values): the bounds of its checks decide only whether
+    # the snippet stops on its own self-check (a refusal of that run), never a verdict on an agent's result.
+    # Its problem values are named placeholders SET_<name> (D7, batch 10G item 3); set to
+    # its worked case, it prints what it printed before.
     "minimal_working_example": (
-        "# COMPLETE runnable script. Dirichlet Laplacian eigenmodes on the\n"
-        "# unit square. Verified by executing it on dolfinx 0.10.0 /\n"
-        "# slepc4py 3.24.3.\n"
-        "from mpi4py import MPI\n"
-        "from dolfinx import mesh, fem, default_scalar_type\n"
-        "from dolfinx.fem.petsc import assemble_matrix\n"
-        "from slepc4py import SLEPc\n"
-        "import ufl\n"
-        "import numpy as np\n"
-        "\n"
-        "N_EIGS = 5\n"
-        "domain = mesh.create_unit_square(MPI.COMM_WORLD, 32, 32,\n"
-        "                                 mesh.CellType.triangle)\n"
-        "tdim = domain.topology.dim\n"
-        "fdim = tdim - 1\n"
-        "domain.topology.create_connectivity(fdim, tdim)\n"
-        "V = fem.functionspace(domain, ('Lagrange', 1))\n"
-        "\n"
-        "def boundary(x):\n"
-        "    return (np.isclose(x[0], 0) | np.isclose(x[0], 1)\n"
-        "            | np.isclose(x[1], 0) | np.isclose(x[1], 1))\n"
-        "facets = mesh.locate_entities_boundary(domain, fdim, boundary)\n"
-        "bc = fem.dirichletbc(default_scalar_type(0),\n"
-        "                     fem.locate_dofs_topological(V, fdim, facets), V)\n"
-        "\n"
-        "u = ufl.TrialFunction(V)\n"
-        "v = ufl.TestFunction(V)\n"
-        "a = fem.form(ufl.dot(ufl.grad(u), ufl.grad(v)) * ufl.dx)\n"
-        "m = fem.form(u * v * ufl.dx)\n"
-        "\n"
-        "A = assemble_matrix(a, bcs=[bc])          # diag defaults to 1\n"
-        "A.assemble()\n"
-        "M = assemble_matrix(m, bcs=[bc], diag=0.0)\n"
-        "M.assemble()\n"
-        "\n"
-        "eps = SLEPc.EPS().create(MPI.COMM_WORLD)\n"
-        "eps.setOperators(A, M)\n"
-        "eps.setProblemType(SLEPc.EPS.ProblemType.GHEP)\n"
-        "eps.setType(SLEPc.EPS.Type.KRYLOVSCHUR)\n"
-        "eps.setDimensions(N_EIGS, max(4 * N_EIGS, 20))\n"
-        "eps.setTolerances(tol=1e-9, max_it=2000)\n"
-        "eps.getST().setType(SLEPc.ST.Type.SINVERT)\n"
-        "eps.setWhichEigenpairs(SLEPc.EPS.Which.TARGET_MAGNITUDE)\n"
-        "eps.setTarget(0.0)\n"
-        "eps.solve()\n"
-        "\n"
-        "n_conv = eps.getConverged()\n"
-        "if n_conv < N_EIGS:\n"
-        "    raise RuntimeError(f'converged {n_conv} of {N_EIGS}, '\n"
-        "                       f'reason {eps.getConvergedReason()}')\n"
-        "xr, xi = A.createVecs()\n"
-        "Ax = A.createVecLeft()\n"
-        "Mx = A.createVecLeft()\n"
-        "eigenvalues, residuals = [], []\n"
-        "for i in range(N_EIGS):\n"
-        "    lam = eps.getEigenvalue(i).real\n"
-        "    eps.getEigenvector(i, xr, xi)\n"
-        "    A.mult(xr, Ax)\n"
-        "    M.mult(xr, Mx)\n"
-        "    Ax.axpy(-lam, Mx)          # residual A x - lambda M x\n"
-        "    eigenvalues.append(lam)\n"
-        "    residuals.append(Ax.norm() / max(xr.norm(), 1e-300))\n"
-        "if max(residuals) > 1e-6 or any(l <= 0 for l in eigenvalues):\n"
-        "    raise RuntimeError(f'bad eigenpairs: {eigenvalues} {residuals}')\n"
-        "print('eigenvalues:', eigenvalues)\n"
-        "print('max residual:', max(residuals))\n"
+        ('# COMPLETE script. Dirichlet Laplacian eigenmodes on a rectangle.\n'
+         '# Verified by executing it on dolfinx 0.10.0 / slepc4py 3.24.3.\n'
+         '# Its problem values are named placeholders SET_<name>: set each one for your problem, then run it\n'
+         '# (a placeholder left unset stops it with a NameError that names it).\n'
+         'from mpi4py import MPI\n'
+         'from dolfinx import mesh, fem, default_scalar_type\n'
+         'from dolfinx.fem.petsc import assemble_matrix\n'
+         'from slepc4py import SLEPc\n'
+         'import ufl\n'
+         'import numpy as np\n'
+         '\n'
+         'N_EIGS = SET_n_eigenvalues\n'
+         'domain = mesh.create_rectangle(MPI.COMM_WORLD, [[0.0, 0.0], [SET_lx, SET_ly]],\n'
+         '                               [SET_nx, SET_nx], mesh.CellType.triangle)\n'
+         'tdim = domain.topology.dim\n'
+         'fdim = tdim - 1\n'
+         'domain.topology.create_connectivity(fdim, tdim)\n'
+         "V = fem.functionspace(domain, ('Lagrange', SET_degree))\n"
+         '\n'
+         'def boundary(x):\n'
+         '    return (np.isclose(x[0], 0) | np.isclose(x[0], SET_lx)\n'
+         '            | np.isclose(x[1], 0) | np.isclose(x[1], SET_ly))\n'
+         'facets = mesh.locate_entities_boundary(domain, fdim, boundary)\n'
+         'bc = fem.dirichletbc(default_scalar_type(0),\n'
+         '                     fem.locate_dofs_topological(V, fdim, facets), V)\n'
+         '\n'
+         'u = ufl.TrialFunction(V)\n'
+         'v = ufl.TestFunction(V)\n'
+         'a = fem.form(ufl.dot(ufl.grad(u), ufl.grad(v)) * ufl.dx)\n'
+         'm = fem.form(u * v * ufl.dx)\n'
+         '\n'
+         'A = assemble_matrix(a, bcs=[bc])          # diag defaults to 1\n'
+         'A.assemble()\n'
+         'M = assemble_matrix(m, bcs=[bc], diag=0.0)\n'
+         'M.assemble()\n'
+         '\n'
+         'eps = SLEPc.EPS().create(MPI.COMM_WORLD)\n'
+         'eps.setOperators(A, M)\n'
+         'eps.setProblemType(SLEPc.EPS.ProblemType.GHEP)\n'
+         'eps.setType(SLEPc.EPS.Type.KRYLOVSCHUR)\n'
+         'eps.setDimensions(N_EIGS, max(4 * N_EIGS, 20))\n'
+         'eps.setTolerances(tol=1e-9, max_it=2000)\n'
+         'eps.getST().setType(SLEPc.ST.Type.SINVERT)\n'
+         'eps.setWhichEigenpairs(SLEPc.EPS.Which.TARGET_MAGNITUDE)\n'
+         'eps.setTarget(0.0)\n'
+         'eps.solve()\n'
+         '\n'
+         'n_conv = eps.getConverged()\n'
+         'if n_conv < N_EIGS:\n'
+         "    raise RuntimeError(f'converged {n_conv} of {N_EIGS}, '\n"
+         "                       f'reason {eps.getConvergedReason()}')\n"
+         'xr, xi = A.createVecs()\n'
+         'Ax = A.createVecLeft()\n'
+         'Mx = A.createVecLeft()\n'
+         'eigenvalues, residuals = [], []\n'
+         'for i in range(N_EIGS):\n'
+         '    lam = eps.getEigenvalue(i).real\n'
+         '    eps.getEigenvector(i, xr, xi)\n'
+         '    A.mult(xr, Ax)\n'
+         '    M.mult(xr, Mx)\n'
+         '    Ax.axpy(-lam, Mx)          # residual A x - lambda M x\n'
+         '    eigenvalues.append(lam)\n'
+         '    residuals.append(Ax.norm() / max(xr.norm(), 1e-300))\n'
+         '# SETTING: 1e-6 is the relative eigen-residual above which this example stops; it decides only that stop,\n'
+         '# never a verdict.\n'
+         'if max(residuals) > 1e-6 or any(l <= 0 for l in eigenvalues):\n'
+         "    raise RuntimeError(f'bad eigenpairs: {eigenvalues} {residuals}')\n"
+         "print('eigenvalues:', eigenvalues)\n"
+         "print('max residual:', max(residuals))\n")
     ),
     "function_space": {
         "REQUIRED": "V = fem.functionspace(domain, ('Lagrange', degree))",
@@ -206,7 +213,7 @@ KNOWLEDGE = {
         "within round-off (1.0000000000003, 1.0000000000031) and the "
         "physical fundamental appears only in third place. Correct recipe: "
         "assemble M with bcs=[bc], diag=0.0 AND switch the spectral "
-        "transform to SINVERT. (Verified by execution 2026-08-03, "
+        "transform to SINVERT. (Verified by execution on "
         "dolfinx 0.10.0 / slepc4py 3.24.3, Lagrange degree 1/2/3 on "
         "triangles and degree 1 on quadrilaterals.)",
         "[Numerical] diag=0.0 on the mass matrix REQUIRES shift-and-invert. "
@@ -219,9 +226,7 @@ KNOWLEDGE = {
         "-> MatLUFactorNumeric_SeqAIJ, and reaching Python as 'SystemError: "
         "<cyfunction EPS.solve at 0x...> returned a result with an exception "
         "set'. Adding eps.getST().setType(SLEPc.ST.Type.SINVERT) makes the "
-        "same run succeed. (Verified by execution 2026-08-03 — this "
-        "corrects an earlier catalog claim that diag=0.0 works out of the "
-        "box.)",
+        "same run succeed. (Verified by execution: diag=0.0 does not work out of the box.)",
         "[Numerical] Assembling M with bcs=[] (no BC at all) does NOT give "
         "the constrained discrete spectrum when M is the CONSISTENT mass "
         "matrix: its boundary-interior blocks are non-zero, so it is a "
@@ -236,36 +241,35 @@ KNOWLEDGE = {
         "SCOPE: with a mass-LUMPED M the boundary-interior blocks vanish and "
         "bcs=[] is exact, but the constrained modes then reappear at "
         "lambda = 1/M_ii and interleave with the physical spectrum. "
-        "diag=0.0 + SINVERT is correct in both cases. (Verified by execution "
-        "2026-08-03 against a dense scipy eigensolve of the interior block — "
-        "this corrects an earlier catalog claim that bcs=[] is a clean "
-        "recipe.)",
+        "diag=0.0 + SINVERT is correct in both cases. (Verified by execution"
+        " against a dense scipy eigensolve of the interior block : bcs=[] is not a clean recipe.)",
         "[API] dolfinx 0.10's assemble_matrix takes `diag`, not `diagonal`. "
         "Signal: TypeError: assemble_matrix() got an unexpected keyword "
         "argument 'diagonal'. The 0.10 signature is (a, bcs=None, diag=1, "
-        "constants=None, coeffs=None, kind=None). (Verified by execution "
-        "2026-08-03.)",
+        "constants=None, coeffs=None, kind=None). (Verified by execution.)",
         "[Numerical] eps.setOperators(A) alone solves the STANDARD problem "
         "A x = lambda x, not the physical generalised one. Signal: the "
         "returned eigenvalues track the mesh spacing instead of converging "
         "to mesh-independent values under refinement; setOperators(A, M) "
-        "restores mesh-independent limits. (Verified by execution "
-        "2026-08-03.)",
+        "restores mesh-independent limits. (Verified by execution.)",
         "[Integration] slepc4py is a package separate from petsc4py and can "
         "be missing. Signal: `from slepc4py import SLEPc` raises "
         "ModuleNotFoundError: No module named 'slepc4py'. On the reference "
         "install it is present (slepc4py 3.24.3) and SLEPc.EPS resolves. "
-        "(Verified by execution 2026-08-03.)",
+        "(Verified by execution.)",
         "[Numerical] Always verify eigenpairs by their own residual rather "
         "than by the return code. Signal: a script that only checks the exit "
         "status reports spurious constraint modes as physical eigenvalues; "
         "computing ||A x - lambda M x|| / ||x|| for each returned pair, and "
         "requiring lambda > 0 for a Dirichlet Laplacian, catches it without "
-        "any reference solution. (Verified by execution 2026-08-03.)",
+        "any reference solution. (Verified by execution.)",
     ],
 }
 
 VARIANTS = ["2d"]
+
+
+from ..._placeholders import as_float, is_placeholder, setting, value as _v
 
 
 def generate(variant: str, params: dict) -> str:
@@ -285,11 +289,15 @@ def _eigenvalue_2d(params: dict) -> str:
     All parameter defaults are placeholders. The user/agent must set values
     appropriate to the specific problem being solved.
     """
-    nx = params.get("nx", 32)
-    n_eigs = params.get("n_eigenvalues", 5)
-    degree = params.get("degree", 1)
+    nx = _v(params, "nx")
+    n_eigs = _v(params, "n_eigenvalues")                 # number of eigenpairs the problem asks for
+    # Settings in the text below (not problem values): SLEPc's tol 1e-9 and max_it 2000; the generated script
+    # stops when an eigenpair residual exceeds 1e-6 or an eigenvalue is not positive (a refusal of that run,
+    # never a verdict).
+    degree = _v(params, "degree")
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # the rectangle [0, lx] x [0, ly]
     return f'''\
-"""Eigenvalue problem: Laplace on [0,1]² — FEniCSx + SLEPc
+"""Eigenvalue problem: Laplace on [0,{lx}] x [0,{ly}] — FEniCSx + SLEPc
 
 Generalised problem A x = lambda M x with homogeneous Dirichlet BCs.
 
@@ -312,14 +320,14 @@ import ufl
 import numpy as np
 import json
 
-domain = mesh.create_unit_square(MPI.COMM_WORLD, {nx}, {nx}, mesh.CellType.triangle)
+domain = mesh.create_rectangle(MPI.COMM_WORLD, [[0.0, 0.0], [{lx}, {ly}]], [{nx}, {nx}], mesh.CellType.triangle)
 tdim = domain.topology.dim
 fdim = tdim - 1
 domain.topology.create_connectivity(fdim, tdim)
 
 V = fem.functionspace(domain, ("Lagrange", {degree}))
 def boundary(x):
-    return np.isclose(x[0], 0) | np.isclose(x[0], 1) | np.isclose(x[1], 0) | np.isclose(x[1], 1)
+    return np.isclose(x[0], 0) | np.isclose(x[0], {lx}) | np.isclose(x[1], 0) | np.isclose(x[1], {ly})
 bc_facets = mesh.locate_entities_boundary(domain, fdim, boundary)
 bc = fem.dirichletbc(default_scalar_type(0),
     fem.locate_dofs_topological(V, fdim, bc_facets), V)
@@ -380,6 +388,8 @@ for i in range(n_eigs):
 
 # ---- physical checks (NOT the return code) -------------------------------
 max_res = max(residuals)
+# SETTING: 1e-6 is the relative eigen-residual ||A x - lam M x|| / ||x|| above which this script stops; it decides
+# only that stop, never a verdict.
 if not np.isfinite(max_res) or max_res > 1e-6:
     raise RuntimeError(f"eigenpair residual too large: {{residuals}}")
 if any(lam <= 0.0 for lam in eigenvalues):

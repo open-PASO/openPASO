@@ -1,6 +1,8 @@
+# Settings kept as written (not problem values; each decides how 4C solves, never the problem): NONLINITER Newton; LIFTDRAG and RESTARTEVERY (output); THETA 1 (One-Step-Theta with theta = 1: backward Euler; theta = 1/2 would be Crank-Nicolson, Crank & Nicolson 1947); the TOL_* entries (the Newton stops); STABTYPE edge_based with EOS_PRES, EOS_CONV_STREAM, EOS_DIV and PRES_KRYLOV_2Dz (the edge-based stabilization's form); VOLUME_GAUSS_POINTS_BY (how cut cells are integrated); VISC_STAB_HK, MASS_CONSERVATION_*, GHOST_PENALTY_* and IS_PSEUDO_2D (the cut-cell stabilization's form); SOLVER 1 UMFPACK (a direct solve).
+# Structure, not problem values: DESIGN VOL DIRICH holds the z-velocity in the volume: the pseudo-2-D setting, not data; FUNCT1 is not referenced by any condition; the named VOLUME entity selects the generated fluid box; INITIALFIELD field_by_function with STARTFUNCNO 3 names the FUNCT that holds the initial velocity and pressure (values).
 TITLE:
   - "XFEM fluid: incompressible flow on a fixed background mesh cut by an"
-  - "implicitly (level-set) described circular interface. Neumann traction is"
+  - "implicitly (level-set) described interface. Neumann traction is"
   - "imposed on the embedded interface with inflow stabilisation."
 PROBLEM TYPE:
   PROBLEMTYPE: "Fluid_XFEM"
@@ -12,9 +14,11 @@ FLUID DYNAMIC:
   NONLINITER: Newton
   LIFTDRAG: true
   RESTARTEVERY: 100
-  NUMSTEP: 3
-  TIMESTEP: 0.1
-  MAXTIME: 0.3
+  NUMSTEP: <number_of_steps>
+  TIMESTEP: <timestep>
+  MAXTIME: <end_time>
+  INITIALFIELD: "field_by_function"
+  STARTFUNCNO: 3
   THETA: 1
 FLUID DYNAMIC/NONLINEAR SOLVER TOLERANCES:
   TOL_VEL_RES: 1e-08
@@ -44,17 +48,25 @@ XFLUID DYNAMIC/STABILIZATION:
 MATERIALS:
   - MAT: 1
     MAT_fluid:
-      DYNVISCOSITY: 0.1
-      DENSITY: 10
-      GAMMA: 1
-# FUNCT2 is the level-set field: phi(x,y) = x^2 + y^2 - 0.0625, i.e. a circle
-# of radius 0.25 centred at the origin. Edit this to move/resize the interface.
+      DYNVISCOSITY: <fluid_dynviscosity>
+      DENSITY: <fluid_density>
+      GAMMA: <fluid_gamma>
+# FUNCT2 is the level-set field phi(x, y, z, t): the interface is its zero isoline.
 FUNCT1:
   - COMPONENT: 0
     SYMBOLIC_FUNCTION_OF_SPACE_TIME: "1"
 FUNCT2:
   - COMPONENT: 0
-    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "x*x+y*y-0.0625"
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<level_set_field>"
+FUNCT3:
+  - COMPONENT: 0
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_velocity_x>"
+  - COMPONENT: 1
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_velocity_y>"
+  - COMPONENT: 2
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_velocity_z>"
+  - COMPONENT: 3
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_pressure>"
 DESIGN VOL DIRICH CONDITIONS:
   - E: 1
     NUMDOF: 4
@@ -69,16 +81,16 @@ DESIGN XFEM LEVELSET NEUMANN VOL CONDITIONS:
     COMPLEMENTARY: false
     NUMDOF: 6
     ONOFF: [1, 1, 1, 1, 1, 1]
-    VAL: [-5, -5, 0, 0, 0, 0]
+    VAL: [<interface_traction_1>, <interface_traction_2>, <interface_traction_3>, <interface_traction_4>, <interface_traction_5>, <interface_traction_6>]
     FUNCT: [0, 0, 0, 0, 0, 0]
     INFLOW_STAB: true
 DVOL-NODE TOPOLOGY:
   - "VOLUME fluid DVOL 1"
 FLUID DOMAIN:
-  bottom_corner_point: [-0.5, -0.5, -0.03]
-  top_corner_point: [0.5, 0.5, 0.03]
-  subdivisions: [16, 16, 1]
-  rotation_angle: [0, 0, 0]
+  bottom_corner_point: <fluid_box_bottom_corner>
+  top_corner_point: <fluid_box_top_corner>
+  subdivisions: <fluid_box_subdivisions>
+  rotation_angle: <fluid_box_rotation>
   elements:
     FLUID:
       HEX8:

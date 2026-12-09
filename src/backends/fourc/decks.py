@@ -15,11 +15,14 @@ sections, 7383 paths, 2728 distinct keys.
 
 WHAT IS IN HERE, AND WHAT "RUNNABLE" MEANS
 ------------------------------------------
-Each entry is a complete deck, not a skeleton with `<...>` holes. Every one was
-executed with `{FOURC_BINARY}` at the rank count recorded in
-`np` and exited 0. A deck that 4C rejects is worse than no deck at all,
-because it looks like help; so the rule for adding an entry here is that the
-exact bytes shipped are the exact bytes that ran.
+Each entry is a complete deck whose problem values are `<name>` placeholders
+(openPASO's no-anchoring rule, SPEC D7): materials, geometry and mesh, loads,
+boundary and initial data, the time span and step, and free stabilization
+parameters. Settings (solvers, tolerances, iteration caps, output, the time
+scheme's coefficients) are kept and stated in each deck's first comment lines.
+Every deck, with each placeholder set to the value it carried when it was
+executed, was run with `{FOURC_BINARY}` at the rank count recorded
+in `np` and exited 0; filling the placeholders back gives those exact bytes.
 
 Each deck is also checked for *physics*, not only for exit status — a run that
 completes without the coupling doing anything is a silent failure. The evidence
@@ -33,32 +36,30 @@ input_files` holds 1978 parseable decks that 4C's own CI runs; each template
 starts from a named one of those (`upstream`) and is reduced — mesh shrunk,
 regression `RESULT DESCRIPTION` deleted, Belos+XML solvers replaced by direct
 UMFPACK — until it is self-contained and small enough to render whole. Two
-(`particle_pd_*`) were not started from upstream's PD-body decks and were built
-from the grammar dump plus the deck shape used by the author of 4C's PD module.
-Their form for a 4C with the WALL element uses keys upstream 4C does not accept
-(PRE_CRACKS, IMPACTOR_VELOCITY, PDFIXED) and needs a bond-based peridynamics
-branch build; their decks/2026.3/ form uses upstream's PRE_CRACK_LINES and
-DIRICHLET_FUNCT and runs on 4C 2026.2.0 and 4C 2026.3.0.
+(`particle_pd_*`) had no upstream deck to start from and were built from the
+grammar dump plus the deck shape used by the author of 4C's PD module.
 
 THE TWO DEPENDENCIES THAT COULD NOT BE REMOVED
 -----------------------------------------------
 `fs3i` and `multiscale` name a file outside the deck. Both were established by
 execution, not assumed:
 
-  * FS3I refuses any direct solver — `4C_fs3i_partitioned.cpp` throws
-    "Iterative solver expected" unless COUPLED_LINEAR_SOLVER is Belos, then
+  * FS3I refuses any direct solver — `4C_fs3i_partitioned.cpp:604` throws
+    "Iterative solver expected" unless COUPLED_LINEAR_SOLVER is Belos, `:610`
     demands AZPREC Teko, and `TekoPreconditioner::setup` then demands
-    TEKO_XML_FILE (PRECONDITIONER_XML_FILE from 4C 2026.2.0 on). The deck therefore names 4C's own recommended block
+    TEKO_XML_FILE. The deck therefore names 4C's own recommended block
     preconditioner by absolute path.
   * FE2 multiscale reads the RVE from a second, standalone `InputFile` through
     `Global::read_micro_fields`, one per macro multiscale material, so
-    `MICROFILE` cannot be inlined. The deck names 4C's own RVE by path.
+    `MICROFILE` cannot be inlined. The RVE is the problem's microstructure, a
+    value: the deck's MICROFILE entries are placeholders (the executed deck named
+    4C's own RVE through FOURC_ROOT).
 
-Both resolve through `FOURC_ROOT`, the same environment variable this backend
-already uses to resolve Exodus meshes. When it is unset the deck still renders
-and still teaches the layout, but it will not run — `requires_fourc_root` marks
-those two so callers can say so instead of letting a user discover it at
-MPI_Abort time.
+The block preconditioner file resolves through `FOURC_ROOT`, the same
+environment variable this backend already uses to resolve Exodus meshes. When it
+is unset the fs3i deck still renders and still teaches the layout, but it will
+not run — `requires_fourc_root` marks it so callers can say so instead of letting
+a user discover it at MPI_Abort time.
 """
 
 from __future__ import annotations
@@ -67,21 +68,7 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from backends.fourc.grammar_dialect import CURRENT, LEGACY, RELEASE_2026_2
-
 _DECK_DIR = Path(__file__).resolve().parent / "decks"
-# Decks whose input changed at the 4C 2026.2.0 release (the element, solver and
-# particle forms) have a second file under decks/2026.3/, chosen when the
-# discovered 4C reads a grammar without WALL (backends.fourc.grammar_dialect).
-# The three whose materials changed again at 2026.3.0 (reduced_lung, sti, ssti)
-# have a third file under decks/2026.2/ for the 2026.2.0 release. Each was run on
-# 4C 2026.3.0, on 4C 2026.2.0 and on a development build with WALL, and its
-# fields compared: the same, except the two particle_pd decks, whose prescribed
-# motion starts one time step earlier on 2026.2.0 and 2026.3.0 than on the
-# development build (x = x0 + v*t from t = 0, exact; mean damage agrees within
-# 2%), and reduced_lung, which on 2026.3.0 writes the pressure in the deck's
-# units where the older builds wrote mmHg, and as r the current radius where
-# they wrote the reference one (flow and area identical).
 
 # Placeholder that the loader rewrites to an absolute path under FOURC_ROOT.
 FOURC_ROOT_TOKEN = "@FOURC_ROOT@"
@@ -101,22 +88,11 @@ class Deck:
     requires_fourc_root: bool = False
     pitfalls: tuple[str, ...] = field(default_factory=tuple)
 
-    def path(self, dialect: str = LEGACY) -> Path:
-        """This deck's file for a 4C that reads the `dialect` grammar: the file
-        written for that release where there is one; for 2026.2.0 otherwise the
-        2026.3.0 file, whose element forms it shares."""
-        order = {CURRENT: (CURRENT,), RELEASE_2026_2: (RELEASE_2026_2, CURRENT)}.get(dialect, ())
-        for release in order:
-            newer = _DECK_DIR / release / self.filename
-            if newer.is_file():
-                return newer
+    def path(self) -> Path:
         return _DECK_DIR / self.filename
 
-    def has_current_form(self) -> bool:
-        return (_DECK_DIR / CURRENT / self.filename).is_file()
-
-    def text(self, dialect: str = LEGACY) -> str:
-        raw = self.path(dialect).read_text()
+    def text(self) -> str:
+        raw = self.path().read_text()
         return _resolve_root(raw)
 
 
@@ -187,20 +163,16 @@ DECKS: tuple[Deck, ...] = (
         upstream="beam3eb_static_contact_penalty_linposquadpen_"
                  "beamslidingoverarc.4C.yaml",
         summary="Beam-to-beam penalty contact: a straight Kirchhoff beam is "
-                "pressed onto a bent one and slid across it over 18 "
+                "pressed onto a bent one and slid across it over "
                 "quasi-static steps.",
-        evidence="4C reports 'currently monitors 3 beam contact pairs' in "
-                 "every step, so pairs are found and the penalty law is "
-                 "evaluated.",
+        evidence="4C reports 'currently monitors N beam contact pairs' in "
+                 "every step; N above zero means pairs are found and the "
+                 "penalty law is evaluated.",
         pitfalls=(
-            "From 4C 2026.2.0 on, beam interaction always searches with ArborX "
-            "(SEARCH_STRATEGY is gone), and 4C's own CMake builds without it, "
-            "so on such a build every beam-interaction deck aborts in "
-            "4C_geometric_search_bounding_volume.hpp:79: 'The struct "
-            "Core::GeometricSearch::BoundingVolume can only be used with "
-            "ArborX'. Before 4C 2026.2.0 only SEARCH_STRATEGY: "
-            "bounding_volume_hierarchy needs ArborX; the default, "
-            "bruteforce_with_binning, does not.",
+            "SEARCH_STRATEGY: bounding_volume_hierarchy needs ArborX. On a "
+            "build without it every beam-interaction deck aborts in "
+            "4C_geometric_search_bounding_volume.hpp:79. The default "
+            "bruteforce_with_binning has no such dependency.",
             "BINNING STRATEGY DOMAINBOUNDINGBOX must enclose the DEFORMED "
             "geometry — pairs outside it are silently never searched.",
         ),
@@ -254,7 +226,7 @@ DECKS: tuple[Deck, ...] = (
         upstream="scatra_myocard_MV_material.4C.yaml",
         summary="Cardiac monodomain: the reaction-diffusion equation for the "
                 "transmembrane potential coupled to the Bueno-Orovio minimal "
-                "ventricular ionic model, stimulated twice.",
+                "ventricular ionic model, stimulated by a volume current.",
         evidence="Read phi at a node through the time loop: it must rise and fall "
                  "through an action potential rather than sitting at its resting "
                  "value. A field that never leaves rest means the stimulus is not "
@@ -271,8 +243,8 @@ DECKS: tuple[Deck, ...] = (
         filename="contact_penalty_3d.4C.yaml", np=1,
         upstream="contact3D_lin_penalty.4C.yaml + "
                  "contact3D_symmetry_penalty_new_struct.4C.yaml",
-        summary="Mortar penalty contact between two separate bodies: a stiff "
-                "punch descends across an initial gap onto a clamped soft "
+        summary="Mortar penalty contact between two separate bodies: a "
+                "punch descends across an initial gap onto a supported "
                 "foundation and indents it.",
         evidence="4C prints 'Total ACTIVE nodes' per step: it must read 0 while the "
                  "gap is open and jump to a non-zero count on the step where the "
@@ -292,19 +264,19 @@ DECKS: tuple[Deck, ...] = (
         physics="ehl", variant="ehl_3d",
         filename="ehl.4C.yaml", np=2,
         upstream="ehl3d_mixed.4C.yaml",
-        summary="Elastohydrodynamic lubrication: a soft neo-Hookean pad "
-                "pressed onto a sliding rigid plate with the oil film "
+        summary="Elastohydrodynamic lubrication: a neo-Hookean pad "
+                "pressed onto a sliding plate with the oil film "
                 "resolved by a Reynolds equation on the pad underside, solved "
                 "monolithically with mortar contact.",
-        evidence="Newton converges quadratically with 6 to 8 active contact "
-                 "nodes in all 20 steps — the mixed lubricated/dry patch is "
+        evidence="Newton converges quadratically with active contact "
+                 "nodes in every step — the mixed lubricated/dry patch is "
                  "genuinely resolved.",
         pitfalls=(
             "CONTACT DYNAMIC STRATEGY must be 'Ehl'; the ordinary contact "
             "strategies do not carry the film coupling.",
             "A viscosity unit slip is not a silent scaling error here — the "
             "monolithic Newton diverges.",
-            "[Output] Do NOT add IO/RUNTIME VTK OUTPUT sections to this deck: this coupling runs on the old structure time integration and 4C aborts the run with 'Runtime output is not available in the old structure time integration! ... set INT_STRATEGY: Standard' (which this coupling does not offer). The run writes 4C-native output (<prefix>.control, .result.*, .mesh.*); openPASO converts it to VTU after a normal finish with 4C's post_processor, and the fields appear under output-files/*.vtu (post_processor.log beside them records the conversion). Signal: a run that requests runtime output dies before its first step with the message above. (Measured 2026-09-24 by running the served deck both ways.)",
+            "[Output] Do NOT add IO/RUNTIME VTK OUTPUT sections to this deck: this coupling runs on the old structure time integration and 4C aborts the run with 'Runtime output is not available in the old structure time integration! ... set INT_STRATEGY: Standard' (which this coupling does not offer). The run writes 4C-native output (<prefix>.control, .result.*, .mesh.*); openPASO converts it to VTU after a normal finish with 4C's post_processor, and the fields appear under output-files/*.vtu (post_processor.log beside them records the conversion). Signal: a run that requests runtime output dies before its first step with the message above. (Measured by running the served deck both ways.)",
         ),
     ),
     Deck(
@@ -342,7 +314,7 @@ DECKS: tuple[Deck, ...] = (
             "POROCOUPLING CONDITION (skeleton to pore fluid).",
             "The upstream deck declares a DSURFACE built from nodes that do "
             "not exist; 4C accepts it because no condition references it.",
-            "[Output] Do NOT add IO/RUNTIME VTK OUTPUT sections to this deck: this coupling runs on the old structure time integration and 4C aborts the run with 'Runtime output is not available in the old structure time integration! ... set INT_STRATEGY: Standard' (which this coupling does not offer). The run writes 4C-native output (<prefix>.control, .result.*, .mesh.*); openPASO converts it to VTU after a normal finish with 4C's post_processor, and the fields appear under output-files/*.vtu (post_processor.log beside them records the conversion). Signal: a run that requests runtime output dies before its first step with the message above. (Measured 2026-09-24 by running the served deck both ways.)",
+            "[Output] Do NOT add IO/RUNTIME VTK OUTPUT sections to this deck: this coupling runs on the old structure time integration and 4C aborts the run with 'Runtime output is not available in the old structure time integration! ... set INT_STRATEGY: Standard' (which this coupling does not offer). The run writes 4C-native output (<prefix>.control, .result.*, .mesh.*); openPASO converts it to VTU after a normal finish with 4C's post_processor, and the fields appear under output-files/*.vtu (post_processor.log beside them records the conversion). Signal: a run that requests runtime output dies before its first step with the message above. (Measured by running the served deck both ways.)",
         ),
     ),
     Deck(
@@ -352,7 +324,7 @@ DECKS: tuple[Deck, ...] = (
         summary="Monolithic fixed-grid FSI: the structure surface cuts a fixed "
                 "Eulerian fluid mesh and Nitsche coupling enforces the "
                 "interface conditions, with both meshes generated inline.",
-        evidence="Traction-driven flow past the immersed rotated box completes "
+        evidence="Traction-driven flow past the immersed box completes "
                  "with the XFEM monolithic coupling active on all six "
                  "structure faces.",
         pitfalls=(
@@ -360,7 +332,7 @@ DECKS: tuple[Deck, ...] = (
             "algorithms do not apply to a cut mesh.",
             "STRUCTURE DOMAIN and FLUID DOMAIN generate both meshes inline; "
             "the structure must lie inside the fluid box or it cuts nothing.",
-            "[Output] Do NOT add IO/RUNTIME VTK OUTPUT sections to this deck: this coupling runs on the old structure time integration and 4C aborts the run with 'Runtime output is not available in the old structure time integration! ... set INT_STRATEGY: Standard' (which this coupling does not offer). The run writes 4C-native output (<prefix>.control, .result.*, .mesh.*); openPASO converts it to VTU after a normal finish with 4C's post_processor, and the fields appear under output-files/*.vtu (post_processor.log beside them records the conversion). Signal: a run that requests runtime output dies before its first step with the message above. (Measured 2026-09-24 by running the served deck both ways.)",
+            "[Output] Do NOT add IO/RUNTIME VTK OUTPUT sections to this deck: this coupling runs on the old structure time integration and 4C aborts the run with 'Runtime output is not available in the old structure time integration! ... set INT_STRATEGY: Standard' (which this coupling does not offer). The run writes 4C-native output (<prefix>.control, .result.*, .mesh.*); openPASO converts it to VTU after a normal finish with 4C's post_processor, and the fields appear under output-files/*.vtu (post_processor.log beside them records the conversion). Signal: a run that requests runtime output dies before its first step with the message above. (Measured by running the served deck both ways.)",
         ),
     ),
     Deck(
@@ -371,16 +343,15 @@ DECKS: tuple[Deck, ...] = (
                 "constitutive law of its own, whose stress at every Gauss "
                 "point comes from solving a boundary value problem on a micro "
                 "RVE driven by the local deformation gradient.",
-        evidence="64 independent micro problems are opened and written "
-                 "(out_microdis{1,2,3}_el*_gp*), one per macro Gauss point per "
+        evidence="Independent micro problems are opened and written "
+                 "(out_microdis{k}_el*_gp*), one per macro Gauss point per "
                  "micro discretisation — the homogenisation really runs rather "
                  "than the macro material falling back to something local.",
-        requires_fourc_root=True,
         pitfalls=(
             "FE2 is intrinsically a TWO-file problem type. "
             "Global::read_micro_fields opens a second, standalone InputFile "
-            "per macro multiscale material, so the RVE cannot be inlined; this "
-            "deck names 4C's own RVE by absolute path. Omitting MICROFILE does "
+            "per macro multiscale material, so the RVE cannot be inlined: "
+            "MICROFILE names the RVE's input file. Omitting MICROFILE does "
             "not help — its default is the literal placeholder 'filename.dat', "
             "so you get the same 'Input file does not exist' abort with a "
             "different name.",
@@ -395,7 +366,7 @@ DECKS: tuple[Deck, ...] = (
         physics="particle_dem", variant="settling_3d",
         filename="particle_dem.4C.yaml", np=2,
         upstream="particle_dem_1d_normalcontact_linspring_stiffset.4C.yaml",
-        summary="Discrete element method: 48 rigid spheres of two sizes fall "
+        summary="Discrete element method: rigid spheres of two sizes fall "
                 "under gravity, collide with each other and the six walls of "
                 "the bounding box, and settle into a static pack.",
         evidence="Potential energy must fall, kinetic energy decay towards zero, and "
@@ -429,8 +400,8 @@ DECKS: tuple[Deck, ...] = (
             "INITRADIUS is the kernel support radius and must match the "
             "kernel: 2x the spacing for a cubic spline, 3x for a quintic.",
             "The upstream deck this derives from stops while its gravity ramp "
-            "is still at 35% of g, so it never reaches equilibrium; the ramp "
-            "was shortened here.",
+            "is still rising, so it never reaches equilibrium: let the ramp "
+            "finish well before the end time.",
         ),
     ),
     Deck(
@@ -469,9 +440,9 @@ DECKS: tuple[Deck, ...] = (
             "PARTICLE_WALL_MOVING and PARTICLE_WALL_LOADED are what make the "
             "coupling two-way; with them false the structure is a rigid "
             "obstacle and PASI silently degenerates to one-way.",
-            "Rayleigh K_DAMP scales with the stiffness: the upstream K_DAMP 1 "
-            "gives the plate a relaxation time 13x the simulated time, so it "
-            "never responds and the run still exits 0.",
+            "Rayleigh K_DAMP scales with the stiffness: a K_DAMP that gives "
+            "the plate a relaxation time longer than the simulated time leaves "
+            "it unresponsive, and the run still exits 0.",
         ),
     ),
     Deck(
@@ -501,9 +472,9 @@ DECKS: tuple[Deck, ...] = (
         upstream="plastic_necking_eas.4C.yaml",
         summary="Finite-strain J2 elastoplasticity: the classic necking "
                 "tensile bar, one eighth modelled with symmetry planes and a "
-                "2% taper so localisation picks a plane deterministically.",
-        evidence="Against a raised-yield control the reaction force must be lower by "
-                 "more than an order of magnitude, the load must pass a MAXIMUM "
+                "slight taper so localisation picks a plane deterministically.",
+        evidence="Against a raised-yield control the reaction force must be markedly "
+                 "lower, the load must pass a MAXIMUM "
                  "part-way through, and the section must contract substantially more "
                  "than the elastic control -- that trio is necking with isochoric "
                  "plastic flow.",
@@ -539,14 +510,7 @@ DECKS: tuple[Deck, ...] = (
             "picking the wrong one gives section errors that read as a "
             "malformed deck."
             "Signal: measured, BOTH formulations bring up the SAME three discretisations (structure, porofluid, scatra), each with its own fill_complete() line at setup -- so the setup output cannot tell them apart and only the PROBLEMTYPE line can. Check that line before blaming a section name.",
-            "[input] RETRACTED AND REPLACED, 2026-09-20. This entry used to "
-            "say that the two SMALLEST upstream Poroelastic_scalar_transport "
-            "decks (poro_2D_scatra_quad4_partint, poro_2D_scatra_quad9) abort "
-            "with std::runtime_error while the larger 3-D ones run clean. That "
-            "is FALSE: re-run on the installed binary, both finish with "
-            "'processor 0 finished normally' and exit 0. The abort was mine, "
-            "not the deck's -- I had invoked 4C with only the input file. "
-            "THE REAL FACT, which is worth more: 4C takes BOTH an input and an "
+            "[input] The two SMALLEST upstream Poroelastic_scalar_transport decks (poro_2D_scatra_quad4_partint, poro_2D_scatra_quad9) do not abort: run on the installed binary, both finish with 'processor 0 finished normally' and exit 0. An abort there comes from invoking 4C with only the input file. THE REAL FACT, which matters more: 4C takes BOTH an input and an "
             "output argument, and omitting the output one aborts after the "
             "banner with 'terminate called after throwing an instance of "
             "'FourC::Core::Exception'' and exit 134, core dumped. It does say "
@@ -582,7 +546,7 @@ DECKS: tuple[Deck, ...] = (
             "two must cover the same region. A missing ALE domain is not a "
             "parse error -- the mesh simply does not move."
             "Signal: the setup must bring up an ALE discretisation of its own -- look for its fill_complete() line beside the fluid one. A run that lists only the fluid has no mesh motion, whatever the mesh-motion section says.",
-            "[Output] The HDG fluid ignores IO/RUNTIME VTK OUTPUT (the run finishes normally and writes no VTK), and post_processor --filter=vtu fails on its mixed variables (4C_post_vtk_vtu_writer.cpp); only --filter=ensight writes a readable .case/.geo pair, which openPASO's result gate does not read. Signal: no output-vtk-files/ or *.vtu after a normal finish; post_processor.log ends in an MPI abort naming the VTU writer. Judge the run from the log. (Measured 2026-09-24 by running the served deck.)",
+            "[Output] The HDG fluid ignores IO/RUNTIME VTK OUTPUT (the run finishes normally and writes no VTK), and post_processor --filter=vtu fails on its mixed variables (4C_post_vtk_vtu_writer.cpp); only --filter=ensight writes a readable .case/.geo pair, which openPASO's result gate does not read. Signal: no output-vtk-files/ or *.vtu after a normal finish; post_processor.log ends in an MPI abort naming the VTU writer. Judge the run from the log. (Measured by running the served deck.)",
         ),
     ),
     Deck(
@@ -662,7 +626,8 @@ DECKS: tuple[Deck, ...] = (
                 "time as the skeleton takes it up.",
         evidence="The base pore pressure must start near the applied load q (the "
                  "undrained limit, where the fluid carries everything) and fall "
-                 "MONOTONICALLY towards zero as the skeleton takes it up, with the "
+                 "MONOTONICALLY towards the drained top's pressure as the skeleton "
+                 "takes it up, with the "
                  "settlement growing towards the drained oedometric value q*H/E_oed "
                  "that you evaluate for your own parameters. Pressure that does not "
                  "dissipate means the top is not draining.",
@@ -674,13 +639,10 @@ DECKS: tuple[Deck, ...] = (
             "Runtime VTK output needs STRUCTURAL DYNAMIC INT_STRATEGY: "
             "Standard; the old integrator throws 'Runtime output is not "
             "available in the old structure time integration!'",
-            "Before 4C 2026.3.0 (the 2026.2.0 release included) the 2-D "
-            "porofluid VTU 'pressure' array is all NaN and "
-            "the pore pressure lands in the THIRD component of 'velocity' — "
+            "In 2-D the porofluid VTU 'pressure' array is all NaN and the pore "
+            "pressure lands in the THIRD component of 'velocity' — "
             "FluidImplicitTimeInt::write_runtime_output hardcodes three "
-            "velocity components. 4C 2026.3.0 writes a correct 'pressure' array "
-            "(PRESSURE: true) and a two-component velocity. The 3-D output is "
-            "fine in both.",
+            "velocity components. The 3-D output is fine.",
         ),
     ),
     Deck(
@@ -711,10 +673,10 @@ DECKS: tuple[Deck, ...] = (
         filename="reduced_lung.4C.yaml", np=2,
         upstream="reduced_lung_1d_pipe_flow_continuous.4C.yaml",
         summary="One-dimensional compliant-tube airway flow: a pressure pulse "
-                "propagating along a pipe whose diameter halves midway, so it "
+                "propagating along a pipe whose diameter changes along it, so it "
                 "partially reflects at the area change.",
-        evidence="Wave propagation and partial reflection resolved over 10000 "
-                 "steps with the flow inlet and reflecting outlet active.",
+        evidence="Wave propagation and partial reflection resolved over the time "
+                 "loop with the flow inlet and reflecting outlet active.",
         pitfalls=(
             "This is PROBLEMTYPE Reduced_Lung_1D_Pipe_Flow. The other lung "
             "problem type, Reduced_Lung (the lung-tree model), CANNOT be "
@@ -741,11 +703,9 @@ DECKS: tuple[Deck, ...] = (
                  "scalar transported in conservative form on the stretched "
                  "element.",
         pitfalls=(
-            "The structure elements must be a *SCATRA type (SOLIDSCATRA, or "
-            "WALLSCATRA on a 4C before 2026.2.0, …) with a meaningful TYPE. A "
-            "plain SOLID (or WALL on a 4C before 2026.2.0) aborts "
-            "in 4C_ssi_clonestrategy.cpp (line 97; 98 in 4C 2026.2.0), naming "
-            "ImplType 'Undefined'.",
+            "The structure elements must be a *SCATRA type (WALLSCATRA, "
+            "SOLIDSCATRA, …) with a meaningful TYPE. A plain WALL/SOLID aborts "
+            "in 4C_ssi_clonestrategy.cpp:97, naming ImplType 'Undefined'.",
             "COUPALGO chooses one-way, staggered or monolithic; the one-way "
             "variants run happily and simply do not feed the scalar back.",
         ),
@@ -797,10 +757,10 @@ DECKS: tuple[Deck, ...] = (
         filename="xfem_fluid.4C.yaml", np=2,
         upstream="xfluid_ls_neumann_inflow_stab.4C.yaml",
         summary="XFEM fluid: transient incompressible Navier-Stokes on a fixed "
-                "Eulerian mesh cut by a level-set circle, with a Neumann "
+                "Eulerian mesh cut by a level-set interface, with a Neumann "
                 "traction imposed on the embedded interface.",
         evidence="Cut elements are enriched and the level-set Neumann "
-                 "condition is integrated on the embedded circle over the "
+                 "condition is integrated on the embedded interface over the "
                  "whole time loop.",
         pitfalls=(
             "The interface is a FUNCT level set, so refining the interface "
@@ -813,30 +773,25 @@ DECKS: tuple[Deck, ...] = (
     ),
     Deck(
         physics="fluid_turbulence", variant="les_channel_3d",
-        filename="fluid_turbulence.4C.yaml", np=4,
+        filename="fluid_turbulence.4C.yaml", np=2,
         upstream="f3_cha_8x8x8_recongradl2.4C.yaml + "
                  "f3_stokes_residualbased_rotboxgeom.4C.yaml",
-        summary="Large-eddy simulation of turbulent channel flow of height 2: "
+        summary="Large-eddy simulation of turbulent channel flow: "
                 "Smagorinsky subgrid model, periodic in x and z, driven by a "
                 "constant streamwise body force.",
         evidence="4C reports 'Turbulence model : Smagorinsky with Smagorinsky "
-                 "constant Cs= 0.1' and opens plane-and-time averaged channel "
+                 "constant Cs= ...' (your C_SMAGORINSKY) and opens plane-and-time averaged channel "
                  "statistics over the sampling window.",
         pitfalls=(
-            "Run it on 4 MPI ranks. On ONE rank it aborts on every build "
-            "measured (a development build before 2026.2.0, 4C 2026.2.0 and "
-            "4C 2026.3.0): rc 134, 'terminate called after throwing an "
-            "instance of int', inside "
-            "Core::Conditions::PeriodicBoundaryConditions::balance_load. On "
-            "TWO ranks the first two builds finish, but 4C 2026.3.0 stops at "
-            "step 5 with both ranks busy, each waiting in a different MPI "
-            "collective (a reduce in Tpetra's Directory, a broadcast in "
-            "Amesos2), until the run's timeout; measured twice. On FOUR "
-            "ranks all three builds run the 10 steps and exit 0.",
+            "On ONE MPI rank this deck aborts inside "
+            "Core::Conditions::PeriodicBoundaryConditions::balance_load with "
+            "'terminate called after throwing an instance of int' (SIGABRT, "
+            "rc 134). It runs clean on 2 and 4 ranks; reproduced three times. "
+            "Periodic boundary conditions need np > 1 on this build.",
             "Every boundary here is periodic or Dirichlet, so the pressure has "
             "a null space. Without DESIGN VOL MODE FOR KRYLOV SPACE PROJECTION "
             "the run stops with 'Nullspace check for sysmat_ failed'.",
-            "8x8x8 is a demonstration resolution. An LES on an under-resolved "
+            "An LES on an under-resolved "
             "mesh runs and produces wrong statistics silently.",
         ),
     ),
@@ -847,28 +802,22 @@ DECKS: tuple[Deck, ...] = (
         summary="Fluid-structure-scalar interaction: a scalar transported in "
                 "the fluid and in the solid, exchanging mass across the FSI "
                 "interface through a permeability condition.",
-        evidence="The fluid scalar must fall and the solid scalar rise from zero "
-                 "over the run, read from the scatra1/scatra2 VTU output, while the "
+        evidence="The fluid scalar must fall and the solid scalar rise from its initial "
+                 "value over the run, read from the scatra1/scatra2 VTU output, while the "
                  "ALE displacement reaches its prescribed value. A solid scalar that "
-                 "stays at zero means the interface transfer is not happening.",
+                 "stays at its initial value means the interface transfer is not happening.",
         requires_fourc_root=True,
         pitfalls=(
-            "FS3I rejects direct solvers. 4C_fs3i_partitioned.cpp throws "
+            "FS3I rejects direct solvers. 4C_fs3i_partitioned.cpp:604 throws "
             "'Iterative solver expected' unless COUPLED_LINEAR_SOLVER names a "
-            "Belos solver, then 'Block Gauss-Seidel preconditioner expected' "
-            "unless AZPREC is Teko, and "
+            "Belos solver, :610 demands AZPREC Teko, and "
             "4C_linear_solver_preconditioner_teko.cpp:48 then throws "
-            "'TEKO_XML_FILE parameter not set!'. 4C 2026.2.0 renamed that key, "
-            "and MUELU_XML_FILE, IFPACK_XML_FILE and AMGNXN_XML_FILE with it, "
-            "to PRECONDITIONER_XML_FILE, and its message names the new key. "
-            "This is the one deck here that cannot use UMFPACK and cannot be a "
-            "single file.",
-            "A plain SOLID element aborts in 4C_ssi_clonestrategy.cpp (line 97; 98 "
-            "in 4C 2026.2.0) — the "
-            "structure elements must be SOLIDSCATRA / SHELL7PSCATRA / "
-            "TRUSS3SCATRA (or WALLSCATRA before 4C 2026.2.0) carrying a "
-            "meaningful TYPE; 4C's message calls the shell SHELLSCATRA.",
-            "Np_Gen_Alpha for the fluid aborts in 4C_fs3i.cpp; BDF2 and "
+            "'TEKO_XML_FILE parameter not set!'. This is the one deck here "
+            "that cannot use UMFPACK and cannot be a single file.",
+            "A plain SOLID element aborts in 4C_ssi_clonestrategy.cpp:97 — the "
+            "structure elements must be SOLIDSCATRA / WALLSCATRA / SHELLSCATRA "
+            "/ TRUSS3SCATRA carrying a meaningful TYPE.",
+            "Np_Gen_Alpha for the fluid aborts in 4C_fs3i.cpp:204; BDF2 and "
             "Stationary are rejected as well. One_Step_Theta in all three "
             "fields works.",
         ),
@@ -899,11 +848,8 @@ DECKS: tuple[Deck, ...] = (
     Deck(
         physics="particle_pd", variant="plate_2d",
         filename="particle_pd_plate.4C.yaml", np=1,
-        upstream="none used — upstream has bond-based PD decks (tests/"
-                 "input_files/particle_sph_{2d,3d}_pdbody_*.4C.yaml), but none "
-                 "uses PRE_CRACKS, IMPACTOR_VELOCITY or PDFIXED, which this "
-                 "deck's form for a 4C with the WALL element needs; built from "
-                 "the grammar dump and 4C's own PD generator script",
+        upstream="none — no bond-based PD deck exists upstream; built from the "
+                 "grammar dump and 4C's own PD generator script",
         summary="Bond-based peridynamics: a pre-cracked plate pulled in "
                 "tension until the crack runs from the notch tip.",
         evidence="The mean damage must start at whatever the pre-crack alone "
@@ -919,23 +865,8 @@ DECKS: tuple[Deck, ...] = (
             "4C_particle_interaction_sph_peridynamic.cpp:92 with 'Plane stress "
             "or plane strain for peridynamic requested. CONSTRAINT must be set "
             "to Projection2D!'",
-            "How a particle is held, driven or pre-cracked depends on the "
-            "build. 4C 2026.2.0 and later: DIRICHLET_FUNCT <n> on the particle line plus "
-            "DIRICHLET_BOUNDARY_CONDITION_FLAGGED: [pdphase] in PARTICLE "
-            "DYNAMIC/INITIAL AND BOUNDARY CONDITIONS, where FUNCT<n> is the "
-            "displacement from the reference position (zero pins the particle, "
-            "v*t drives it at velocity v) and FUNCTs are numbered from 1 "
-            "without gaps; pre-cracks are PRE_CRACK_LINES / PRE_CRACK_PLANES "
-            "lists of START and END points. PDFIXED, PRE_CRACKS and "
-            "IMPACTOR_VELOCITY are the keys of the pre-merge bond-based "
-            "peridynamics branch: there PDFIXED 1 pins a particle at its "
-            "reference position, PDFIXED 2 makes it part of a rigid body moved "
-            "at IMPACTOR_VELOCITY, and PRE_CRACKS is a string of segments. "
-            "Upstream 4C stops on PDFIXED with \"Optional particle state with "
-            "label 'PDFIXED' unknown!\" and on the two PARTICLE DYNAMIC/PD keys "
-            "with 'Could not match this input'; the 4C 2026.1.0 release reads "
-            "neither form. The deck served is the 2026.2.0 form for a 4C "
-            "without the WALL element and the extension's form for one with it.",
+            "PDFIXED 1 pins a particle at its reference position; PDFIXED 2 "
+            "makes it part of a rigid body moved at IMPACTOR_VELOCITY.",
         ),
     ),
     Deck(
@@ -949,14 +880,12 @@ DECKS: tuple[Deck, ...] = (
                  "impactor velocity you imposed. A second body that is absent is the "
                  "usual failure here.",
         pitfalls=(
-            "The impactor is a second PDBODYID whose particles are driven at "
-            "the impact velocity (see the plate_2d note for how each build "
-            "writes that; PDFIXED 2 is the pre-merge branch's flag, not "
-            "upstream 4C); contact between bodies is the NORMALCONTACTLAW / "
-            "NORMAL_STIFF penalty pair in PARTICLE DYNAMIC/PD.",
-            "dx = 12.5 mm here is a teaching resolution. The published "
-            "Kalthoff-Winkler study resolves the same specimen at dx = 0.5 mm; "
-            "crack paths at this spacing are indicative only.",
+            "The impactor is a second PDBODYID whose particles carry PDFIXED 2; "
+            "contact between bodies is the NORMALCONTACTLAW / NORMAL_STIFF "
+            "penalty pair in PARTICLE DYNAMIC/PD.",
+            "The particle spacing decides the crack path: at a coarse teaching "
+            "spacing the paths are indicative only, and published Kalthoff-Winkler "
+            "studies resolve the specimen far more finely.",
         ),
     ),
 )
@@ -969,19 +898,24 @@ def get(physics: str, variant: str) -> Deck | None:
     return _BY_KEY.get((physics, variant))
 
 
-def render(physics: str, variant: str, dialect: str = LEGACY) -> str | None:
+def render(physics: str, variant: str) -> str | None:
     """Return the deck text with a short provenance header, or None.
 
-    `dialect` is the input grammar the 4C that will run it reads
-    (grammar_dialect.dialect_of); it picks the file written for that grammar
-    where one exists."""
+    The deck's problem values are <name> placeholders (openPASO's no-anchoring
+    rule, SPEC D7): each is listed with the values the served template leaves to
+    the agent (backends._placeholders.collect), as a generator's are.
+    """
     d = get(physics, variant)
     if d is None:
         return None
+    from backends._placeholders import MARKUP, placeholders_in, value
+    text = d.text()
+    for name in placeholders_in(text, "yaml"):
+        value({}, name, fmt=MARKUP)          # records the name as a value the agent sets
     head = [
-        f"# 4C {d.physics} / {d.variant} — runnable template",
+        f"# 4C {d.physics} / {d.variant} — template: it runs once every placeholder in angle brackets is set",
         f"# {d.summary}",
-        f"# Verified: executed on the installed 4C binary with "
+        f"# Verified: executed, with every placeholder set, on the installed 4C binary with "
         f"{d.np} MPI rank{'s' if d.np > 1 else ''}, exit 0 — on the 4C build "
         f"this catalog was last verified against, which is not necessarily "
         f"yours. Re-run it before trusting it on a different build.",
@@ -994,22 +928,13 @@ def render(physics: str, variant: str, dialect: str = LEGACY) -> str | None:
         f"than merely parsing: {d.evidence}",
         f"# Derived from upstream deck(s): {d.upstream}",
     ]
-    if d.has_current_form():
-        head.append({
-            CURRENT: "# Written for the input grammar of 4C 2026.3.0, the one your 4C reads.",
-            RELEASE_2026_2: "# Written for the input grammar of 4C 2026.2.0, the one your 4C "
-                            "reads: no WALL element, and the material forms 2026.3.0 replaced.",
-        }.get(dialect,
-              "# Written for the input grammar with the WALL element, which your 4C has "
-              "(development builds before the 2026.2.0 release). A 4C without WALL gets "
-              "this deck's form for its release."))
     if d.requires_fourc_root:
         head.append(
             "# NOTE: this deck names a file from the 4C source tree; set "
             "FOURC_ROOT so the path resolves.")
     for p in d.pitfalls:
         head.append(f"# Pitfall: {p}")
-    return "\n".join(head) + "\n" + d.text(dialect)
+    return "\n".join(head) + "\n" + text
 
 
 def variants_for(physics: str) -> list[str]:

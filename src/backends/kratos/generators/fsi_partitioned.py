@@ -27,6 +27,8 @@ produces no error message at all.
 """
 from string import Template
 
+from ..._placeholders import setting, value as _v
+
 
 _PARTITIONED = Template(r"""
 '''$title
@@ -56,6 +58,8 @@ MUTATE = os.environ.get("SURVEY_MUTATE", "") == "1"   # planted failure, constan
 NX, NY = $nx, $ny
 L1, L2, H = $l1, $l2, $height
 K1, K2 = $k1, $k2
+COUPLING_TOL = $coupling_tol   # a setting: the coupling stops when the interface temperature changes by less
+                               # than this (max over the interface nodes); the verdict's bound is derived from it
 T_LEFT, T_RIGHT = $t_left, $t_right
 
 # ── SIDE SETUP AND SOLVE ─ openPASO DOES NOT SERVE THIS ─ begin
@@ -92,15 +96,20 @@ def coupled(acc, label):
         # DENSITY THAT THE CONDITION INTEGRATES AGAIN. Passing the reaction
         # straight across double-integrates it, and the coupling converges
         # -- cleanly, with the accelerator working -- to the WRONG fixed
-        # point. Divide by the node's tributary length: h for an interior
-        # node, h/2 at each end.
-        h = H / NY
-        q = []
-        for i, n in enumerate(iface_l):
-            trib = h if 0 < i < len(iface_l) - 1 else 0.5 * h
-            if MUTATE and label == "constant":
-                trib = 1.0    # the planted wrong answer: the reaction passed across as if it were a density
-            q.append(n.GetSolutionStepValue(KM.REACTION_FLUX) / trib)
+        # point. The reactions are the functional int q phi_i ds of the flux
+        # density q: solve M q = R with M the interface's own P1 mass matrix
+        # (the density rule; no node of this interface is held by an outer
+        # Dirichlet condition, so every row is kept).
+        R = np.array([n.GetSolutionStepValue(KM.REACTION_FLUX) for n in iface_l])
+        o = np.argsort([n.Y for n in iface_l])
+        y = np.array([iface_l[i].Y for i in o])
+        M = np.zeros((len(y), len(y)))
+        for e in range(len(y) - 1):
+            M[e:e + 2, e:e + 2] += (y[e + 1] - y[e]) / 6.0 * np.array([[2.0, 1.0], [1.0, 2.0]])
+        q = np.empty(len(R))
+        q[o] = np.linalg.solve(M, R[o])
+        if MUTATE and label == "constant":
+            q = R    # the planted wrong answer: the reaction passed across as if it were a density
         for i, n in enumerate(iface_r):
             n.SetSolutionStepValue(KM.FACE_HEAT_FLUX, -q[i])
         sr.Solve()
@@ -108,7 +117,7 @@ def coupled(acc, label):
         r = KM.Vector(len(iface_l))
         for i in range(len(iface_l)): r[i] = t_new[i] - x[i]
         res = max(abs(r[i]) for i in range(len(iface_l)))
-        if res < 1e-9: break
+        if res < COUPLING_TOL: break
         acc.InitializeNonLinearIteration(); acc.UpdateSolution(r, x)
         acc.FinalizeNonLinearIteration()
     return it, [x[i] for i in range(len(iface_l))]
@@ -119,19 +128,25 @@ t_exact = (T_LEFT*K1/L1 + T_RIGHT*K2/L2) / (K1/L1 + K2/L2)
 print("FSI aitken   %2d iterations, interface T = %.6f" % (it_a, sum(t_a)/len(t_a)))
 print("FSI constant %2d iterations, interface T = %.6f" % (it_c, sum(t_c)/len(t_c)))
 print("FSI analytic interface T = %.6f  (derived from k, L and the two BCs)" % t_exact)
-# One VERDICT line per accelerator, in the coverage harness's grammar
-# (scripts/coverage_harness/definitions.py). The reference is the closed-form
+# One VERDICT line per accelerator (VERDICT <code> <entry> <kind> ref=<v> got=<v> tol=<v> [tol_from=<source>] PASS|FAIL).
+# The reference is the closed-form
 # interface temperature of two conducting strips in series; P1 elements on
 # these meshes are nodally exact for that piecewise-linear profile, so the only
-# distance left is the coupling's stopping residual (1e-9 on the interface
-# temperature), and the tolerance is a thousand times that.
+# distance left is the coupling's. Its bound is the stated coupling tolerance:
+# the Dirichlet-Neumann map of two strips is affine with slope -r,
+# r = K1 L2 / (K2 L1) >= 0, so the stopping residual |G(x) - x| = (1 + r) |x - x*|
+# and |x - x*| < COUPLING_TOL; plus the rounding bound of the two values compared
+# (REL_FLOOR, openPASO's floating-point zero, Higham 2002 eq. 3.5).
+REL_FLOOR = 1e-14
 for _label, _t in (("aitken", sum(t_a)/len(t_a)), ("constant", sum(t_c)/len(t_c))):
-    _ok = abs(_t - t_exact) <= 1e-6
+    _tol = COUPLING_TOL + REL_FLOOR * (abs(_t) + abs(t_exact))
+    _ok = abs(_t - t_exact) <= _tol
     print("VERDICT kratos fsi_partitioned closed_form ref=%.6e got=%.6e tol=%.6e "
-          "tol_from=coupling_stop_residual_1e-9_x1000;P1_nodally_exact_for_a_piecewise_linear_profile %s"
-          % (t_exact, _t, 1e-6, "PASS" if _ok else "FAIL"))
+          "tol_from=the_stated_coupling_tolerance;P1_nodally_exact_for_a_piecewise_linear_profile %s"
+          % (t_exact, _t, _tol, "PASS" if _ok else "FAIL"))
 
-ok = abs(sum(t_a)/len(t_a) - t_exact) < 1e-6 and abs(sum(t_c)/len(t_c) - t_exact) < 1e-6
+ok = all(abs(_t - t_exact) <= COUPLING_TOL + REL_FLOOR * (abs(_t) + abs(t_exact))
+         for _t in (sum(t_a)/len(t_a), sum(t_c)/len(t_c)))
 print("FSI interface matches the derived value:", ok)
 print("FSI accelerator saved %d iterations" % (it_c - it_a))
 """)
@@ -141,13 +156,15 @@ def _fsi_partitioned_2d(params: dict) -> str:
     """Two conducting strips coupled Dirichlet-Neumann across an interface."""
     return _PARTITIONED.substitute(
         title=params.get("title", "Partitioned coupling with an FSI accelerator"),
-        nx=params.get("nx", 8), ny=params.get("ny", 4),
-        l1=params.get("length_left", 1.0), l2=params.get("length_right", 1.0),
-        height=params.get("height", 1.0),
-        k1=params.get("conductivity_left", 1.0),
-        k2=params.get("conductivity_right", 10.0),
-        t_left=params.get("temperature_left", 1.0),
-        t_right=params.get("temperature_right", 0.0),
+        nx=_v(params, "nx"), ny=_v(params, "ny"),
+        l1=_v(params, "length_left"), l2=_v(params, "length_right"),
+        height=_v(params, "height"),
+        k1=_v(params, "conductivity_left"),
+        k2=_v(params, "conductivity_right"),
+        t_left=_v(params, "temperature_left"),
+        t_right=_v(params, "temperature_right"),
+        # a setting (not a problem value): the coupling stop, which the verdict's bound is derived from
+        coupling_tol=setting(params, "coupling_tol", 1e-9),
     )
 
 
@@ -169,15 +186,16 @@ KNOWLEDGE = {
             "FACE FLUX IS A DENSITY. Passing REACTION_FLUX straight across "
             "an interface double-integrates it: the coupling still "
             "converges, the accelerator still works, and it lands on the "
-            "WRONG fixed point. Measured: an interface that should sit at "
-            "0.5 converged cleanly to 0.177 instead. Divide by the node's "
-            "tributary length -- h for an interior node, h/2 at each end -- "
-            "and the same run lands on 0.500000. Nothing about the failure "
+            "WRONG fixed point. Measured: an interface temperature that can be "
+            "derived analytically converged cleanly to about a third of it "
+            "instead. The reactions are the "
+            "functional int q phi_i ds of the flux density q: solve M q = R "
+            "with the interface's own mass matrix, and the same run lands on "
+            "the derived value. Nothing about the failure "
             "looks like a failure. Signal: the interface TEMPERATURE "
             "converges cleanly under the Aitken loop to a value you can "
-            "also derive analytically, and misses it by a factor of "
-            "roughly the tributary length -- 0.177 where 0.5 was "
-            "derivable. Derive the interface value and compare; a clean "
+            "also derive analytically, and misses it. "
+            "Derive the interface value and compare; a clean "
             "convergence to the wrong number has no other symptom.",
 
             "[API] REACTION_FLUX IS IDENTICALLY ZERO UNLESS THE STRATEGY WAS "

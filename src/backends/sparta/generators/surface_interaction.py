@@ -3,41 +3,51 @@
 from ._common import output_idioms
 
 
+from ..._placeholders import as_float, is_placeholder, markup_value as _v, setting
+
+
 def _circle_diffuse_2d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values for
-    your specific problem.
+    """FORMAT TEMPLATE — every problem value is a <name> placeholder unless
+    params give it; determine each one for your specific problem.
 
     2d flow past a circular cylinder with a fully accommodating diffuse wall
     and a per-surface-element energy-flux tally.
     """
-    nx = params.get("nx", 20)
-    ny = params.get("ny", 20)
-    vstream = params.get("vstream", 100.0)
-    t_wall = params.get("t_wall", 300.0)
-    acc = params.get("acc", 1.0)
-    nrho = params.get("nrho", 1.0)
-    fnum = params.get("fnum", 0.001)
-    dt = params.get("dt", 1.0e-4)
-    nsteps = params.get("nsteps", 500)
+    nx = _v(params, "nx")
+    ny = _v(params, "ny")
+    vstream = _v(params, "vstream")
+    t_wall = _v(params, "t_wall")
+    acc = _v(params, "acc")
+    nrho = _v(params, "nrho")
+    fnum = _v(params, "fnum")
+    dt = _v(params, "dt")
+    nsteps = _v(params, "nsteps")
+    xlo, xhi, ylo, yhi = _v(params, "xlo"), _v(params, "xhi"), _v(params, "ylo"), _v(params, "yhi")   # the box
+    temp = _v(params, "temp")                            # the freestream temperature
+    frac_N, frac_O = _v(params, "frac_N"), _v(params, "frac_O")   # the freestream species fractions
+    vstream_y = _v(params, "vstream_y")                  # the inflow's y velocity (z: the 2d plane reduction)
+    u_wall_x, u_wall_y = _v(params, "u_wall_x"), _v(params, "u_wall_y")   # the body wall's velocity (diffuse 'translate')
     return f"""\
 # 2d flow past a cylinder with a diffuse wall - SPARTA DSMC
 seed             12345
 dimension        2
 global           gridcut 0.0 nrho {nrho} fnum {fnum}
 boundary         o r p
-create_box       0 10 0 10 -0.5 0.5
+create_box       {xlo} {xhi} {ylo} {yhi} -0.5 0.5
 create_grid      {nx} {ny} 1
 species          air.species N O
-mixture          air N O vstream {vstream} 0.0 0.0
+mixture          air N O vstream {vstream} {vstream_y} 0.0 temp {temp}
+mixture          air N frac {frac_N}
+mixture          air O frac {frac_O}
 # read_surf needs the grid to exist first
 read_surf        data.circle
-# 'diffuse' takes two required arguments: wall temperature (K) then
-# accommodation (0..1), optionally followed by temp/freq, translate or
-# rotate keywords. 'specular' takes none and exchanges no energy.
-surf_collide     wall diffuse {t_wall} {acc}
+# 'diffuse' takes EXACTLY two positional arguments: wall temperature (K) then
+# accommodation (0..1); the optional 'translate' keyword gives the wall's
+# velocity. 'specular' takes none and exchanges no energy.
+surf_collide     wall diffuse {t_wall} {acc} translate {u_wall_x} {u_wall_y} 0.0
 # every surface element must be bound to a collision model, or the run aborts
 surf_modify      all collide wall
-# WARNING, measured on this build: at the DEFAULT nrho 1.0 / fnum 0.001 (the
+# WARNING, measured on this build: at nrho 1.0 / fnum 0.001 (the
 # non-dimensional numbers the upstream 'circle' example uses) this collide line
 # is INERT — a 500-step run reports 'SurfColl occurs = 74282' but
 # 'Collide occurs = 0 (0K)'. The gas-surface physics is real, the gas-phase
@@ -78,13 +88,9 @@ KNOWLEDGE = {
                             "time.",
             "surf_modify": "surf_modify <group-ID|all> collide <sc-ID> [react "
                            "<sr-ID>]",
-            "surf_react": "surf_react <ID> prob <file> | global <pdelete> "
-                          "<pcreate> (probabilities that a surface collision "
-                          "deletes / clones the incident particle; sum <= 1) "
-                          "| adsorb ...",
-            "group": "group <name> surf id <lo>:<hi> (or 'group <name> surf "
-                     "id <> <lo> <hi>'; a bare '<lo> <hi>' selects only those "
-                     "two elements) — build a surface group so "
+            "surf_react": "surf_react <ID> prob <file> | global <p_recomb> "
+                          "<p_react> | adsorb ...",
+            "group": "group <name> surf id <lo> <hi> — build a surface group so "
                      "different patches can carry different wall models",
             "compute surf": "compute <ID> surf <group-ID> <mix-ID> <values...> "
                             "— values include n nflux mflux press shx shy shz "
@@ -99,17 +105,15 @@ KNOWLEDGE = {
         # is the largest served payload on the backend.
         "output_idioms": output_idioms("per-surf tally idiom"),
         "pitfalls": [
-            "[Syntax] 'surf_collide <ID> diffuse' takes two required arguments "
-            "in the order Tsurf (K) then accommodation (0..1), optionally "
-            "followed by temp/freq, translate or rotate keywords. A swap is "
+            "[Syntax] 'surf_collide <ID> diffuse' takes exactly two arguments "
+            "in the order Tsurf (K) then accommodation (0..1). A swap is "
             "caught only when the accommodation value falls outside [0,1]: "
             "'diffuse 0.5 300' aborts, but 'diffuse 0.9 0.3' is a perfectly "
             "legal 0.9 K wall and runs silently. "
             "Signal: 'ERROR: Illegal surf_collide diffuse command "
             "(../surf_collide_diffuse.cpp:50)' for an out-of-range "
             "accommodation, 'ERROR: Surf_collide tsurf <= 0.0 "
-            "(../surf_collide.cpp:125)' for a non-positive temperature "
-            "(SPARTA 24Sep2025; 27Aug2026 raises it from line 151) — and "
+            "(../surf_collide.cpp:125)' for a non-positive temperature — and "
             "NOTHING at all when both numbers happen to be in range.",
 
             "[Physics] 'surf_collide <ID> specular' reverses the normal "
@@ -147,7 +151,7 @@ KNOWLEDGE = {
             "ave/surf or to dump surf is an error, not a silently-wrong "
             "result. "
             "Signal: 'ERROR: Fix ave/surf compute does not calculate a "
-            "per-surf vector (../fix_ave_surf.cpp:150)' (line 152 in 27Aug2026) or 'ERROR: Dump surf "
+            "per-surf vector (../fix_ave_surf.cpp:150)' or 'ERROR: Dump surf "
             "compute does not compute per-surf vector "
             "(../dump_surf.cpp:569)'. Use c_ID[1].",
 
@@ -161,23 +165,19 @@ KNOWLEDGE = {
             "nitrogen flux' is silently wrong. Nothing in the log reports a "
             "mixture's group count. "
             "Signal: 'ERROR: Fix ave/surf compute array is accessed "
-            "out-of-range (../fix_ave_surf.cpp:157)' (line 159 in 27Aug2026) or 'ERROR: Compute reduce "
+            "out-of-range (../fix_ave_surf.cpp:157)' or 'ERROR: Compute reduce "
             "compute array is accessed out-of-range "
-            "(../compute_reduce.cpp:236)' (line 240 in 27Aug2026) when you ask for a second column.",
+            "(../compute_reduce.cpp:236)' when you ask for a second column.",
 
             "[Output] A raw 'compute surf' value written straight to 'dump "
             "surf' as c_ID[i] is the tally for THAT ONE TIMESTEP and is not "
             "time-averaged, so a large fraction of the elements read exactly "
             "zero at any given snapshot. Route it through 'fix ave/surf' "
             "first. "
-            "Do NOT test this by changing the dump interval. An earlier "
-            "wording said the value is 'the tally accumulated since the "
-            "compute was last invoked, so its magnitude depends on the DUMP "
-            "FREQUENCY', and told the reader to look for nonzero values "
-            "scaling with the interval. Measured, a fourfold change of dump "
+            "Do NOT test this by changing the dump interval. The value is not 'the tally accumulated since the compute was last invoked, so its magnitude depends on the DUMP FREQUENCY', so nonzero values scaling with the interval are not the thing to look for. Measured, a fourfold change of dump "
             "interval — with the dump as the compute's only consumer, so "
             "nothing else can be resetting it — leaves the file identical "
-            "element for element at the same timestep. update.cpp:1592 (line 1974 in 27Aug2026) calls "
+            "element for element at the same timestep. update.cpp:1592 calls "
             "slist_compute[i]->clear() on every step the compute is active, so "
             "the tally never spans the interval; these are the same per-step "
             "semantics as the Ncoll family. Following the old test, you would "
@@ -192,8 +192,7 @@ KNOWLEDGE = {
             "[Setup] A surface file describing an OPEN curve or sheet (a "
             "half-body used with a symmetry plane) fails SPARTA's watertight "
             "test. Place the open endpoints exactly on a simulation-box face. "
-            "The 'clip' keyword is NOT what makes it legal, and an earlier "
-            "wording implied it was: measured, an open curve in the interior "
+            "The 'clip' keyword is NOT what makes it legal: measured, an open curve in the interior "
             "fails the watertight test with 'clip' exactly as it does without "
             "it, and a curve whose endpoints sit exactly on a box face is "
             "accepted either way. Adding clip to a curve that does not reach a "
@@ -225,9 +224,9 @@ KNOWLEDGE = {
             "face that is periodic or outflow is an error, so you cannot "
             "attach a wall temperature to a plain 'p' or 'o' face. "
             "Signal: 'ERROR: Box boundary not assigned a surf_collide ID "
-            "(../domain.cpp:100)' (line 99 in 27Aug2026) when 's' is declared but not bound; 'ERROR: "
+            "(../domain.cpp:100)' when 's' is declared but not bound; 'ERROR: "
             "Bound_modify surf requires boundary be a surface "
-            "(../domain.cpp:253)' (line 252 in 27Aug2026) when the face is not 's'.",
+            "(../domain.cpp:253)' when the face is not 's'.",
 
             "[Syntax] 'surf_collide <ID> adiabatic' takes NO arguments at all, "
             "and giving it the wall temperature every other style wants is an "
@@ -245,7 +244,7 @@ KNOWLEDGE = {
             "style word. To confirm the energetics, tally 'compute surf ... "
             "etot' on the same geometry under diffuse and under adiabatic — "
             "the adiabatic column is round-off, not merely small. "
-            "(Verified 2026-08-07)",
+            "(Verified)",
 
             "[Setup] 'transparent' is TWO independent flags and only one "
             "direction is checked. The surface ELEMENTS are made transparent "
@@ -262,10 +261,10 @@ KNOWLEDGE = {
             "and place it where it is meant to be counted, not around a body. "
             "Note also that a transparent model refuses surface chemistry. "
             "Signal: 'ERROR on proc 0: Collision cell volume is zero "
-            "(../collide.cpp:441)' (line 497 in 27Aug2026) for the unflagged-elements case, and "
+            "(../collide.cpp:441)' for the unflagged-elements case, and "
             "'ERROR: <N> transparent surface elements with invalid collision "
             "model or reaction model (../surf.cpp:397)' for the opposite one. "
-            "(Verified 2026-08-07)",
+            "(Verified)",
 
 "[Syntax] The wall models that take more than a temperature fail "
             "late or vaguely. 'cll' needs FIVE numbers — Tsurf then four "
@@ -285,7 +284,7 @@ KNOWLEDGE = {
             "cll partial requires acc_n = acc_t', and 'ERROR: Surf_collide "
             "piston assigned to surface with non axis-aligned normal "
             "(../surf_collide_piston.cpp:76)' AFTER the setup block has "
-            "printed. (Verified 2026-08-07)",
+            "printed. (Verified)",
 
 ],
     },

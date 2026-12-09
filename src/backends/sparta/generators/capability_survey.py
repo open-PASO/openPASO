@@ -23,9 +23,8 @@ THREE DECKS, BECAUSE THE BUILD ITSELF SPLITS THEM THAT WAY
 EACH DECK CARRIES A CHECK THAT IS NOT "IT RAN"
   box: a closed reflective box of a MONATOMIC gas with elastic collisions
        conserves particle count and total kinetic energy EXACTLY. Measured
-       over 1000 steps with collisions actually occurring (Ncoll, the per-step
-       count, is 10-11 at steps 500 and 1000; about 9900 collisions over the
-       run): Np and sum(KE) both exactly constant, to every printed digit, at steps
+       over 1000 steps with collisions actually occurring (Ncoll 10-11 per
+       500 steps): Np and sum(KE) both exactly constant, to every printed digit, at steps
        0, 500 and 1000.
   surface / implicit_surface: data.circle is a 50-segment polygon inscribed
        in a circle of radius 3, so the total surface length SPARTA builds must
@@ -52,6 +51,10 @@ def _survey_implicit(params: dict) -> str:
     return _IMPLICIT
 
 
+# The survey's PASS/FAIL bounds are derived (batch 10G item 4), no number of its own: a count is exact; a sum
+# (the kinetic energy, the perimeter) holds within the rounding bound of the sums it compares (Higham 2002,
+# eq. 3.5, with openPASO's stated floating-point zero REL_FLOOR in place of gamma_n). Its probe meshes and
+# test problems are the survey's design, not a problem to copy.
 _BOX = r"""# SPARTA capability survey, box phase: what this build can actually construct.
 #
 # PHASE 1 runs a CLOSED reflective box with elastic VSS collisions and checks
@@ -106,22 +109,25 @@ variable         ke_ref equal ${ke0}
 if               "${mutv} == 01" then "fix fmut temp/rescale 100 273.15 273.15" "print '[MUTATED: a thermostat runs during the conservation phase -- FAIL on the energy verdict is the control working]'"
 run              1000
 if               "${mutv} == 01" then "unfix fmut"
-# ---- the verdicts, in the coverage harness's grammar --------------------
-# (scripts/coverage_harness/definitions.py). The particle count is an exact
-# identity; the total kinetic energy is a conservation law judged at
-# roundoff, 1e-12 of its initial value.
+# ---- the verdicts (VERDICT <code> <entry> <kind> ref=<v> got=<v> tol=<v> [tol_from=<source>] PASS|FAIL) ----
+# The particle count is an exact
+# identity of integers (bound 0); the total kinetic energy is a conservation
+# law judged at the rounding bound of the two sums it compares, REL_FLOOR x
+# (KE_now + KE_ref) (Higham 2002, eq. 3.5; REL_FLOOR = 1e-14, openPASO's
+# stated floating-point zero, in place of gamma_n; the terms are positive).
+variable         relfloor equal 1.0e-14
 variable         np_now equal np
 variable         ke_now equal c_cke
 variable         dnp equal abs(v_np_now-v_np_ref)
 variable         dke equal abs(v_ke_now-v_ke_ref)
-variable         ketol equal 1.0e-12*v_ke_ref
+variable         ketol equal v_relfloor*(v_ke_now+v_ke_ref)
 variable         f_np_ref format np_ref %.6e
 variable         f_np_now format np_now %.6e
 variable         f_ke_ref format ke_ref %.6e
 variable         f_ke_now format ke_now %.6e
 variable         f_ketol format ketol %.6e
-if               "${dnp} <= 1e-10" then "print 'VERDICT sparta command:boundary exact_identity ref=${f_np_ref} got=${f_np_now} tol=1.000000e-10 PASS'" else "print 'VERDICT sparta command:boundary exact_identity ref=${f_np_ref} got=${f_np_now} tol=1.000000e-10 FAIL'"
-if               "${dke} <= ${ketol}" then "print 'VERDICT sparta collide:vss conservation ref=${f_ke_ref} got=${f_ke_now} tol=${f_ketol} tol_from=roundoff_1e-12_of_KE0;elastic_VSS_collisions_in_a_specular_box_conserve_KE PASS'" else "print 'VERDICT sparta collide:vss conservation ref=${f_ke_ref} got=${f_ke_now} tol=${f_ketol} tol_from=roundoff_1e-12_of_KE0;elastic_VSS_collisions_in_a_specular_box_conserve_KE FAIL'"
+if               "${dnp} == 0" then "print 'VERDICT sparta command:boundary exact_identity ref=${f_np_ref} got=${f_np_now} tol=0.000000e+00 PASS'" else "print 'VERDICT sparta command:boundary exact_identity ref=${f_np_ref} got=${f_np_now} tol=0.000000e+00 FAIL'"
+if               "${dke} <= ${ketol}" then "print 'VERDICT sparta collide:vss conservation ref=${f_ke_ref} got=${f_ke_now} tol=${f_ketol} tol_from=rounding_bound_REL_FLOOR*(KE+KE0);elastic_VSS_collisions_in_a_specular_box_conserve_KE PASS'" else "print 'VERDICT sparta collide:vss conservation ref=${f_ke_ref} got=${f_ke_now} tol=${f_ketol} tol_from=rounding_bound_REL_FLOOR*(KE+KE0);elastic_VSS_collisions_in_a_specular_box_conserve_KE FAIL'"
 
 # reset_timestep is refused once ANY time-dependent fix exists ("Cannot reset
 # timestep with a time-dependent fix defined"), so it belongs here, before
@@ -280,7 +286,16 @@ variable         perim_ref equal 2*50*3*sin(PI/50)
 variable         dperim equal abs(v_perim-v_perim_ref)
 variable         f_perim format perim %.6e
 variable         f_perim_ref format perim_ref %.6e
-if               "${dperim} <= 1e-10" then "print 'VERDICT sparta command:read_surf exact_identity ref=${f_perim_ref} got=${f_perim} tol=1.000000e-10 PASS'" else "print 'VERDICT sparta command:read_surf exact_identity ref=${f_perim_ref} got=${f_perim} tol=1.000000e-10 FAIL'"
+# the bound is derived from the data file and the sums: data.circle prints its 50 vertices (on the circle of
+# radius 3 about (5, 5)) to 12 significant digits, so each vertex is off by at most half a unit in its last
+# digit, 0.5 10^(1-12) |p_j|, and the perimeter, a sum of 50 segment lengths each moved by at most its two
+# vertices' errors, by at most 10^(1-12) sum_j |p_j| <= 10^(-11) x 50 (sqrt(50) + 3) x the read scale; plus the
+# rounding bound of the two sums compared, REL_FLOOR x (perim + perim_ref) (Higham 2002, eq. 3.5; REL_FLOOR =
+# 1e-14, openPASO's stated floating-point zero, in place of gamma_n)
+variable         relfloor equal 1.0e-14
+variable         ptol equal 1.0e-11*50*(sqrt(50)+3)*${sscale}+v_relfloor*(v_perim+v_perim_ref)
+variable         f_ptol format ptol %.6e
+if               "${dperim} <= ${ptol}" then "print 'VERDICT sparta command:read_surf exact_identity ref=${f_perim_ref} got=${f_perim} tol=${f_ptol} PASS'" else "print 'VERDICT sparta command:read_surf exact_identity ref=${f_perim_ref} got=${f_perim} tol=${f_ptol} FAIL'"
 
 # ---- a second reaction model this build registers -----------------------
 surf_react       srprob prob air.surf
@@ -323,9 +338,8 @@ _IMPLICIT = r"""# SPARTA capability survey, implicit-surface phase.
 #   * fix move/surf REFUSES distributed surfaces
 #     ("Cannot yet use fix move/surf with distributed surf elements");
 #   * once surfaces are implicit, compute surf, compute property/surf,
-#     compute react/surf, fix surf/temp and fix ave/surf refuse with
-#     "Cannot use ... with implicit surfs", and fix emit/surf refuses with
-#     "Fix emit/surf not allowed for implicit surfaces".
+#     compute react/surf, fix surf/temp, fix ave/surf and fix emit/surf all
+#     refuse with "Cannot use ... with implicit surfs".
 # So the surface variant covers the explicit half and this one the implicit
 # half. Each refusal above was produced by running it, not read from a manual.
 #
@@ -366,7 +380,16 @@ variable         perim_ref equal 2*50*3*sin(PI/50)
 variable         dperim equal abs(v_perim-v_perim_ref)
 variable         f_perim format perim %.6e
 variable         f_perim_ref format perim_ref %.6e
-if               "${dperim} <= 1e-10" then "print 'VERDICT sparta command:read_surf exact_identity ref=${f_perim_ref} got=${f_perim} tol=1.000000e-10 PASS'" else "print 'VERDICT sparta command:read_surf exact_identity ref=${f_perim_ref} got=${f_perim} tol=1.000000e-10 FAIL'"
+# the bound is derived from the data file and the sums: data.circle prints its 50 vertices (on the circle of
+# radius 3 about (5, 5)) to 12 significant digits, so each vertex is off by at most half a unit in its last
+# digit, 0.5 10^(1-12) |p_j|, and the perimeter, a sum of 50 segment lengths each moved by at most its two
+# vertices' errors, by at most 10^(1-12) sum_j |p_j| <= 10^(-11) x 50 (sqrt(50) + 3) x the read scale; plus the
+# rounding bound of the two sums compared, REL_FLOOR x (perim + perim_ref) (Higham 2002, eq. 3.5; REL_FLOOR =
+# 1e-14, openPASO's stated floating-point zero, in place of gamma_n)
+variable         relfloor equal 1.0e-14
+variable         ptol equal 1.0e-11*50*(sqrt(50)+3)*${sscale}+v_relfloor*(v_perim+v_perim_ref)
+variable         f_ptol format ptol %.6e
+if               "${dperim} <= ${ptol}" then "print 'VERDICT sparta command:read_surf exact_identity ref=${f_perim_ref} got=${f_perim} tol=${f_ptol} PASS'" else "print 'VERDICT sparta command:read_surf exact_identity ref=${f_perim_ref} got=${f_perim} tol=${f_ptol} FAIL'"
 
 # The surf computes must stop being referenced BEFORE the conversion, and the
 # stats line is a reference too: leaving c_cperim in stats_style and then
@@ -411,8 +434,8 @@ KNOWLEDGE = {
             "tolerance, PASS or FAIL), computed by the deck itself through "
             "equal- and format-style variables and an if/then/else print: "
             "the particle count and the 2*50*3*sin(pi/50) perimeter as exact "
-            "identities, the kinetic energy as a conservation law at 1e-12 of "
-            "its initial value. SURVEY_MUTATE=1, read through a getenv "
+            "identities, the kinetic energy as a conservation law at the "
+            "rounding bound of the sums it compares. SURVEY_MUTATE=1, read through a getenv "
             "variable, keeps a thermostat running through the box's "
             "conservation phase and reads the surface at the wrong scale: "
             "the planted failures that show those verdicts can fail. Answers "
@@ -482,12 +505,10 @@ PITFALLS = [
     "in one deck. create_isurf requires `global surfs explicit/distributed`, "
     "but fix move/surf then refuses with \"Cannot yet use fix move/surf with "
     "distributed surf elements\"; and after conversion, compute surf, compute "
-    "property/surf, compute react/surf, fix surf/temp and fix ave/surf "
-    "refuse with \"Cannot use ... with implicit surfs\", and fix emit/surf "
-    "refuses with \"Fix emit/surf not allowed for implicit surfaces\". Plan "
+    "property/surf, compute react/surf, fix surf/temp, fix ave/surf and fix "
+    "emit/surf all refuse with \"Cannot use ... with implicit surfs\". Plan "
     "which half you need before writing the deck. Signal: a refusal naming "
-    "'distributed', 'implicit surfs' or 'implicit surfaces' at the first run "
-    "after conversion.",
+    "'distributed' or 'implicit surfs' at the first run after conversion.",
 
     "[setup] create_isurf's second argument is the ID of an EXISTING "
     "`fix ablate`, not a new name for the implicit surface. Passing a name "

@@ -85,13 +85,11 @@ def discover_test_dirs() -> dict:
             test_dirs["ngsolve"] = ng_demo
             break
 
-    # Kratos wheels ship no test suites: site-packages/
-    # KratosMultiphysics/<App>/ holds only that Application's
-    # python_scripts modules (application tests live in a source
-    # checkout at applications/<App>/tests/*.py; a CMake install
-    # copies them to <prefix>/applications/<App>/tests). We point
-    # at the installed KratosMultiphysics dir, so the rglob walk
-    # finds those modules' *.py matching the keyword, not tests.
+    # Kratos ships Python tests inside each Application:
+    # site-packages/KratosMultiphysics/<App>/tests/*.py. The
+    # tree is broad (many Applications) so we point at the
+    # top KratosMultiphysics dir and let the rglob walk find
+    # *.py matching the keyword.
     kratos_candidates = [
         Path(__file__).resolve().parents[2] / ".venv" / "lib"
         / "python3.12" / "site-packages" / "KratosMultiphysics",
@@ -264,19 +262,14 @@ def _find_reference_test_files(solver: str, physics: str) -> str:
     return "\n".join(parts)
 
 
-# Behaviour that is true of EVERY backend, appended at the single point where
-# every physics payload leaves the server. Filed here rather than per backend
-# because I have now made the same filing error three times: a rule written
-# into one backend's table is invisible to the other eight, and each time it
-# took a lost run to notice. There is exactly one consumer of
-# backend.get_knowledge(), so this is the one place a cross-backend rule
-# cannot be missed.
-# ONE COPY, SERVED ON BOTH PATHS THAT NEED IT.
+# ONE COPY, SERVED ON THE PATH THAT NEEDS IT: the coupling must-read
+# (consolidated._COUPLING_MUST_READ). The universal block of the physics path
+# (_UNIVERSAL below) carries no copy.
 #
-# This first went into the generic capture recipe, which lives in the full
-# block on the topic="physics" path — and coupled agents call topic="coupling".
-# Measured right after writing it: the physics reply carried it, the coupling
-# reply did not, the exact defect class the recorded runs keep hitting.
+# This first went into the generic capture recipe on the topic="physics" path
+# -- and coupled agents call topic="coupling". Measured right after writing it:
+# the physics reply carried it, the coupling reply did not, the exact defect
+# class the recorded runs keep hitting.
 _PER_SIDE_NAMING = """ON A COUPLED TASK THE NAME CARRIES THE SIDE: one run log per participant per
 level, named for its side, each holding THAT participant's own solver output.
 Two codes writing into one file cannot be told apart, and a result set whose
@@ -284,201 +277,6 @@ logs are named the single-code way is read as one code having produced
 everything. The same applies to the per-level field file and the per-level
 interface file for each side: copy the exact names out of the task's own output
 clause rather than the shape you saw in an example."""
-
-
-_UNIVERSAL = """
-IF YOU HAVE DELIVERED AND WANT TO KNOW WHETHER IT IS RIGHT
-──────────────────────────────────────────────────────────────────────
-   GUESS. Among result sets with a complete level set the self-convergence
-   order is a median 1.96 to 1.99 across measured runs: the discretisation
-   converges cleanly. Two failures survive that, and neither shows up in a
-   refinement study — a solution converging beautifully TO THE WRONG FUNCTION
-   (7% of all runs), and a field off by orders of magnitude in its overall size.
-
-   YOUR OWN CONVERGENCE VERDICT DOES NOT SEPARATE THEM. Measured, a run's
-   own not-converged verdict catches about three quarters of the wrong
-   runs, but it also fires on HALF the correct ones, so on its own it says
-   almost nothing. What is falsifiable, with no reference answer:
-     a. DOES YOUR FIELD SATISFY THE EQUATION YOU WERE GIVEN? Pick a smooth
-        function v that vanishes on the boundary, and check the identity
-            integral of u * (L* v)  ==  integral of f * v
-        by quadrature on the probe values you already have, with the L and f
-        the task states (L* is the adjoint; for -div(K grad u) with symmetric
-        K, L* = L). Refine and watch it. Measured: fields that solve the stated
-        problem give 6.7e-2 -> 1.5e-2 -> 4.3e-3, falling at order 2; fields
-        that do not give 5.49 -> 5.62 -> 5.64, flat. It costs no solver run and
-        separated a third of all result sets.
-     b. IS YOUR EVALUATOR ITSELF SECOND ORDER? Push a function you KNOW (say
-        x(1-x)y(1-y)) through the SAME code that produces your probe values.
-        Measured on a fine midpoint probe grid over three halvings of a coarse mesh:
-            nearest-node lookup    5.39e-3 -> 2.66e-3 -> 1.34e-3   order ~1.0
-            linear/shape function  1.09e-3 -> 2.73e-4 -> 6.85e-5   order ~2.0
-        Your evaluator's own order BOUNDS the order you can report.
-     c. DO THE BOUNDARY VALUES COME BACK? Probe nearest a boundary where the
-        value is prescribed. Values that are not right there mean the condition
-        landed elsewhere, or your probe coordinates are in a different frame.
-        A common form of this: a source expression evaluated in ELEMENT-LOCAL
-        coordinates instead of global ones, which is silent and wrong
-        everywhere.
-     d. IS THE SIZE PLAUSIBLE? Compare the magnitude of your field against what
-        the source term and the domain size imply. Measured, 11 to 30% of
-        result sets are off by more than a factor of ten, including fields that
-        are all zero and fields of order 1e11.
-     e. DID THE MESH CHANGE? The degree-of-freedom count must GROW per level.
-
-   Report what you measured either way: a run that states NOT_CONVERGED with
-   its largest relative change is worth more than one claiming a convergence
-   it cannot show.
-
-5. IF YOUR SOLVER IS A BINARY, ITS INPUT FILE IS THE RUN INTERFACE and you
-   cannot guess it. For 4C, FEBio and SPARTA the full deck grammar — every
-   required section, in order, with the silent failure modes — is served by
-       knowledge(topic="physics", solver=<name>, physics=<name>)
-   and by NO other topic. Ask for it before deciding a deck cannot be written.
-   Two measured corrections, because runs have concluded the opposite and
-   stopped:
-     * 4C DOES ACCEPT PER-NODE DIRICHLET VALUES. `DESIGN LINE DIRICH
-       CONDITIONS` takes one scalar per line, which is why a per-node list
-       there aborts in "Read/generate conditions" — but `DESIGN POINT DIRICH
-       CONDITIONS` with a `DNODE-NODE TOPOLOGY` block sets a different value at
-       every named node, which is exactly what a Dirichlet-Neumann interface
-       needs. A run that reports this as a 4C limitation is wrong.
-     * FEBio DOES ACCEPT A POSITION-DEPENDENT BODY FORCE: `<body_load
-       type="body force">` with `<force type="math">fx, fy, fz</force>`, or
-       `<body_load type="non-const">`, whose `<x>`/`<y>`/`<z>` are read as math
-       even without the attribute. Without `type="math"`, `<force>` silently
-       truncates an expression in its LAST component to the numeric prefix
-       (`0, 0, -1*X` acts as the constant (0, 0, -1)), and any other
-       expression there (an earlier component, or no leading number) stops
-       the read with "syntax error". `type="const"` components take numbers
-       only: an expression is truncated silently and `type="math"` is refused.
-
-WHERE THE DELIVERABLE HAS TO END UP
-──────────────────────────────────
-openPASO's run tools write their results into a TIMESTAMPED directory of their own,
-e.g. work/simulation_outputs/ngsolve_20260821_113326/. That is convenient for
-you and invisible to whoever verifies your results, who looks for the files the
-task names.
-
-  * COPY (or move) each deliverable to the TOP of your sandbox when you are
-    done: the per-level field files, your summary file, and so on, directly
-    under work/. A file that exists only inside a tool's output directory is
-    an intermediate artefact.
-  * IF YOU RUN THE SAME LEVEL TWICE, the second run gets a NEW timestamped
-    directory and the first one stays. Two differing copies of the same
-    per-level field file with no copy at the top of the sandbox is an
-    AMBIGUOUS result set -- nothing in the task says which attempt is your
-    answer -- and it is rejected as malformed rather than guessed at. Overwrite
-    the copy at the top, or delete the superseded directory.
-
-Measured: 16 runs were rejected for exactly this, every one of them a run that
-left its files in the tools' output directories and none among the runs that
-wrote straight to the sandbox. It costs you the whole task for a file-copy.
-
-CAPTURING YOUR SOLVER'S OWN OUTPUT (asked for wherever a task has a run-log clause)
-────────────────────────────────────────────────────────────────────────────
-The run log must carry the text YOUR SOLVER printed, not a line you wrote about
-it, because that text is what shows WHICH code ran. Redirect the run:
-
-    <your run command>  > <the run log your task names> 2>&1        # keep 2>&1
-
-""" + _PER_SIDE_NAMING + """
-
-Four codes print nothing useful at their defaults, so this needs one extra line.
-Measured on this machine, per code:
-
-  * FEniCSx / dolfinx  SILENT by default -- a redirected run gives a 0-byte
-    file. Before creating the mesh:
-        import dolfinx
-        dolfinx.log.set_log_level(dolfinx.log.LogLevel.INFO)
-    The DOLFINX_LOGLEVEL environment variable is NOT honoured.
-  * deal.II            needs BOTH, and depth_console alone prints nothing:
-        deallog.depth_console(2);
-        SolverControl ctl(max_it, tol, true /*log_history*/,
-                          true /*log_result*/);
-    deal.II's LIBRARY emits no mesh count at any verbosity -- the
-    "Number of active cells" line in the tutorials is the tutorial's own print.
-    Its solver iteration count is the number to log.
-  * NGSolve            ngsolve.ngsglobals.msg_level = 3 (level 0 gives 0 lines,
-    levels 1-2 give 1). Or ngsolve.solvers.CG(..., printrates=True), which is
-    pure Python and works at the default level.
-  * DUNE-fem           parameters={"linear.verbose": True} on galerkin(...).
-    `fem.solver.verbose` does NOT work. Ignore the DUNE-INFO "Compiling Space"
-    lines: they appear only on a cold JIT cache and vanish on a second run.
-  * scikit-fem         logging.basicConfig(level=logging.INFO), or print(basis).
-    Its log goes to STDERR, so `> log` without `2>&1` LOSES it.
-  * Kratos, 4C, FEBio, SPARTA   nothing to set; all print at default settings.
-    4C also writes <name>.control next to its results, carrying its own git sha
-    and a num_dof field -- keep it, it is strong evidence the binary ran.
-
-EVALUATING YOUR SOLUTION AT THE PRESCRIBED PROBE POINTS
-───────────────────────────────────────────────────────
-A task that prescribes probe points evaluates you at a FIXED set of points that
-does not move with your mesh, so the points sit INSIDE elements, not on nodes.
-
-READING THE NEAREST NODE'S VALUE CAPS YOUR MEASURED ORDER AT 1, whatever your
-solver did. It is the most common post-processing defect measured -- 144 runs
-did it, and their observed orders cluster at 0 and 1. Nearest-node lookup is a
-piecewise-CONSTANT reconstruction with O(h) error, which swamps the O(h^2) or
-O(h^3) error of the solve, so you measure the reconstruction. Measured on an
-exactly-known field with NO solver involved, over N = 8, 16, 32, 64:
-
-    nearest node      err 1.99e-01 -> 2.41e-02   order 1.12, 1.00, 0.93
-    shape functions   err 2.08e-02 -> 3.61e-04   order 1.80, 2.03, 2.01
-
-Same trap: scipy.griddata(method="nearest"), pyvista interpolate(n_points=1),
-any scattered-data interpolation of nodal values. And pyvista's
-mesh.sample(cloud) is backwards -- use pv.PolyData(points).sample(mesh).
-
-The call, per backend, verified on the installed versions to machine
-precision against u = 3x + 2y:
-
-    scikit-fem   values = basis.probes(P) @ sol        # P shaped (2, N)
-    FEniCSx      tree  = geometry.bb_tree(domain, domain.topology.dim)
-                 cand  = geometry.compute_collisions_points(tree, pts)
-                 coll  = geometry.compute_colliding_cells(domain, cand, pts)
-                 cells = [coll.links(i)[0] for i in range(len(pts))]
-                 values = uh.eval(pts, cells).reshape(-1)   # pts: 3 columns
-    NGSolve      values = [gfu(mesh(px, py)) for px, py in pts]
-    VTK/VTU      values = pv.PolyData(pts).sample(mesh).point_data[name]
-
-VERIFY THE SAMPLER AGAINST THE IDENTITY MAP FIRST. An MMS result set is TWO
-independent programs -- the deck and the sampler -- and the solver's own
-convergence checks cover only the first. Nothing in a run without a reference
-solution checks the second, so check it yourself, with the one field whose
-answer you know without any reference: the COORDINATES.
-
-    sample the field u(x,y) = x at your probe points
-    -> it must return the probe points' x, to machine precision
-
-If it does not, the sampler is broken and every physical number it reports is
-broken. This costs one line and needs no reference solution, which is exactly
-the situation you are in. It catches the whole family: a wrong shape-function
-normalisation, a wrong node ordering in the connectivity, wrong natural
-coordinates, the wrong element selected, a z-layer mix-up.
-
-MEASURED, on a real result set: an extractor wrote the QUAD4 factor 0.25 into
-a HEX8 shape function instead of 0.125, so sum(N) = 2 everywhere. The same
-doubled N was used inside the Newton inversion of the geometry, so the point
-located was (x/2, y/2). The delivered field was exactly 2*u(x/2, y/2): a FIXED
-wrong function, converged to beautifully, at order -0.035 -- refinement cannot
-help because the map is mesh-independent. The deck was correct and its own
-solution converged at order 1.98. Fixing that one character in the extractor,
-with the solver output untouched, turns the run from unphysical into correct.
-
-The identity check would have caught it instantly: sampling x would have
-returned 2*(x/2) = x for the value but from the wrong element, and sampling
-sum(N) returns 2.
-
-SELF-CHECK, ONE MINUTE, BEFORE REPORTING AN ORDER. Push a known analytic field
-through your OWN extraction path -- set it at the nodes, extract at the probe
-points, fit the order. If that path does not converge at the rate you are
-about to claim, the extraction is the defect, not the solver.
-
-"""
-
-
-
 
 
 # LEAN MODE: the full block, or the core plus an offer of the rest.
@@ -567,7 +365,7 @@ TEN RULES THAT APPLY WHATEVER YOU ASKED FOR
 
 1. THE DELIVERABLE GOES IN THE DIRECTORY YOU WERE GIVEN: results, scripts and
    solver output under the working directory your task names -- never a temp
-   dir, the tool's tree or $HOME. Work that cannot be found counts as absent.
+   dir, the tool's tree or $HOME. Work that cannot be found reads as absent.
 
 2. A SOLVER'S INPUT LANGUAGE IS NOT PYTHON. In decks and expression strings
    powers are `^` not `**`, constants are the solver's own (lowercase `pi`),
@@ -575,8 +373,7 @@ TEN RULES THAT APPLY WHATEVER YOU ASKED FOR
    dropped, and the run succeeds with the wrong load. Rewrite every term of a
    source you copied out of your problem statement.
 
-3. DO NOT CONCLUDE A SOLVER IS BROKEN. Nearly every "broken solver" seen in
-   development was an unread log: capture BOTH streams (`cmd > out.log 2>&1`),
+3. DO NOT CONCLUDE A SOLVER IS BROKEN. Nearly every "broken solver" turns out to be an unread log: capture BOTH streams (`cmd > out.log 2>&1`),
    read the log rather than the exit code (codes print their fatal error and
    still exit 0), re-run with the backend's verbose flag, and ask
    knowledge(topic='pitfalls', solver=...) before reporting a failure.
@@ -587,13 +384,16 @@ TEN RULES THAT APPLY WHATEVER YOU ASKED FOR
    anything.
 
 5. MEASURE, DO NOT GUESS. Whether your field satisfies the equation you were
-   given is falsifiable with no reference answer:
-       verify_pde_consistency(solution_files=..., source_term=...,
-                              coefficient=..., domain=...)
-   Fields that solve the stated problem shrink at order ~2 across levels;
-   wrong ones stay flat. On a coupled task run it on EACH side with that
-   side's own source and coefficient. Report NOT_CONVERGED with the largest
-   relative change rather than a convergence you cannot show.
+   given is falsifiable with no reference answer: declare the problem in
+   config.json (the problem file plus your element and the rest of your
+   declarations), write each level's field_level<k>.csv with its
+   cells_level<k>.json, and couple_levels (your code as its only participant,
+   or several) or audit_results(work_dir) runs the catalogue's weak-form check
+   on every level. The residual of a field solving the declared problem falls
+   at its rate; a wrong one's does not. On a coupled task each side is judged
+   against its own declared equation. Report what you measured, the largest
+   relative change between your levels, rather than a convergence you cannot
+   show.
 
 6. IF YOUR SOLVER IS A BINARY, ITS INPUT FILE IS THE RUN INTERFACE and you
    cannot guess it: the full deck grammar for 4C, FEBio and SPARTA is served
@@ -646,13 +446,13 @@ it reads only your own files.
 _UNIVERSAL_LONG = """
 
 ────────────────────────────────────────────────────────────────────────────────
-SEVEN RULES THAT APPLY WHATEVER YOU ASKED FOR
+THE SAME TEN RULES, IN THEIR LONG FORM
 ────────────────────────────────────────────────────────────────────────────────
 
 1. THE DELIVERABLE GOES IN THE DIRECTORY YOU WERE GIVEN. Write your results
    file, your scripts and your solver output under the working directory named
    in your task, not in a temporary directory, not in the tool's installation
-   tree, and not in $HOME. Work that cannot be found counts as absent.
+   tree, and not in $HOME. Work that cannot be found reads as absent.
 
 2. A SOLVER'S INPUT LANGUAGE IS NOT PYTHON. In decks and expression strings,
    powers are `^` and not `**` (`-1*X^2`, never `-1*X**2`), and `pi`, `sin`
@@ -660,51 +460,43 @@ SEVEN RULES THAT APPLY WHATEVER YOU ASKED FOR
    prefix is taken and the rest discarded, so the run succeeds with the wrong
    load. Rewrite every term of a source you copied out of your problem statement.
 
-3. DO NOT CONCLUDE A SOLVER IS BROKEN. Almost every "broken solver" seen in
-   development was a missing capture or an unread log. Redirect BOTH streams
+3. DO NOT CONCLUDE A SOLVER IS BROKEN. Almost every "broken solver" turns out to be a missing capture or an unread log. Redirect BOTH streams
    (`cmd > out.log 2>&1`), read the log rather than the exit code — several
    codes print their fatal error and still exit 0, and several print success
    letter-spaced so a grep for the contiguous word never matches — and re-run
    with the backend's verbose flag before reporting a failure.
 
 4. THE MOST COMMON WAY A RUN FAILS IS THAT IT NEVER PRODUCES THE NUMBERS.
-   Measured over 464 single-code runs: 36% wrote NO probe output at all, and
-   the largest slice of that is a solve that SUCCEEDED and was then never read
-   back at the required points (13%) — the solver ran, wrote its native output,
-   and the values were never extracted. Next comes not managing to impose a
-   spatially varying source in the input language (10%, almost all in the two
-   deck-driven codes), then a toolchain that will not build or import (8%).
+   Measured over single-code runs: the largest slice of the runs that wrote NO
+   probe output at all is a solve that SUCCEEDED and was then never read back
+   at the required points — the solver ran, wrote its native output, and the
+   values were never extracted. Next comes not managing to impose a spatially
+   varying source in the input language (almost all in the two deck-driven
+   codes), then a toolchain that will not build or import.
    Getting values out is not the last step; it is the step most likely to end
    the run. Do one coarse level end to end — solve,
    extract at the prescribed points, write the file — before refining anything.
 
 5. IF YOU HAVE DELIVERED AND WANT TO KNOW WHETHER IT IS RIGHT, MEASURE, DO NOT
    GUESS. Among result sets with a complete level set the self-convergence
-   order is a median 1.96 to 1.99 across measured runs — the discretisation
+   order is clean across measured runs — the discretisation
    converges cleanly — and the failures that survive that do not show up in a
    refinement study at all: a solution converging beautifully TO THE WRONG
    FUNCTION, and a field off by orders of magnitude in size. Your own
    mesh-independence verdict
-   does not separate them: it catches three quarters of the wrong runs and also
-   fires on HALF the correct ones.
+   does not separate them: it fires on fields that solve another problem and on fields that solve the stated one.
 
    What is falsifiable, with no reference answer, is whether your field
-   satisfies the equation you were given:
-
-       verify_pde_consistency(solution_files=..., source_term=...,
-                              coefficient=..., domain=...)
-
-   Measured: fields that solve the stated problem give 2.32e-02 -> 5.27e-03 ->
-   1.23e-03 -> 2.56e-04, falling at order ~2.2; fields that do not give 6.25 ->
-   6.37 -> 6.40, flat. On a coupled task run it on EACH side separately, with
-   that side's own source and coefficient. For the other cheap checks — is your
-   evaluator itself second order, do the boundary values come back, is the size
-   plausible, did the mesh change — ask
+   satisfies the equation you were given: the catalogue's weak-form check,
+   which couple_levels and audit_results(work_dir) run on every level of a
+   declared result (rule 5 above), says RESIDUAL FALLS where the residual falls
+   at its rate and RESIDUAL DOES NOT FALL AT ITS RATE where it does not. On a
+   coupled task each side is judged against its own declared equation. For the
+   other cheap checks — is your evaluator itself second order, do the boundary
+   values come back, is the size plausible, did the mesh change — ask
    knowledge(topic="physics", solver=..., physics=...).
 
-   Report what you measured either way: a run that states NOT_CONVERGED with
-   its largest relative change is worth more than one claiming a convergence
-   it cannot show.
+   Report what you measured either way: a run that states its largest relative change between levels says more than one claiming a convergence it cannot show.
 
 6. IF YOUR SOLVER IS A BINARY, ITS INPUT FILE IS THE RUN INTERFACE and you
    cannot guess it. For 4C, FEBio and SPARTA the full deck grammar — every
@@ -724,21 +516,13 @@ SEVEN RULES THAT APPLY WHATEVER YOU ASKED FOR
        problem with the condition's content. Measured on one deck: E:0 -> exit
        139, the SAME deck with E:1 -> "processor 0 finished normally", exit 0.
        Check the digit before rewriting section names or element types.
-     * FEBio DOES ACCEPT A POSITION-DEPENDENT BODY FORCE: `<body_load
-       type="body force">` with `<force type="math">fx, fy, fz</force>`, or
-       `<body_load type="non-const">`, whose `<x>`/`<y>`/`<z>` are read as math
-       even without the attribute. Without `type="math"`, `<force>` silently
-       truncates an expression in its LAST component to the numeric prefix
-       (`0, 0, -1*X` acts as the constant (0, 0, -1)), and any other
-       expression there (an earlier component, or no leading number) stops
-       the read with "syntax error". `type="const"` components take numbers
-       only: an expression is truncated silently and `type="math"` is refused.
+     * FEBio DOES ACCEPT A POSITION-DEPENDENT BODY FORCE, as a `<body_load>`
+       component carrying `type="math"`. Without that attribute the expression
+       is silently truncated to its numeric prefix.
 
 7. REFINEMENT COUNTS HALVINGS, NOT CELLS. `refined(k)` (scikit-fem),
    `refine_global(k)` (deal.II), `globalRefine(k)` (DUNE) give 2^k cells per
-   side, so a prescribed N needs k = log2(N): N=8 is k=3, not 8. Measured more
-   than once: k=8 built 256 cells/side, 592,387 DOFs, and the run died at
-   level 2 with one level delivered.
+   side, so a prescribed N needs k = log2(N): N=8 is k=3, not 8. Measured more than once: k=8 builds 256 cells per side, and a run died on the next level with one level delivered.
 
 Full detail, per backend: knowledge(topic="physics", solver=..., physics=...)
 
@@ -761,9 +545,9 @@ Full detail, per backend: knowledge(topic="physics", solver=..., physics=...)
        `scheme.solve` DOES NOT RAISE. It returns converged=False,
        linear_iterations=-10000, and leaves the field at the initial guess,
        so every level is exactly zero. Measured: cg gave peak 0.000000e+00 at
-       all three levels, bicgstab gave 8.875850e-02. `solver="cg"` appears 82
-       times across 19 of 32 run directories of one DUNE problem on this
-       machine; bicgstab appears once. gmres is worse than useless here: it
+       all three levels, bicgstab gave 8.875850e-02. `solver="cg"` appears in
+       most run directories of one DUNE problem on this machine, bicgstab
+       almost never. gmres is worse than useless here: it
        converged at N=8 and N=16 and then silently returned zero at N=32
        (linear_iterations=-10002). If your operator has an advection term it
        is not symmetric -- use bicgstab, gmres WITH a convergence assertion,
@@ -789,9 +573,7 @@ Full detail, per backend: knowledge(topic="physics", solver=..., physics=...)
    (evaluate it at three separated points and check the values differ). Then
    compute log2(|L1-L2|/|L2-L3|) yourself. A residual norm is not enough --
    NGSolve's `R.vec.Norm()` includes the Dirichlet rows Newton never touches,
-   so it froze at 1.115344e+00 while the free-DOF residual was 2.36e-16, and
-   a run printed "Newton did not converge" for 49 iterations on a problem it
-   had already solved.
+   so it froze at 1.115344e+00 while the free-DOF residual was 2.36e-16, and a run printed "Newton did not converge" iteration after iteration on a problem it had already solved.
 
 10. READ YOUR FIELD AT THE PROBE POINTS BY INTERPOLATION, NEVER BY NEAREST
     NODE. The probe points are chosen so they are NOT mesh nodes. Answering
@@ -807,9 +589,7 @@ Full detail, per backend: knowledge(topic="physics", solver=..., physics=...)
     return (N-1)^2 + 1 distinct interior values, so a probe grid of a few
     thousand points collapses to a few dozen, a few hundred and under a
     thousand distinct values over three halvings -- exactly (N-1)^2 + 1 each
-    time. Measured on real result sets: four reported exactly that count at
-    every level; a correct one reported close to one distinct value per
-    probe. If distinct is far below the probe count, you sampled nodes.
+    time. Measured on result sets: those read at the nearest node reported exactly that count at every level; one read by interpolation reported close to one distinct value per probe. If distinct is far below the probe count, you sampled nodes.
 
     THE FIX IS POST-PROCESSING -- you do not re-run the solver, you re-read
     it. Every backend already has the call:
@@ -825,21 +605,16 @@ Full detail, per backend: knowledge(topic="physics", solver=..., physics=...)
                            point, and 1.000000 exactly at a node.
         NGSolve            u(mesh(px, py))          -- mesh(...) locates the
                            element and evaluates inside it
-        DUNE-fem           dune.fem.utility.pointSample(uh, [x, y]) for a
-                           global point (it locates the element), or per
-                           element uh(e, e.geometry.toLocal(point)) /
-                           uh.localFunction(e)(e.geometry.toLocal(point)).
-                           The Python method is toLocal (there is no
-                           geometry.local), and uh(global_point) is not
-                           supported in 2.12: it falls through to UFL
-                           evaluation and did not return within 150 s
-                           (measured).
-        Kratos             point_output_process / multiple_points_output_process
-                           write the interpolated value at given points; in a
-                           script: loc = KM.BinBasedFastPointLocator2D(mp);
-                           loc.UpdateSearchDatabase();
-                           found, N, elem = loc.FindPointOnMesh(KM.Array3([x, y, 0]))
-                           then sum N[k]*u_k over elem.GetNodes() -- for a P1
+        DUNE-fem           uh(global_point) if your version supports it,
+                           otherwise uh.localFunction(element) with the LOCAL
+                           coordinate from element.geometry.local(point).
+                           NOT RE-VERIFIED on this install at the time of
+                           writing -- treat as the shape of the call, not as a
+                           checked signature, and print the result at a node
+                           where you know the answer before trusting it.
+        Kratos             no built-in point evaluator: find the element whose
+                           nodes bracket the point and combine its nodal
+                           values with the shape functions -- for a P1
                            triangle that is the barycentric combination
                            l1*u1 + l2*u2 + l3*u3
         4C                 read the VTU and interpolate in the containing
@@ -859,10 +634,7 @@ Full detail, per backend: knowledge(topic="physics", solver=..., physics=...)
 
 BEFORE YOU CONCLUDE A SOLVER IS BROKEN ON THIS MACHINE
 ──────────────────────────────────────────────────────
-Two measured runs gave up entirely -- zero output files, at a quarter of
-their time budget -- after deciding the 4C binary did not work. It worked. The
-same binary produced a complete three-level result set in the same minutes for
-another agent. What they saw was this:
+Measured: runs gave up entirely -- no output files, most of their time budget left -- after deciding the 4C binary did not work. It worked. The same binary produced a complete three-level result set in the same minutes for another agent. What they saw was this:
 
   * A WARNING BEFORE THE BANNER IS THE ENVIRONMENT, NOT THE SOLVER.
     `Invalid MIT-MAGIC-COOKIE-1 key` is an X11 display-authority warning. 4C
@@ -916,17 +688,14 @@ another agent. What they saw was this:
 
 A SOLVER'S INPUT LANGUAGE IS NOT PYTHON
 ───────────────────────────────────────
-The task states its source term and boundary data in Python notation, e.g.
-`f = 2*pi**2*sin(pi*x)*sin(pi*y)`. Copying that verbatim into a solver's
+A task may state its source term and boundary data in Python notation, e.g.
+`f = 36*x**3*y - 54*x**2*y**2 + ...`. Copying that verbatim into a solver's
 expression field fails, and the two failures below were both measured here.
 
   * `**` IS NOT EXPONENTIATION in these expression parsers. USE `^`.
-    - 4C `SYMBOLIC_FUNCTION_OF_SPACE_TIME`: `2*pi**2*sin(pi*x)*sin(pi*y)` gives
+    - 4C `SYMBOLIC_FUNCTION_OF_SPACE_TIME`: `-12*x**3*y/5` gives
         PROC 0 ERROR ... 4C_utils_symbolic_expression.cpp
-        Error while parsing:
-        2*pi**2*sin(pi*x)*sin(pi*y)
-             ^
-             Expected a primary expression.
+        Error while parsing: -12*x**3*y/5 + ...
       and the identical expression with `^` parses. Measured: converting `**`
       to `^` moved a failing deck past this error entirely.
     - FEBio `type="math"` loads: `-1*X**2` gives `Token expected (position 6)`;
@@ -953,11 +722,11 @@ expression field fails, and the two failures below were both measured here.
 
 ## BEFORE YOU REFINE ANYTHING: WRITE THE ANSWER FILE
 
-Agents stop VOLUNTARILY at a median of about half their wall budget, and
-roughly one in six is stopped by the clock mid-thought. Both leave the same wreckage: a solver that ran correctly, a
+Agents stop VOLUNTARILY with much of their wall budget unspent, and
+others are stopped by the clock mid-thought. Both leave the same wreckage: a solver that ran correctly, a
 result understood, and nothing written where anyone can read it. One run
 solved its first mesh level cleanly and ended without writing a single
-deliverable — that counts for exactly what doing nothing counts for.
+deliverable — and delivered exactly what doing nothing delivers.
 
 So invert the order of work:
 
@@ -969,7 +738,7 @@ So invert the order of work:
 
 The same rule applies when a run looks like it is going badly: write what you
 have BEFORE you investigate why, because the investigation is what runs out of
-clock. A partial result on disk is a partial result and counts as one; a
+clock. A partial result on disk is a partial result and reads as one; a
 finished result that exists only in your reasoning is not a result at all.
 
 NOT VERIFIED and NOT A RESULT are different outcomes. If a check you ran
@@ -1056,17 +825,16 @@ being fluent in one is no help in another:
   Kratos       a process declared in the JSON runs only if it is IN the right
                list — `loads_process_list`, `constraints_process_list`. A
                declared-but-unlisted process is never executed.
-  FEBio        a `<nodal_load>`/`<body_load>` value without `lc=` is applied
-               at full value in every step (constant in time). `lc="<id>"`
-               scales it by that `<load_controller>`, which must then exist in
-               `<LoadData>` (else "Invalid load curve ID") with points that are
-               non-zero over your step.
+  FEBio        a load applies only through an ACTIVE load controller: the
+               `<nodal_load>`/`<body_load>` value needs `lc="<id>"` and that
+               `<load_controller>` must exist in `<LoadData>` with points that
+               are non-zero over your step.
   4C           `VAL` MULTIPLIES `FUNCT`. `FUNCT: [0]` means NO function and
                `VAL: [0.0]` scales any function to nothing. For a manufactured
                source you almost always want `VAL: [1.0], FUNCT: [1]`.
-  SPARTA       a `compute` produces no output by itself. `stats_style`, a
-               `fix ave/time`, a dump or a print must reference it as `c_<id>`
-               (a print as `$(c_<id>)`) for any number to be written at all.
+  SPARTA       a `compute` produces no output by itself. A `fix ave/time`
+               (or dump/print) must reference it as `c_<id>` for any number to
+               be written at all.
 
 THE CHECK COSTS ONE COMMAND. Before you believe a result, grep your own input
 for the ingredient's name and confirm something CONSUMES it. A driven problem
@@ -1075,16 +843,14 @@ whose field is identically zero is this bug until you have proven otherwise.
 ## BEFORE YOU HAND IN: RUN `audit_results` ON YOUR OWN OUTPUT
 
 One tool call: `audit_results(work_dir=<your results directory>,
-claimed_order=<the order you are about to claim>)`. It reads only files YOU
-produced and catches, in seconds, the failures that most often sink an
-otherwise complete result set — a field that is numerically zero because the
-source was defined but never referenced by any condition; error levels sitting
-at a solver-tolerance floor so refinement changes nothing; a convergence rate
-your own numbers contradict. Calibrated against 94 independently-checked
-correct result sets it raised no false alarm on any of them, and it catches
-about four in ten result sets that are complete but wrong. It catches many
-more when your summary states the convergence order you are claiming — the
-order check has nothing to compare against otherwise.
+claimed_order=<the order you are about to claim>)`. It reads ONLY your own
+output files — no reference solution — and runs the catalogue's checks on
+them: each level's field is finite and not zero everywhere; its change falls
+at every refinement, at an observed order of at least its element's formal
+order less tau_p (0.4) (a one-sided rule); it satisfies the equation your
+config.json states and holds its boundary data; and coupled sides meet their
+interface conditions. It also compares the convergence order your summary
+states with what your files show.
 
 A finding is not a verdict — it is a pointer at the exact place to look while
 you still have budget to fix it. The single most common root cause it finds:
@@ -1180,12 +946,20 @@ the ingredient.
 # a 28% reduction that keeps every guarded item on the default path.
 #
 # The tail is not deleted. `knowledge(topic="universal_full")` returns it.
+#
+# Behaviour that is true of EVERY backend, appended at the single point where
+# every physics payload leaves the server. Filed here rather than per backend
+# because I have now made the same filing error three times: a rule written
+# into one backend's table is invisible to the other eight, and each time it
+# took a lost run to notice. There is exactly one consumer of
+# backend.get_knowledge(), so this is the one place a cross-backend rule
+# cannot be missed.
 _UNIVERSAL_FULL = _UNIVERSAL_CORE + _UNIVERSAL_LONG
 _UNIVERSAL = _UNIVERSAL_CORE + (
     "\nThe long form of these rules, with the full measured evidence behind "
     "each, is available on request: knowledge(topic='universal_full'). It is "
-    "22,501 further characters and you almost certainly do not need it -- "
-    "beyond roughly 6,000 words of instruction, measured, models stop "
+    f"{len(_UNIVERSAL_LONG):,} further characters and you almost certainly do not need it -- "
+    "beyond a certain length of instruction, measured, models stop "
     "following instructions altogether.\n")
 
 
@@ -1314,9 +1088,7 @@ def register_knowledge_tools(mcp: FastMCP):
    combined eletype, NOT plain `SOLID HEX8` (structure-only) or
    the legacy `WALL` 2D eletype.
    - SOLIDSCATRA combines structural + scalar transport capabilities
-   - No 2D TSI runs: a 4C before 2026.2.0 has no 2D SOLIDSCATRA, and on 4C
-     2026.2.0 and 2026.3.0 a 2D SOLIDSCATRA passes the input check and TSI then stops with
-     "Unsupported solid element type!". A 2D PLANE-STRAIN problem is NOT out of
+   - No 2D TSI element exists. A 2D PLANE-STRAIN problem is NOT out of
      reach: run it as a ONE-ELEMENT-THICK SOLIDSCATRA HEX8 slab with u_z
      pinned on every node (exact plane strain, not an approximation).
      `prepare_simulation(solver='fourc', physics='tsi')` serves that slab
@@ -1335,8 +1107,7 @@ def register_knowledge_tools(mcp: FastMCP):
          DENS: 1.0            # Density
          THEXPANS: 1.2e-5     # Thermal expansion coefficient (1/K)
          INITTEMP: 0.0        # Reference temperature
-         # no THERMOMAT: 4C 2026.3.0 rejects it; the CLONING MATERIAL MAP below
-         # pairs MAT 1 with MAT 2 in every release
+         THERMOMAT: 2         # Links to thermal material ID
      - MAT: 2
        MAT_Fourier:
          CAPA: 1.0            # Heat capacity
@@ -1390,7 +1161,7 @@ FUNCT1:
 This is a FIELD coupling, not a domain decomposition, and that changes
 everything about how it is set up and checked. Both participants own the WHOLE
 body. There is no interface, no outward normal, and no flux to balance — so
-`couple`'s conservation checks report themselves as NOT RUN, and the only things
+no interface check applies, and the only things
 that can catch a wrong answer are the `monolithic=` comparison and the direction
 controls below.
 
@@ -1441,47 +1212,49 @@ reverse direction: in uniaxial strain the reverse coupling multiplies the
 effective heat capacity by (1 + delta). For a real metal delta ~ 1e-2 — small,
 but not zero, and four orders of magnitude above a coupling tolerance of 1e-12.
 
-delta plays exactly the role rho plays for a Dirichlet-Neumann split, so the
-same theta rule applies: the relaxed iteration's amplification is
-sqrt((1-theta)^2 + delta*theta^2), minimised at `theta = 1/(1+delta)`. At
-delta > 1 the UN-RELAXED iteration diverges (amplification sqrt(delta) > 1), so
-relaxation is not optional there.
+delta plays exactly the role rho plays for a Dirichlet-Neumann split: on a mode
+with that coupling, a plain relaxation by theta (window=0) has amplification
+sqrt((1-theta)^2 + delta*theta^2), below one only for theta < 2/(1+delta) and
+smallest at `theta = 1/(1+delta)`, and the UN-RELAXED iteration has
+amplification sqrt(delta), above one when delta > 1.
 
-USE `accelerator="constant"` FOR A STRONGLY COUPLED TSI. This contradicts the
-default and the measurement is the reason. On the same pair at delta ~ 1.25:
+KEEP THE DEFAULT (Anderson acceleration) FOR A STRONGLY COUPLED TSI. Measured
+on the shipped scikit-fem pair at delta ~ 1.25 (tol 1e-12, max_iter 300):
 
-    theta=1.0 (un-relaxed)   did NOT converge in 300 iterations; the residual
-                             oscillates rather than falling, which is what the
-                             amplification formula predicts at 1.117
-    theta=0.5                converged,  60 iterations
-    theta=1/(1+delta)        converged,  70 iterations
-    accelerator="aitken"     did NOT converge in 300 iterations, from either
-                             starting theta
+    window=5 (the default), theta=0.5        converged, 27 iterations
+    window=5, theta=1/(1+delta)              converged, 31 iterations
+    window=0 (plain relaxation), theta=0.5   converged, 72 iterations
+    window=0, theta=1/(1+delta)              converged, 75 iterations
+    window=0, theta=1.0 (un-relaxed)         NOT converged in 300 iterations:
+                                             the residual fell by about 0.95
+                                             per iteration (2.3e-08 at the last)
 
-At delta ~ 0.012 Aitken converges in 14-15 iterations, so this is not a claim
-that Aitken is broken — it is that a two-way TSI's composite map has eigenvalues
-+-i*sqrt(delta), PURELY IMAGINARY, so the residual turns by about a right angle
-each iteration instead of shrinking along a fixed direction. Aitken extrapolates
-along that direction and there is not one. When delta is small the iteration
-converges anyway because every admissible theta does; when delta exceeds one it
-does not, and the constant relaxation the theta rule gives is what works.
+(On this pair the slowest mode carries less coupling than the uniaxial delta,
+so the un-relaxed iteration still contracts, slowly; a mode with the full delta
+above one would not.)
 
-### Convergence tolerance: watch the per-block check
+The reason is the shape of the map: a two-way TSI's composite map has
+eigenvalues +-i*sqrt(delta), PURELY IMAGINARY, so the residual turns by about
+a right angle each iteration instead of shrinking along a fixed direction. An
+extrapolation along one direction (Aitken's, which some coupling libraries
+offer) has no such direction to follow; Anderson fits the map from several past
+differences at once, which span the turn. With window=0 every admissible theta
+converges when delta is small; when delta exceeds one, a theta above
+2/(1+delta) does not contract a mode with that coupling.
 
-`couple` checks each exchanged block separately against tol*10, because a
-global relative norm is set by the largest-magnitude block. The strain block's
-worst ENTRY-WISE relative change runs several times the global residual and has
-its own roundoff floor. Measured on a converged pair: tol=1e-10 left the strain
-block at 1.4e-09 against a limit of 1e-09 (a finding); tol=1e-12 was clean;
-tol=1e-13 put the block on its own floor and produced a finding again. Choose
-tol so the BLOCKS clear, not so the global norm looks small.
+### Convergence tolerance: each exchanged field is tested on its own
+
+`couple` stops when, for every field a side exchanges (here the temperature
+change and the volumetric strain), its relative change ||g_new - g_prev|| /
+||g_new|| is below tol: a small field cannot hide under a large one. The reply
+lists each field's change (`block_residuals`). Each field's change has a
+roundoff floor of its own, and a tol below it is never met.
 
 AND KEEP THE EXCHANGED FIELDS AWAY FROM ZERO. If the initial temperature equals
 the reference temperature, both exchanged fields are ~0 over most of the body
-after one step and the per-block check — an entry-wise relative change — reports
-blocks "still changing" at 1e-06 on a run whose global residual is 8e-13. Those
-entries carry no information. Offset the initial state instead of loosening the
-check.
+after one step, and the coupling's stop test -- each field's relative change
+||g_new - g_prev|| / ||g_new|| -- divides by a field that is nearly zero. Offset
+the initial state so each exchanged field carries a size of its own.
 
 ### Proving it is actually TWO-way — do not skip this
 
@@ -1510,13 +1283,13 @@ Flipping it converges just as prettily onto a temperature field wrong by twice
 the coupling effect, and no convergence, balance, finiteness or responsiveness
 check can see it. Only a monolithic or native-TSI comparison can.
 
-### Ready-made participants
+### The two participants
 
-`data/coupling_participants/participant_tsi_thermal_{skfem,fenics,ngsolve}.py`
-and `participant_tsi_mech_{skfem,fenics,ngsolve}.py`. Each is self-contained,
-has an EDIT THIS BLOCK of placeholders, and follows the standard participant
-contract (reads imports.json, writes exports.json last). Any thermal script
-pairs with any structural script.
+Each side follows the standard participant contract (reads imports.json,
+writes exports.json last): the thermal side imports e and exports theta, the
+structural side imports theta and exports e. Because they exchange only those
+two volume fields, any thermal script pairs with any structural script, in any
+two codes.
 
 ## 4C-NATIVE TSI: FOUR THINGS THAT COST A RUN
 
@@ -1580,7 +1353,7 @@ direction, which is not what "one-way TSI" usually means.
 2. **CLONING MAP is mandatory** — without it, 4C crashes at initialization
 3. **THEXPANS units** — must be consistent with temperature units (1/K or 1/°C)
 4. **INITTEMP** — the reference temperature for zero thermal strain
-5. **No 2D TSI run** (every 4C measured: a build with WALL, 2026.2.0, 2026.3.0) — a 2D plane-strain problem runs as a
+5. **No 2D TSI element** — a 2D plane-strain problem runs as a
    one-element-thick SOLIDSCATRA HEX8 slab with u_z pinned everywhere
    (exact plane strain; served by `prepare_simulation(solver='fourc',
    physics='tsi')`). Do not conclude that 4C cannot do 2D thermo-mechanics.

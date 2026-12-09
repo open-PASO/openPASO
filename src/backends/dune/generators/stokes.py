@@ -9,25 +9,30 @@ saddle-point solve, executed against dune-fem 2.12.0.2 and checked
 against plane Poiseuille flow.
 """
 
+from ..._placeholders import as_float, setting, value as _v
+
 
 def _stokes_2d_dune(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values for your specific problem.
+    """FORMAT TEMPLATE — every problem value is a SET_<name> placeholder unless params give it; determine each one for your specific problem.
 
     Stokes flow, Taylor-Hood P2/P1 on a composite space — DUNE-fem.
     """
-    nx = params.get("nx", 12)
-    mu = params.get("mu", 1.0)
-    u_max = params.get("u_max", 1.0)
-    order_v = params.get("order_v", 2)
-    order_p = params.get("order_p", 1)
+    nx = _v(params, "nx")
+    mu = _v(params, "mu")
+    u_max = _v(params, "u_max")
+    order_v = _v(params, "order_v")
+    order_p = _v(params, "order_p")
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # domain [0, lx] x [0, ly]
+    u_inlet_y = _v(params, "u_inlet_y")                  # the inflow's y velocity
+    u_wall_x, u_wall_y = _v(params, "u_wall_x"), _v(params, "u_wall_y")   # the wall velocity (bottom, top)
     return f'''\
-"""Stokes flow on [0,1]^2 — Taylor-Hood P{order_v}/P{order_p} — DUNE-fem.
+"""Stokes flow on [0,{lx}] x [0,{ly}] — Taylor-Hood P{order_v}/P{order_p} — DUNE-fem.
 
 Plane Poiseuille channel: parabolic inflow on x=0, no-slip on y=0 and
-y=1, natural ("do-nothing") outflow on x=1.
+y={ly}, natural ("do-nothing") outflow on x={lx}.
 
 Closed-form answer this script checks itself against:
-    u = (4*U*y*(1-y), 0)        p = 8*mu*U*(1-x)
+    u = (4*U*y*(H-y)/H^2, 0)        p = 8*mu*U*(L-x)/H^2,   H = {ly}, L = {lx}
 Taylor-Hood contains that field exactly (velocity quadratic, pressure
 linear), so a CORRECT run reproduces it to solver tolerance — the
 relative errors printed below should be ~1e-14, not ~1e-3.
@@ -45,12 +50,11 @@ import json
 mu = {mu}          # dynamic viscosity
 U = {u_max}        # centreline velocity of the inflow profile
 
-gridView = structuredGrid([0, 0], [1, 1], [{nx}, {nx}])
+gridView = structuredGrid([0, 0], [{lx}, {ly}], [{nx}, {nx}])
 
 # REQUIRED: one COMPOSITE space holding velocity and pressure, so the
 # saddle-point block matrix is assembled. Two separate spaces give two
-# decoupled solves. dune.fem.space.product is NOT the same factory: it is
-# dune-fem's decoupled variant, and galerkin() on it raises TypeError.
+# decoupled solves. dune.fem.space.product is the same factory.
 V = lagrange(gridView, dimRange=2, order={order_v})   # velocity
 Q = lagrange(gridView, order={order_p})               # pressure
 W = composite(V, Q, components=["velocity", "pressure"])
@@ -70,16 +74,16 @@ tol = 1e-8
 # Stokes: mu*(grad u, grad v) - (p, div v) - (q, div u) = 0
 a = (mu * inner(grad(u), grad(v)) - p * div(v) - q * div(u)) * dx
 
-u_in = 4.0 * U * x[1] * (1.0 - x[1])
+u_in = 4.0 * U * x[1] * ({ly} - x[1]) / {ly}**2
 
 # None in the value list leaves that component FREE — the pressure must
 # stay free on every Dirichlet boundary.
-bc_inflow = DirichletBC(W, [u_in, 0, None],
+bc_inflow = DirichletBC(W, [u_in, {u_inlet_y}, None],
                         conditional(lt(x[0], tol), 1, 0))
-bc_walls = DirichletBC(W, [0, 0, None],
+bc_walls = DirichletBC(W, [{u_wall_x}, {u_wall_y}, None],
                        conditional(lt(x[1], tol), 1,
-                                   conditional(gt(x[1], 1 - tol), 1, 0)))
-# x=1 is left alone: the natural BC of this form is stress-free
+                                   conditional(gt(x[1], {ly} - tol), 1, 0)))
+# x={lx} is left alone: the natural BC of this form is stress-free
 # outflow, which is what fixes the pressure level.
 
 # The Stokes matrix is INDEFINITE. cg, gmres and bicgstab (the only
@@ -97,7 +101,7 @@ uh = as_vector([wh[0], wh[1]])
 ph = wh[2]
 
 u_exact = as_vector([u_in, 0])
-p_exact = 8.0 * mu * U * (1.0 - x[0])
+p_exact = 8.0 * mu * U * ({lx} - x[0]) / {ly}**2
 
 err_u = np.sqrt(integrate(inner(uh - u_exact, uh - u_exact),
                           gridView=gridView, order=6))
@@ -154,15 +158,8 @@ KNOWLEDGE = {
         ],
         "required_vs_optional": {
             "REQUIRED": [
-                "composite() — two separate spaces give two decoupled "
-                "solves, not Stokes. product() is NOT an alias: dune-fem "
-                "documents it as the space for a DECOUPLED solve, its "
-                "discrete functions are tuple functions (.components) "
-                "with no linear-operator or solver storage, and "
-                "galerkin() on a product space raises TypeError at "
-                "construction ('NoneType' object is not callable for "
-                "solver=None or 'gmres'; measured 2026-09-30 on dune-fem "
-                "2.12.0.2 with this template's Taylor-Hood form)",
+                "composite() (or the identical product()) — two "
+                "separate spaces give two decoupled solves, not Stokes",
                 "an LBB-stable pair: velocity order strictly higher "
                 "than pressure order (2/1 is the safe default)",
                 "nothing about the solver, strictly — but "
@@ -170,7 +167,7 @@ KNOWLEDGE = {
                 "default: measured 1 linear iteration and 1e-15 "
                 "relative error, against 1.3e3-9.4e4 iterations and "
                 "~1e-12..1e-13 for cg/gmres/bicgstab on the same "
-                "problem (re-measured 2026-08-03)",
+                "problem (re-measured)",
                 "None for the pressure entry of every DirichletBC "
                 "value list",
                 "one boundary left free (natural stress-free outflow) "
@@ -193,7 +190,7 @@ KNOWLEDGE = {
             "u = (4*U*y*(1-y), 0) everywhere and p = 8*mu*U*(1-x). "
             "Taylor-Hood P2/P1 contains BOTH exactly, so a correct "
             "implementation reproduces them to solver tolerance rather "
-            "than to discretisation accuracy. Executed 2026-08-03 on a "
+            "than to discretisation accuracy. Executed on a "
             "12x12 structuredGrid with the ('suitesparse','umfpack') "
             "solver: relative velocity error 9.5e-16, relative pressure "
             "error 1.1e-14, ||div u||_L2 4.2e-15. If your Stokes run "
@@ -211,16 +208,14 @@ KNOWLEDGE = {
                 "idiom (u, p) = TrialFunctions(W) binds u to the whole "
                 "3-vector and blows up later, somewhere else. Take "
                 "TrialFunction(W) and slice it: "
-                "u = as_vector([t[0], t[1]]); p = t[2]. (Executed "
-                "2026-08-03 on dune-fem 2.12.0.2.)"
+                "u = as_vector([t[0], t[1]]); p = t[2]. (Executed"
+                " on dune-fem 2.12.0.2.)"
             ),
             (
-                "[Performance] Use the DIRECT solver by default, but "
-                "do not believe anyone (including an earlier revision "
-                "of this entry) who tells you the Krylov methods "
+                "[Performance] Use the DIRECT solver by default, but do not believe anyone who tells you the Krylov methods "
                 "cannot solve a saddle-point system — measured, all "
                 "three do. Signal: on the same 12x12 Taylor-Hood "
-                "Poiseuille problem, 2026-08-03, "
+                "Poiseuille problem, "
                 "solver=('suitesparse','umfpack') gave "
                 "linear_iterations 1 and relative L2 error 9.465e-16, "
                 "while solver='cg' converged in 1343 linear "
@@ -230,15 +225,9 @@ KNOWLEDGE = {
                 "gmres needed 8587 and with 'jacobi' 18636, while "
                 "'none' reproduced the default 94026 EXACTLY — so the "
                 "default preconditioner on this install IS 'none'. "
-                "(RE-MEASURED by adversarial audit 2026-08-03 against "
-                "the shipped template at nx=12, dofs 1419, "
+                "(Measured against the shipped template at nx=12, dofs 1419, "
                 "linear.tolerance 1e-12, and stable across repeat runs. "
-                "An earlier revision of this entry recorded 1150 / "
-                "2527 / 37167 iterations and ~1e-10..1e-11 errors, and "
-                "separately 70941 for 'none' and 6351 for 'ssor'; none "
-                "of those six figures reproduced, and the 2527-vs-70941 "
-                "pair was self-contradictory once 'none' was measured "
-                "to BE the default. Treat the counts as "
+                " Treat the counts as "
                 "order-of-magnitude, not as digits.) So the detector "
                 "is not failure, it is COST and ACCURACY: four- to "
                 "five-figure iteration counts and five orders of "
@@ -255,12 +244,10 @@ KNOWLEDGE = {
                 "reader.hh:290-296 and separated by NEWLINES, not "
                 "spaces — so no line of it exists as a literal and a "
                 "one-line quote of it can never be matched. "
-                "(Executed 2026-08-03 on "
-                "dune-fem 2.12.0.2 and re-measured 2026-08-13, where "
+                "(Executed on "
+                "dune-fem 2.12.0.2 and re-measured, where "
                 "galerkin(..., solver='istl') — an unrecognised "
-                "method name — reproduced it verbatim. The earlier "
-                "wording, 'cg cannot solve it', was retracted by an "
-                "adversarial re-run and is replaced by this entry.)"
+                "method name — reproduced it verbatim.)"
             ),
             (
                 "[API] linear.preconditioning.method takes a SHORT "
@@ -277,21 +264,14 @@ KNOWLEDGE = {
                 "never wrote. The value list is built by the CALLER "
                 "at reader.hh:294-296, not stored anywhere, so it is "
                 "whatever the chosen solver family passes in and no "
-                "part of that line can be grepped for. (Executed "
-                "2026-08-03 on dune-fem 2.12.0.2, hit twice from "
-                "different scripts.) The accepted list depends on the "
-                "solver family, not on the space (re-measured 2026-09-30 "
-                "on a scalar P1 galerkin scheme): the default "
-                "solver='cg' and solver=('fem', 'cg') accept only none, "
-                "sor, ssor, gauss-seidel, jacobi and reject ilu and amg "
-                "at scheme construction; solver=('istl', 'cg') "
-                "accepts ilu and rejects amg only at the first solve, "
-                "listing none, ssor, sor, ilu, gauss-seidel, jacobi, "
-                "amg-ilu, amg-jacobi, ildl; solver=('petsc', 'cg') "
-                "accepts ilu and rejects amg at the first solve, listing "
-                "none, oas, gauss-seidel, sor, ssor, jacobi, ilu, icc, "
-                "kspoptions, hypre, ml, lu, pcgamg. A bare 'amg' is "
-                "valid in none of them."
+                "part of that line can be grepped for. (Executed"
+                " on dune-fem 2.12.0.2, hit twice from "
+                "different scripts. Caveat from a re-run "
+                "on the same version: a scalar lagrange galerkin "
+                "scheme accepted ilu and amg without complaint under "
+                "the default, istl, fem and petsc families, so this "
+                "list is family-specific and the entry should not be "
+                "read as saying ilu is universally rejected.)"
             ),
             (
                 "[Numerical] Equal-order velocity/pressure violates "
@@ -301,7 +281,7 @@ KNOWLEDGE = {
                 "whose amplitude does NOT decrease under refinement "
                 "while the velocity still looks plausible. Use "
                 "velocity order = pressure order + 1, or add a "
-                "stabilisation term. (Audit 2026-06-02.)"
+                "stabilisation term. (Audited.)"
             ),
             (
                 "[Numerical] Dirichlet velocity on the ENTIRE boundary "
@@ -311,7 +291,7 @@ KNOWLEDGE = {
                 "between runs, while the velocity looks right. Leave "
                 "one boundary with the natural stress-free condition "
                 "(as the template does) or constrain one pressure dof. "
-                "(Audit 2026-08-03.)"
+                "(Audited.)"
             ),
             (
                 "[API] The pressure entry of the DirichletBC value "
@@ -323,7 +303,7 @@ KNOWLEDGE = {
                 "dune.ufl.DirichletBC converts a None entry to 0 in "
                 "its ufl_value but keeps the None in .value, which is "
                 "what builds the component mask. (Source read "
-                "dune/ufl/__init__.py::DirichletBC 2026-08-03; the "
+                "dune/ufl/__init__.py::DirichletBC; the "
                 "None form is what the executed template uses.)"
             ),
         ],

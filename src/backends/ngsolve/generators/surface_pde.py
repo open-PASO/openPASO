@@ -1,12 +1,16 @@
 """NGSolve surface PDE generators and knowledge."""
 
 
+from ..._placeholders import as_float, expression, is_placeholder, setting, value as _v
+
+
 def _surface_pde_3d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values for your specific problem.
+    """FORMAT TEMPLATE — every problem value is a SET_<name> placeholder unless params give it; determine each one for your specific problem.
 
     Laplace-Beltrami equation on a curved surface manifold (sphere)."""
-    order = params.get("order", 3)
-    maxh = params.get("maxh", 0.3)
+    order = _v(params, "order")
+    maxh = _v(params, "maxh")
+    R = _v(params, "R")                                  # the sphere's radius
     return f'''\
 """Laplace-Beltrami on sphere surface — surface FEM — NGSolve"""
 from ngsolve import *
@@ -14,7 +18,7 @@ from netgen.occ import *
 import json
 
 # Geometry: sphere surface — set for your problem
-sphere = Sphere(Pnt(0,0,0), r=1.0)
+sphere = Sphere(Pnt(0,0,0), r={R})
 geo = OCCGeometry(sphere)
 mesh = Mesh(geo.GenerateMesh(maxh={maxh}))
 mesh.Curve({order})
@@ -26,9 +30,8 @@ print(f"Surface mesh: {{mesh.ne}} elements, {{mesh.nv}} vertices")
 # the spherical surface; without it, H1 lives on the full
 # volume and the boundary integrals below would mix trace
 # DOFs with interior DOFs.
-# Audit 2026-06-02: prior version used H1(mesh, order=...,
-# dirichlet="") on the volume mesh and then assembled
-# `grad(u) * grad(v) * ds`. NGSolve raised
+# H1(mesh, order=..., dirichlet="") on the volume mesh with
+# `grad(u) * grad(v) * ds` assembled raises
 #   NgException: Trialfunction does not support BND-forms,
 #               maybe a Trace() operator is missing, type=grad
 # Fix: restrict the space to the surface AND wrap each
@@ -36,12 +39,9 @@ print(f"Surface mesh: {{mesh.ne}} elements, {{mesh.nv}} vertices")
 # typechecks. See Joachim Schöberl's surface-FEM example
 # in iFEM lecture notes (definedon + .Trace() pattern).
 # Laplace-Beltrami on the closed surface: -div_G grad_G u = f has a one-dimensional
-# kernel (the constants), so the discrete system needs ONE constraint. The served
-# template used to add 1e-8 * u * v as a regulariser; the mesh's quadrature error
-# in int_G f (which is 0 exactly for 6z^2 - 2) was then divided by 1e-8 and came
-# out as a constant of order 10^3 -- "max=3387" for a solution whose exact
+# kernel (the constants), so the discrete system needs ONE constraint. Adding 1e-8 * u * v as a regulariser divides the mesh's quadrature error in int_G f (which is 0 exactly for this f) by 1e-8, and it comes out as a constant of order 10^3 -- "max=3387" for a solution whose exact
 # magnitude never exceeds 2/3. A Lagrange multiplier enforcing int_G u = 0 is the
-# correct constraint and adds no error. Measured and fixed 2026-09-23.
+# correct constraint and adds no error. Measured.
 fes_u = H1(mesh, order={order}, definedon=mesh.Boundaries(".*"))
 fes_l = NumberSpace(mesh, definedon=mesh.Boundaries(".*"))
 fes = fes_u * fes_l
@@ -50,7 +50,7 @@ a_c = BilinearForm(fes)
 a_c += grad(u_c).Trace() * grad(v_c).Trace() * ds
 a_c += (lam * v_c.Trace() + mu * u_c.Trace()) * ds
 a_c.Assemble()
-f_expr = 6 * z * z - 2                    # = -Delta_G (z^2 - 1/3) on the unit sphere
+f_expr = 6 * z * z / {R}**4 - 2 / {R}**2   # = -Delta_G (z^2/R^2 - 1/3) on the sphere of radius R = {R}
 f_c = LinearForm(fes)
 f_c += f_expr * v_c.Trace() * ds
 f_c.Assemble()
@@ -59,7 +59,7 @@ gf.vec.data = a_c.mat.Inverse(fes.FreeDofs(), inverse="umfpack") * f_c.vec
 gfu = gf.components[0]
 max_val = max(gfu.vec)
 min_val = min(gfu.vec)
-print(f"Solution: max={{max_val:.8f}}, min={{min_val:.8f}}   (exact Y_2^0 = z^2 - 1/3 ranges over [-1/3, 2/3])")
+print(f"Solution: max={{max_val:.8f}}, min={{min_val:.8f}}   (exact Y_2^0 = z^2/{R}^2 - 1/3 ranges over [-1/3, 2/3])")
 
 # Pointwise comparison with the exact solution at the surface vertices, and an
 # export ON THE SURFACE MESH. VTKOutput on the volume mesh evaluates a surface
@@ -78,9 +78,9 @@ _ids = sorted(_pts)
 _index = {{nr: i for i, nr in enumerate(_ids)}}
 _xyz = np.array([_pts[nr] for nr in _ids])
 _val = np.array([gfu(mesh(*_pts[nr], BND)) for nr in _ids])
-_exact = _xyz[:, 2] ** 2 - 1.0 / 3.0
+_exact = _xyz[:, 2] ** 2 / {R}**2 - 1.0 / 3.0
 _err = float(np.max(np.abs(_val - _exact)))
-print(f"max|u_h - (z^2 - 1/3)| at surface vertices = {{_err:.3e}}  (P{order} on a curved surface: O(h^2) at best; information, not a verdict)")
+print(f"max|u_h - (z^2/{R}^2 - 1/3)| at surface vertices = {{_err:.3e}}  (P{order} on a curved surface: O(h^2) at best; information, not a verdict)")
 meshio.Mesh(_xyz, [("triangle", np.array([[_index[n] for n in t] for t in _tris]))],
             point_data={{"solution": _val, "exact": _exact, "error": _val - _exact}}).write("result.vtu")
 
@@ -127,12 +127,8 @@ KNOWLEDGE = {
                 "`mesh dim mismatch in BilinearForm` is not "
                 "emitted by NGSolve 6.2.2604. Note dx on that "
                 "mesh is still meaningful for VOLUME quantities "
-                "(Integrate(CoefficientFunction(1)*dx, mesh) is "
-                "approximately the ball volume 4*pi/3 = 4.188790: "
-                "4.188891 with the template's Curve(3), 4.188792 "
-                "with Curve(4); a bare 1*dx raises TypeError). "
-                "(Verified empirically 2026-08-03 — signal-text "
-                "correction.)"
+                "(Integrate(CoefficientFunction(1)*dx, mesh) = 4 pi / 3, "
+                "the ball volume). (Verified empirically.)"
             ),
             (
                 "[API] grad on a surface mesh AUTOMATICALLY "
@@ -157,8 +153,8 @@ KNOWLEDGE = {
                 "support BND-forms ... type = grad' — but it is "
                 "NOT required for a GridFunction, where "
                 "grad(gfu) under ds returns the same value. "
-                "(Verified empirically 2026-08-03, refined "
-                "2026-08-06 on NGSolve 6.2.2604 — the cost claim "
+                "(Verified empirically, refined"
+                " on NGSolve 6.2.2604 — the cost claim "
                 "is replaced by a structural one.)"
             ),
             (
@@ -180,24 +176,21 @@ KNOWLEDGE = {
                 "mean (or pin a DOF) before reporting min/max. "
                 "NOTE: `KSPSolve: DIVERGED_BREAKDOWN` is a PETSc "
                 "string and is never emitted by NGSolve. "
-                "(Verified empirically 2026-08-03 — signal-text "
-                "correction + new failure characterisation.)"
+                "(Verified empirically.)"
             ),
             (
                 "[Numerical] mesh.Curve(order) improves geometry "
                 "approximation for curved surfaces. Signal: unit "
                 "Sphere via OCCGeometry, maxh=0.3, "
-                "Integrate(CoefficientFunction(1)*ds, mesh) "
-                "against the exact 4*pi = "
-                "12.56637061 — no Curve 12.31844056 (1.973% "
-                "low), Curve(1) identical (it is a no-op), "
-                "Curve(2) 12.56426008 (0.0168%), Curve(3) "
-                "12.56657695 (0.0016%, absolute 2.1e-04), "
-                "Curve(5) 12.56637022 (absolute 3.9e-07). "
-                "Curve(1) buying "
-                "nothing is the surprise. (Verified empirically "
-                "2026-08-03 on NGSolve 6.2.2604 — prior "
-                "'~2-5%' / '~1e-4' estimates both hold.)"
+                "Integrate(CoefficientFunction(1)*ds, mesh) against "
+                "the exact 4*pi: "
+                "no Curve is 1.973% "
+                "low, Curve(1) identical (it is a no-op), "
+                "Curve(2) 0.0168% off, Curve(3) "
+                "0.0016% (absolute 2.1e-04), "
+                "Curve(5) 3e-8. Curve(1) buying "
+                "nothing is the surprise. (Verified "
+                "empirically on NGSolve 6.2.2604 and 6.2.2608.)"
             ),
             (
                 "[Numerical] For evolving surfaces (moving "
@@ -220,8 +213,8 @@ KNOWLEDGE = {
                 "leaves gf_new exactly zero, so a try/except gate "
                 "passes and a zero field propagates. Assert the "
                 "transported field has non-zero norm after any "
-                "cross-mesh transfer. (Verified 2026-08-06 on "
-                "NGSolve 6.2.2604 — Tier-2 fixture "
+                "cross-mesh transfer. (Verified on "
+                "NGSolve 6.2.2604 — fixture "
                 "surface_pde_ale_vs_remesh.)"
             ),
             (
@@ -247,13 +240,13 @@ KNOWLEDGE = {
                 "Glue(faces), mesh.ne == 0, "
                 "Integrate(CoefficientFunction(1)*dx, mesh) is "
                 "0.0, Integrate(CoefficientFunction(1)*ds, mesh) "
-                "equals the meshed surface area (the same value "
-                "as ds on the solid mesh; close to 4*pi only "
-                "after mesh.Curve), and a volume form such as "
-                "grad(u)*grad(v)*dx assembles an EMPTY matrix "
-                "while NGSolve prints 'used dof inconsistency' — "
-                "that message is the tell that you wrote dx where "
-                "you meant ds. Passing a face LIST together with "
+                "equals the true surface "
+                "area, and a volume form such as "
+                "grad(u)*grad(v)*dx assembles an EMPTY matrix, "
+                "a.mat.nze == 0 — that is the tell that you wrote dx "
+                "where you meant ds (6.2.2604 also prints 'used dof "
+                "inconsistency', 6.2.2608 prints nothing). Passing a "
+                "face LIST together with "
                 "dim= raises a TypeError from the pybind11 "
                 "overload resolver: it reports the constructor "
                 "arguments as incompatible and then prints "
@@ -262,10 +255,10 @@ KNOWLEDGE = {
                 "overloads and the call it was invoked with. "
                 "The head of that line is assembled at runtime "
                 "from the bound signature, so only the tail is a "
-                "literal in libngpy.so. (Verified 2026-08-06 on "
-                "NGSolve 6.2.2604 — Tier-2 fixture "
-                "surface_pde_occ_solid_vs_faces; re-reproduced "
-                "2026-08-09 with "
+                "literal in libngpy.so. (Verified on "
+                "NGSolve 6.2.2604 and 6.2.2608 — fixture "
+                "surface_pde_occ_solid_vs_faces; re-reproduced"
+                " with "
                 "OCCGeometry(list(Sphere(Pnt(0,0,0),1).faces), "
                 "dim=2).)"
             ),

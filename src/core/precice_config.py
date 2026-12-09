@@ -22,6 +22,20 @@ logger = logging.getLogger("openpaso.precice")
 # Location of libprecice.so.* — pyprecice loads it at import time.
 PRECICE_LIB_DIR = os.environ.get("PRECICE_LIB_DIR", "/opt/precice/lib")
 
+# THE ITERATION ACCELERATION of an implicit scheme: preCICE's IQN-ILS (interface quasi-Newton, inverse least
+# squares; Degroote et al. 2009, Haelterman et al. 2016), the Anderson-acceleration family couple() runs (its window
+# and its initial relaxation theta stated, as couple() states them). Its parameters, every one written into the
+# config: initial-relaxation = theta (the first step, before two residuals exist), max-used-iterations = the window
+# (the past iterations of the current time window its least-squares fit uses), time-windows-reused = 0 (no columns
+# carried over from earlier time windows: one window's fixed point is fitted from that window alone, as couple()
+# fits each coupled solve from its own iterates), and the filter and preconditioner preCICE uses when none is
+# named (preCICE 3.1 configuration reference: the QR2 filter, limit 1e-2, removes a column whose part orthogonal to
+# the others is below that fraction of its norm, which keeps the least-squares system well posed; the residual-sum
+# preconditioner scales each datum by its residuals in the current time window).
+ITERATION_ACCELERATION = "IQN-ILS"
+IQN_FILTER = ("QR2", "1e-2")
+IQN_PRECONDITIONER = "residual-sum"
+
 
 def _ensure_lib_on_path() -> None:
     """Make libprecice loadable for the pyprecice import.
@@ -44,24 +58,45 @@ def _ensure_lib_on_path() -> None:
             continue
 
 
+# SETTING (decides no verdict): how long the import probe of the preCICE bindings may take before the check reports
+# them unusable, with the reason (a refusal of couple_precice to start, never a label)
+_PROBE_TIMEOUT_S = 120
+
+
 def check_precice_available() -> tuple[bool, str]:
     """Check that the preCICE Python bindings + C++ library are usable.
 
     Returns (ok, message). Sets LD_LIBRARY_PATH so the bindings can find libprecice.
     """
     _ensure_lib_on_path()
+    # THE BINDINGS ARE IMPORTED IN A CHILD OF THIS INTERPRETER, never in this process (12 Nov 2026): `import precice`
+    # initialises Open MPI as a singleton, which writes its launcher variables (OMPI_*, PMIX_*) into the process
+    # environment, and every child started afterwards inherits them; an MPICH-built code then refuses to start MPI
+    # ("launcher not compatible with PMI1 client", measured: FEniCSx's availability probe after this check). The child
+    # inherits LD_LIBRARY_PATH as set above.
+    import subprocess
+    import sys
+    script = ("import precice\n"
+              "info = precice.get_version_information()\n"
+              "ver = info.decode().split(';')[0] if isinstance(info, bytes) else str(info)\n"
+              "print('OPENPASO_PROBE_VERSION=' + ver)\n")
     try:
-        import precice
-        info = precice.get_version_information()
-        ver = info.decode().split(";")[0] if isinstance(info, bytes) else str(info)
-        return True, f"preCICE {ver} (lib at {PRECICE_LIB_DIR})"
-    except ImportError as e:
+        r = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True,
+                           timeout=_PROBE_TIMEOUT_S, stdin=subprocess.DEVNULL)
+    except (subprocess.TimeoutExpired, OSError) as e:
+        return False, f"preCICE present but unusable: the import probe did not complete ({e})"
+    tagged = [ln.strip()[len("OPENPASO_PROBE_VERSION="):] for ln in (r.stdout or "").splitlines()
+              if ln.strip().startswith("OPENPASO_PROBE_VERSION=")]
+    if r.returncode == 0 and tagged:
+        return True, f"preCICE {tagged[-1]} (lib at {PRECICE_LIB_DIR})"
+    err = [ln for ln in (r.stderr or "").strip().splitlines() if ln.strip()]
+    last = err[-1].strip() if err else f"exit code {r.returncode}"
+    if any(ln.startswith(("ModuleNotFoundError", "ImportError")) for ln in err[-3:]):
         return False, (
-            f"preCICE Python bindings not importable ({e}). Install a pyprecice whose "
+            f"preCICE Python bindings not importable ({last.split(': ', 1)[-1]}). Install a pyprecice whose "
             f"version matches libprecice in {PRECICE_LIB_DIR}: pip install 'pyprecice==<libver>'"
         )
-    except Exception as e:
-        return False, f"preCICE present but unusable: {e}"
+    return False, f"preCICE present but unusable: {last}"
 
 
 # Data names that carry a flux/force/traction — an INTEGRATED quantity. Mapping
@@ -79,16 +114,13 @@ def validate_precice_spec(participants: list, data: list, exchanges: list, *,
     """Refuse a preCICE configuration that would run but not couple.
 
     Every check here corresponds to a config the generator used to emit happily:
-    an empty exchange list (preCICE rejects that config in each participant's
-    own Participant constructor, before its version banner and without waiting
-    for a partner: "Tag <exchange> was not found but is required to occur at
-    least once."), a participant that reads a field nobody sends it (a bare
-    KeyError out of the generator, or worse a full receive-mesh block with no
-    m2n behind it), a third participant that appears in no exchange and is
-    therefore in no coupling scheme, which preCICE aborts in its Participant
-    constructor ("No coupling scheme defined for participant ...", exit 255),
-    and a serial-implicit acceleration on data flowing the wrong way, which
-    preCICE refuses to load.
+    an empty exchange list (preCICE aborts on a blank <exchange> block, but only
+    after every solver has started, so it reads as a solver failure), a
+    participant that reads a field nobody sends it (a bare KeyError out of the
+    generator, or worse a full receive-mesh block with no m2n behind it), a third
+    participant that appears in no exchange and therefore runs an uncoupled solo
+    time loop and exits 0, and a serial-implicit acceleration on data flowing the
+    wrong way, which preCICE refuses to load.
 
     Returns advisory notes (worth saying, not worth refusing over) and raises
     ValueError, naming the offending entry, for the rest.
@@ -103,9 +135,8 @@ def validate_precice_spec(participants: list, data: list, exchanges: list, *,
     if not exchanges:
         raise ValueError(
             "no exchanges: an empty exchange list generates a config with no data "
-            "transfer at all. preCICE rejects it only at run time, as each solver "
-            "constructs its Participant (\"Tag <exchange> was not found but is "
-            "required to occur at least once.\"), not when the config is generated.")
+            "transfer at all. preCICE rejects it only once every solver has "
+            "started, so it looks like a solver failure rather than a setup one.")
     for ex in exchanges:
         for key in ("data", "from", "to"):
             if key not in ex:
@@ -137,11 +168,9 @@ def validate_precice_spec(participants: list, data: list, exchanges: list, *,
     orphan = [n for n in names if n not in touched]
     if orphan:
         raise ValueError(
-            f"participant(s) {orphan} take part in no exchange. The generated "
-            "config gives them no m2n and no place in the coupling scheme, and "
-            "preCICE aborts each of them in its Participant constructor with "
-            "\"No coupling scheme defined for participant ...\" (exit 255) while "
-            "the others couple normally.")
+            f"participant(s) {orphan} take part in no exchange. preCICE accepts "
+            "that config, gives them no m2n and no place in the coupling scheme, "
+            "and they run an uncoupled solo time loop and exit 0.")
     if len(participants) > 2:
         raise ValueError(
             f"{len(participants)} participants: this generator emits a two-participant "
@@ -183,6 +212,7 @@ def generate_precice_config(
     mapping: str = "nearest-neighbor",
     strict: bool = False,
     initial_relaxation: float = 0.5,
+    window: int = 5,
 ) -> str:
     """Generate a preCICE XML config for an ARBITRARY cross-code coupling.
 
@@ -201,11 +231,11 @@ def generate_precice_config(
         time_window, max_time: coupling time control
         max_iterations, convergence_tol: implicit-scheme controls (ignored for explicit)
         acceleration: {"type": "aitken"|"IQN-ILS", "data": data_name, "mesh": mesh_name,
-                       "initial_relaxation": float} — for implicit schemes. Without it,
-                       serial-implicit relaxes a datum sent from the second participant to
-                       the first (preCICE requires that), and parallel-implicit relaxes every
-                       exchanged datum.
+                       "initial_relaxation": float} — for implicit schemes; by default preCICE's IQN-ILS, the
+                       Anderson-acceleration family of couple() (ITERATION_ACCELERATION below)
         mapping: "nearest-neighbor" | "nearest-projection" | "rbf"
+        initial_relaxation, window: the IQN-ILS's initial relaxation theta and its window (the number of past
+                       iterations of the time window its least-squares fit uses), as couple() states them
 
     Returns:
         Complete preCICE XML configuration as a string.
@@ -295,25 +325,21 @@ def generate_precice_config(
                     "serial-implicit acceleration must use data exchanged from "
                     f"{names[1]} to {names[0]}; {acceleration.get('data')!r} is not "
                     f"(candidates: {back}). preCICE refuses such a config.")
-            acc_data = [acceleration["data"] if acceleration else back[0]]
-        elif acceleration:
-            acc_data = [acceleration["data"]]
+            acc_data = [acceleration["data"]] if acceleration else back
         else:
-            # A PARALLEL-implicit scheme relaxes EVERY exchanged field by default. Both
-            # participants solve from the other's previous iterate, so a relaxation on one
-            # field leaves the other unrelaxed. Measured 2026-09-30 with the served FEniCSx
-            # loop (a transient heat solid against a lumped wall model, 10 windows,
-            # max-iterations 50): Aitken on the heat flux alone ran every window to
-            # max-iterations, and the wall temperature ended NaN while both participants
-            # exited 0; Aitken on both fields converged to the serial-implicit wall
-            # temperature within 3e-9. preCICE 3.1.2 accepts several data in one Aitken block.
-            acc_data = [ex["data"] for ex in exchanges]
-        acc = acceleration or {"type": "aitken", "initial_relaxation": initial_relaxation}
+            acc_data = [acceleration["data"]] if acceleration else [ex["data"] for ex in exchanges]
+        acc = acceleration or {"type": "IQN-ILS", "initial_relaxation": initial_relaxation}
         cs.append(f'    <acceleration:{acc["type"]}>')
         for dn in acc_data:
-            mesh_of = acc["mesh"] if acceleration else writer_mesh[dn][1]
-            cs.append(f'      <data mesh="{mesh_of}" name="{dn}" />')
-        cs.append(f'      <initial-relaxation value="{acc.get("initial_relaxation",0.5)}" />')
+            cs.append(f'      <data mesh="{acc.get("mesh") or writer_mesh[dn][1]}" name="{dn}" />')
+        cs.append(f'      <initial-relaxation value="{acc.get("initial_relaxation", initial_relaxation)}" />')
+        if acc["type"] == "IQN-ILS":
+            # THE ALGORITHM'S PARAMETERS, every one written out (ITERATION_ACCELERATION): the window, no reuse of
+            # past time windows, and preCICE's own default filter and preconditioner, stated rather than implied
+            cs.append(f'      <max-used-iterations value="{int(window)}" />')
+            cs.append('      <time-windows-reused value="0" />')
+            cs.append(f'      <filter type="{IQN_FILTER[0]}" limit="{IQN_FILTER[1]}" />')
+            cs.append(f'      <preconditioner type="{IQN_PRECONDITIONER}" />')
         cs.append(f'    </acceleration:{acc["type"]}>')
     cs.append(f'  </coupling-scheme:{scheme}>')
     cs_xml = "\n".join(cs)
@@ -350,7 +376,7 @@ def generate_heat_coupling_config(
         flux_name: Name of the heat flux data field.
         max_iterations: Maximum implicit coupling iterations.
         convergence_tol: Convergence criterion for the coupling.
-        relaxation: Initial relaxation factor for Aitken acceleration.
+        relaxation: Initial relaxation theta of the IQN-ILS acceleration.
         time_window: Size of coupling time window.
         output_dir: Directory for preCICE output.
 
@@ -372,10 +398,10 @@ def generate_heat_coupling_config(
         max_time=time_window, max_iterations=max_iterations,
         convergence_tol=convergence_tol,
         # preCICE accelerates a SERIAL-implicit scheme on data flowing from the
-        # second participant back to the first, i.e. the FLUX here. Naming the
-        # temperature produced a config preCICE refuses to load.
-        acceleration={"type": "aitken", "data": flux_name, "mesh": mesh_name_b,
-                      "initial_relaxation": relaxation},
+        # second participant back to the first, i.e. the FLUX here (the default
+        # IQN-ILS takes it from the exchanges). Naming the temperature produced a
+        # config preCICE refuses to load.
+        initial_relaxation=relaxation,
     )
 
 
@@ -411,9 +437,8 @@ def generate_tsi_coupling_config(
         scheme="serial-implicit", dimensions=3, time_window=time_window,
         max_time=time_window, max_iterations=max_iterations,
         convergence_tol=convergence_tol,
-        # Same serial-implicit rule: accelerate on Structure -> Thermal data.
-        acceleration={"type": "aitken", "data": displacement_name,
-                      "mesh": mesh_name_b, "initial_relaxation": 0.5},
+        # Same serial-implicit rule: the default IQN-ILS accelerates the
+        # Structure -> Thermal data.
     )
 
 
@@ -499,10 +524,8 @@ def run_precice_coupling(
         max_time=max_time, time_window=time_window, **config_kw)
     cfg_path = work_dir / "precice-config.xml"
     cfg_path.write_text(cfg)
-    # preCICE re-creates (truncates) precice-<name>-iterations.log and
-    # -convergence.log only when an implicit scheme initializes. An explicit
-    # run, or one that dies before initialize(), leaves an earlier run's logs in
-    # place, where they would be read as this run's evidence.
+    # preCICE APPENDS to its per-participant iteration logs. Stale ones from an
+    # earlier run in the same directory would be read as this run's evidence.
     for stale in list(work_dir.glob("precice-*-iterations.log")) + \
             list(work_dir.glob("precice-*-convergence.log")):
         try:
@@ -533,32 +556,15 @@ def run_precice_coupling(
             lf = open(work_dir / f"{p['name']}.out", "w")
             # start_new_session so an MPI-launched participant's whole process
             # group can be killed; pr.kill() alone orphans the ranks.
-            try:
-                pr = subprocess.Popen(
-                    p["command"], cwd=work_dir, env=env, stdout=lf,
-                    stderr=subprocess.STDOUT, text=True, start_new_session=True,
-                    stdin=subprocess.DEVNULL)
-            except OSError as exc:
-                # A command that cannot be started at all (an interpreter path
-                # that does not exist). The participants already started wait in
-                # initialize() for it forever, so kill them before reporting.
-                # Measured before this: the call raised after a 10 s wait and
-                # left the partner running.
-                lf.close()
-                _kill_all()
-                raise OSError(exc.errno, f"participant {p['name']!r} could not be "
-                              f"started ({exc.strerror}: {p['command'][0]!r}); the "
-                              f"participants already started were killed") from exc
-            procs[p["name"]] = (pr, lf)
+            procs[p["name"]] = (subprocess.Popen(
+                p["command"], cwd=work_dir, env=env, stdout=lf,
+                stderr=subprocess.STDOUT, text=True, start_new_session=True, stdin=subprocess.DEVNULL), lf)
         # ONE shared deadline, and stop the moment a participant dies badly.
         # Waiting per participant with the FULL timeout meant a partner that
-        # crashed in milliseconds still cost the whole timeout (measured with
-        # that loop: 15.0 s at timeout=15 when one participant exited 1 at once;
-        # the first wait that timed out killed the rest, so one timeout, not N)
-        # while the survivor sat blocked on the m2n handshake — and
+        # crashed in milliseconds still cost the whole timeout (N x timeout in the
+        # worst case) while the survivor sat blocked on the m2n handshake — and
         # the hung participant's log, the only one that could explain the hang,
         # was never captured, because it was read only after a successful wait.
-        # A command that cannot be started at all is handled in the launch loop.
         deadline = _time.monotonic() + timeout
         while _time.monotonic() < deadline:
             for name, (pr, _lf) in procs.items():

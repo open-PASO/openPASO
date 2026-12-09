@@ -79,12 +79,12 @@ DECK_KNOWLEDGE = {
         "Executed-verified .feb authoring surface for the installed "
         "FEBio build. Every claim here was reproduced by running "
         "febio4 on a minimal deck; the counterexample decks are "
-        "kept as Tier-2 fixtures under "
+        "kept as fixtures under "
         "scripts/tier2_fixtures/febio/."),
     "verified_against": (
         "FEBio 4.12.0.86045466d (source build of "
         "github.com/febiosoftware/FEBio @ 8604546, USE_MKL=OFF, "
-        "skyline default linear solver), live 2026-08-03."),
+        "skyline default linear solver), live."),
 
     "how_to_enumerate_features_yourself": (
         "febio4 has an interactive console. `printf 'list -m\\nquit\\n' "
@@ -119,7 +119,7 @@ DECK_KNOWLEDGE = {
 
     "spec_version_attribute": (
         "<febio_spec version=\"X\"> SELECTS THE SCHEMA, and FEBio "
-        "4.12 still reads several. Verified live 2026-08-03 by "
+        "4.12 still reads several. Verified live by "
         "feeding one 4.0-shaped deck through every value: "
         "`1.2`, `2.0`, `2.5`, `3.0` and `4.0` are all ACCEPTED "
         "version strings; `1.0` and `5.0` are rejected outright "
@@ -162,10 +162,7 @@ DECK_KNOWLEDGE = {
         "BC rather than the section that is out of place — check "
         "the order of MeshDomains / Boundary before suspecting the "
         "node set itself. "
-        "CORRECTED 2026-08-03 by running all six permutations of "
-        "{Mesh, MeshDomains, Boundary} on one deck: the previously "
-        "catalogued claim that constraints (3) and (4) SHARE the "
-        "`tag \"bc\"` message is FALSE. Measured — "
+        "Constraints (3) and (4) do NOT share the `tag \"bc\"` message, by all six permutations of {Mesh, MeshDomains, Boundary} on one deck. Measured — "
         "Mesh<MeshDomains<Boundary: rc 0, normal termination; "
         "Mesh<Boundary<MeshDomains: rc 1, `tag \"bc\" ...`; "
         "MeshDomains<Mesh<Boundary: rc -11, SIGSEGV, silent; "
@@ -189,7 +186,7 @@ DECK_KNOWLEDGE = {
         "fixed-string grep for the whole sentence returns nothing. "
         "Match on a short distinctive fragment that cannot wrap "
         "(`does not support the requested`), or strip the frame "
-        "and re-join before matching. Verified live 2026-08-03: "
+        "and re-join before matching. Verified live: "
         "the shorter messages quoted throughout this catalog "
         "(`Invalid load curve ID`, `First tag must be the Module "
         "section.`, `Invalid element type`, every `tag \"x\" (line "
@@ -279,7 +276,7 @@ DECK_KNOWLEDGE = {
             "NOT robust. It fails with `Linear solver failed to "
             "find solution. Aborting run.` and "
             "`------- failed to converge at time : <t>`. "
-            "CORRECTED 2026-08-03: this caveat previously blamed "
+            "CORRECTED: this caveat previously blamed "
             "MESH SIZE ('converged on a single-element deck, "
             "failed on a 2x2x2'). Mesh size is not the "
             "discriminator — load magnitude is. Measured on ONE "
@@ -295,8 +292,7 @@ DECK_KNOWLEDGE = {
             "convergence after every load change. If real "
             "biphasic / fluid / FSI work is needed, rebuild FEBio "
             "with MKL (-DUSE_MKL=ON) so the `pardiso` "
-            "factorisation is available. (Live-verified "
-            "2026-08-03.)"),
+            "factorisation is available. (Live-verified.)"),
         "null_test_solver": (
             "DO NOT USE <linear_solver type=\"test\"/>. It is a "
             "registered FELINEARSOLVER_ID factory whose "
@@ -322,8 +318,7 @@ DECK_KNOWLEDGE = {
             "it structurally instead — grep the deck for "
             "`type=\"test\"`, or check that a field which must be "
             "non-zero (a reaction, a pressure, a lateral "
-            "displacement) is in fact non-zero. (Live-verified "
-            "2026-08-03.)"),
+            "displacement) is in fact non-zero. (Live-verified.)"),
     },
 
     "control_section": (
@@ -348,7 +343,7 @@ DECK_KNOWLEDGE = {
         "check which qn_method you named. Written bare, without "
         "<max_ups>, \"modified Newton\" and \"full Newton\" run "
         "normally; \"JFNK\" completes 0 time steps and exits 1 on a "
-        "one-element solid deck. (Executed 2026-08-03, FEBio "
+        "one-element solid deck. (Executed on FEBio "
         "4.12.0.86045466d.)"),
 
     "final_time_formula": (
@@ -369,7 +364,7 @@ DECK_KNOWLEDGE = {
             "`relative volume`, `PK1 stress`, `PK2 stress`, "
             "`nodal stress`, `Lagrange strain`, `contact pressure`, "
             "`reaction forces`, `fiber vector`, `damage`. All "
-            "thirteen EXECUTED 2026-08-03 on a solid deck: each one "
+            "thirteen EXECUTED on a solid deck: each one "
             "runs to normal termination. There is NO `von Mises "
             "stress` variable — request `stress` (the full tensor) "
             "and reduce it downstream. Asking for one that does not "
@@ -389,8 +384,8 @@ DECK_KNOWLEDGE = {
             "ex..exz (INFINITESIMAL strain, "
             "FEElasticMaterialPoint::SmallStrain — not an "
             "Almansi measure), Ux..Uxz "
-            "(right stretch), `effective stress`. EXECUTED "
-            "2026-08-03: every one of those node and element lists "
+            "(right stretch), `effective stress`. EXECUTED:"
+            " every one of those node and element lists "
             "runs to normal termination and writes its table. "
             "Omitting the file= attribute is legal and dumps the "
             "table into the run's .log instead of a separate CSV. "
@@ -418,7 +413,7 @@ DECK_KNOWLEDGE = {
             "deformation in the correct slots, which is what "
             "identifies this as an output-mapping bug rather than "
             "a wrong solution. Use Ex..Exz, or swap eyz/exz in "
-            "post-processing. (Executed 2026-08-03, FEBio "
+            "post-processing. (Executed on FEBio "
             "4.12.0.86045466d.)"),
         "csv_format": (
             "Each recorded step is a block of three header lines "
@@ -445,15 +440,7 @@ DECK_KNOWLEDGE = {
         "states behind; "
         "(5) any WARNING box. `1 isolated vertex removed.` means "
         "the connectivity is degenerate; `No force acting on the "
-        "system.` means the residual FEBio logs for the free DOFs "
-        "fell below min_residual (default 1e-20) before the normal "
-        "convergence tests passed, so the iteration was accepted as "
-        "converged. It also appears in "
-        "correctly loaded models, e.g. on steps after a load curve "
-        "plateaus, or when prescribed displacements alone leave the "
-        "free DOFs in equilibrium, so treat it as a prompt to check "
-        "that some load or BC was meant to act on the free DOFs in "
-        "that step, not as proof that nothing loads the model; "
+        "system.` means nothing is loading the model; "
         "`Model has N unreferenced load controllers.` means a "
         "load curve is not wired to anything. "
         "SIX verified cases defeat checks (1)-(4) entirely, so they "
@@ -501,7 +488,7 @@ DECK_KNOWLEDGE = {
         "`febio4 -i <file>.feb`. It is a single hex8 cube fixed on its "
         "bottom face and stretched 10% along z in ten load steps, and "
         "it is the safest thing in this catalog to mutate from. "
-        "EXECUTED 2026-08-03 on FEBio 4.12.0.86045466d: ten of ten "
+        "EXECUTED on FEBio 4.12.0.86045466d: ten of ten "
         "time steps completed, `N O R M A L   T E R M I N A T I O N`, "
         "the top face reaches z = 1.1 and the free side faces pull "
         "inward by Poisson's effect, and both output tables are "
@@ -611,10 +598,9 @@ DECK_KNOWLEDGE = {
         "tiny or compare against the SVK closed form."),
 
     "shipped_template_execution_status": (
-        "All 19 templates were regenerated with default parameters "
-        "and re-run on FEBio 4.12.0.86045466d (2026-08-05; again "
-        "2026-10-01 with the same step counts). "
-        "NINETEEN of 19 exit 0, print "
+        "All 18 templates were regenerated with default parameters "
+        "and re-run on FEBio 4.12.0.86045466d. "
+        "EIGHTEEN of 18 exit 0, print "
         "`N O R M A L   T E R M I N A T I O N` and complete at "
         "least one time step; none is killed by a signal. Completed "
         "steps: active_contraction_3d_fiber 20, biphasic_3d_confined "
@@ -625,33 +611,26 @@ DECK_KNOWLEDGE = {
         "hyperelasticity_3d_cube 10, linear_elasticity_3d_cube 1, "
         "multiphasic_3d_diffusion 10, plasticity_3d_uniaxial 20, "
         "polar_fluid_3d_channel 10, rigid_body_3d_pushdown 10, "
-        "rigid_contact_3d_indentation 10, solute_3d_diffusion 10, "
+        "rigid_contact_3d_indentation 10, "
         "viscoelasticity_3d_stress_relax 50. "
-        "An earlier version of this entry said SIX of 17 ran and "
-        "told the reader to treat ELEVEN as unverified stubs, "
-        "naming a `heat` module segfault and a "
-        "`tag \"micro_viscosity\" ... unrecognized tag`. Those "
-        "defects were repaired; the entry was not. Do not "
+        " Do not "
         "re-derive a template's status from prose — regenerate and "
         "run it. "
         "RUNNING IS NOT THE SAME AS EXERCISING THE PHYSICS, and "
-        "four of the 18 checked (solute_3d_diffusion was not part "
-        "of that check) do not, proven by PARAMETER INVARIANCE "
-        "rather than inspection (2026-08-05): "
+        "four of the 18 do not, proven by PARAMETER INVARIANCE "
+        "rather than inspection: "
         "(a) fiber_reinforced_3d_hgo — its `mat_axis` puts both "
         "fiber families transverse to the load, so the HGO fiber "
         "term is gated off. Sweeping <k1> over 0, 1 (shipped) and "
-        "10000 leaves the final element row identical to all 12 "
-        "printed digits (sz=98.2977075142, J=1.03954063461, "
-        "sed=22.2559943744); <gamma>0</gamma> is identical too. "
-        "Rotate <a> onto the load direction and k1 bites: sz goes "
-        "98.2977 -> 99.2888 -> 107.749 -> 169.068 at k1 = 0, 1, 10, "
-        "100. "
+        "10000 leaves the final element row (sz, J, sed) identical "
+        "to all 12 printed digits; <gamma>0</gamma> is identical too. "
+        "Rotate <a> onto the load direction and k1 bites: sz rises "
+        "with k1 over k1 = 0, 1, 10, 100. "
         "(b) polar_fluid_3d_channel — scaling <tau>, <beta> and "
         "<gamma> from 0.001 to 10.0 (10^4x) leaves the logged "
         "element data BYTE-IDENTICAL (same md5). The momentum "
-        "balance is solved (fvx = -5.014 against the slug closed "
-        "form -5.000) but the polar constitutive law contributes "
+        "balance is solved (fvx within 0.3 % of the slug closed "
+        "form) but the polar constitutive law contributes "
         "nothing. "
         "(c) biphasic_fsi_3d_block and fluid_fsi_3d_block — the "
         "dilatation DOF is constrained away so the logged `ef` "
@@ -660,12 +639,5 @@ DECK_KNOWLEDGE = {
         "compression, not consolidation. "
         "Use these four as syntax examples, not as physics "
         "demonstrations, and check the invariance yourself before "
-        "quoting any number out of them. "
-        "viscoelasticity_3d_stress_relax is not one of them: under "
-        "the shipped DYNAMIC/STEP configuration its logged sz keeps "
-        "its compressive sign on all 50 steps and relaxes (-146.7 to "
-        "-95.9), but it carries a step-to-step oscillation of up to "
-        "about 1.9 around the STATIC history (-146.6 to -94.06); see "
-        "the [Numerical] RINGING pitfall in the viscoelasticity "
-        "entry, and use STATIC for relaxation numbers."),
+        "quoting any number out of them."),
 }

@@ -120,22 +120,11 @@ def load_all_backends():
                 # named the server's own venv as DUNE's Python; promoting it made it look
                 # user-set, and every later lookup trusted it over the backend's own
                 # verified finder. Those finders search the conda envs themselves. A
-                # recorded 4C binary is still promoted, but only while it exists, and
-                # not when it is a Spack build: the Spack lookup picks the newest
-                # build on every start, and promoting the recorded hashed path would
-                # pin whichever build was newest when rediscovery ran.
+                # recorded 4C binary is still promoted, but only while it exists.
                 if backend == "fourc" and loc and os.path.isfile(loc):
-                    from core.spack import build_prefix
-                    if build_prefix(loc) is None:
-                        os.environ.setdefault("FOURC_BINARY", loc)
+                    os.environ.setdefault("FOURC_BINARY", loc)
                 src_root = info.get("source_root", "")
-                # An UNBUILT checkout is not a root anyone should run from. Measured 2026-09-24:
-                # discovered_config.json recorded /home/<user>/Kratos with needs_build: true, this
-                # promoted it to KRATOS_ROOT, get_env_with_source_root prepended its install/ (a core
-                # without ConvectionDiffusionApplication) to the PINNED interpreter's PYTHONPATH, and
-                # the pin imported the wrong Kratos -- only inside the test suite, where the record
-                # was read first. A source root is promoted only when the record says it is built.
-                if src_root and not info.get("needs_build"):
+                if src_root:
                     env_var = f"{backend.upper()}_ROOT"
                     os.environ.setdefault(env_var, src_root)
             logger.info(f"Loaded discovered config: {len(config['backends'])} backends")

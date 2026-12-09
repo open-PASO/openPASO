@@ -303,8 +303,7 @@ int main(int argc, char *argv[])
   /* Interface temperature and outward normal heat flux density
    * q = -(k grad T).n, one value per interface node, sorted by y.
    *
-   * WHY NOT THE GRADIENT OF THE SOLUTION. That is what this file used to do:
-   * evaluate grad T at the FE support points of the interface faces and average
+   * WHY NOT THE GRADIENT OF THE SOLUTION. That is: evaluate grad T at the FE support points of the interface faces and average
    * over the adjacent cells. The gradient of a P1/Q1 solution is only O(h)
    * accurate ON the boundary — the superconvergence points are interior — and
    * the boundary trace is exactly what the coupling reads. Measured against a

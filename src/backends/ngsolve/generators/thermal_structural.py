@@ -1,41 +1,54 @@
 """NGSolve coupled thermal-structural generators and knowledge."""
 
 
+from ..._placeholders import as_float, expression, is_placeholder, setting, value as _v
+
+
 def _thermal_structural_2d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values for your specific problem.
+    """FORMAT TEMPLATE — every problem value is a SET_<name> placeholder unless params give it; determine each one for your specific problem.
 
     Coupled thermal-structural: heat -> elasticity with thermal strain."""
-    E = params.get("E", 200e3)
-    nu = params.get("nu", 0.3)
-    alpha = params.get("alpha", 12e-6)
-    T_hot = params.get("T_hot", 100.0)
-    T_cold = params.get("T_cold", 0.0)
+    E = _v(params, "E")
+    nu = _v(params, "nu")
+    alpha = _v(params, "alpha")
+    T_hot = _v(params, "T_hot")
+    T_cold = _v(params, "T_cold")
+    maxh = _v(params, "maxh")
+    degree_T, degree_u = _v(params, "degree_T"), _v(params, "degree_u")   # temperature and displacement degrees
+    probe_x, probe_y = _v(params, "probe_x"), _v(params, "probe_y")   # the point the displacement is reported at
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # the rectangle [0, lx] x [0, ly]
+    source = _v(params, "source")                        # the heat source
+    u_left_x, u_left_y = _v(params, "u_left_x"), _v(params, "u_left_y")   # the support: the left edge's displacement
     mu = E / (2 * (1 + nu))
     lam = E * nu / ((1 + nu) * (1 - 2 * nu))
     return f'''\
 """Coupled thermal-structural: heat -> thermal expansion — NGSolve"""
 from ngsolve import *
+from netgen.occ import WorkPlane, OCCGeometry
 import json
 
-mesh = Mesh(unit_square.GenerateMesh(maxh=0.03))
+shape = (WorkPlane().Line({lx}, name="bottom").Rotate(90).Line({ly}, name="right").Rotate(90)
+         .Line({lx}, name="top").Rotate(90).Line({ly}, name="left").Rotate(90).Face())
+mesh = Mesh(OCCGeometry(shape, dim=2).GenerateMesh(maxh={maxh}))
 
 # Step 1: Heat conduction
-V_T = H1(mesh, order=2, dirichlet="left|right")
+V_T = H1(mesh, order={degree_T}, dirichlet="left|right")
 uT, vT = V_T.TnT()
 aT = BilinearForm(grad(uT)*grad(vT)*dx).Assemble()
-# LinearForm(0*vT*dx) collapses symbolically before
-# construction, so the resulting form has no TestFunction
-# and Assemble() raises NgException 'Linearform must have
-# TestFunction'. Build with no integrand and Assemble()
-# directly — matches the fix shipped for ngsolve::heat.
-fT = LinearForm(V_T); fT.Assemble()
+# Heat source {source}, through a Parameter: a constant zero
+# integrand (0*vT*dx) collapses symbolically before
+# construction, so the form has no TestFunction and
+# Assemble() raises NgException 'Linearform must have
+# TestFunction'; a Parameter stays symbolic, so a zero
+# source assembles too (as in ngsolve::heat).
+fT = LinearForm(Parameter({source})*vT*dx); fT.Assemble()
 gfT = GridFunction(V_T)
 # ONE Set with a boundary-wise coefficient. Two consecutive Set(...) calls, one
 # per boundary, left the field IDENTICALLY ZERO on this NGSolve build -- the
 # second Set re-initialises the vector before writing its own region -- so the
 # served template solved a problem with no drive and printed
 # "Temperature: [0.00, 0.00]" followed by zero displacement and "analysis
-# complete". Measured 2026-09-23 by running the served text.
+# complete". Measured by running the served text.
 gfT.Set(mesh.BoundaryCF({{"left": {T_hot}, "right": {T_cold}}}, default=0),
         definedon=mesh.Boundaries("left|right"))
 fT.vec.data -= aT.mat * gfT.vec
@@ -46,7 +59,7 @@ gfT.vec.data += aT.mat.Inverse(V_T.FreeDofs()) * fT.vec
 print(f"Temperature: [{{min(gfT.vec):.2f}}, {{max(gfT.vec):.2f}}]")
 
 # Step 2: Elasticity with thermal strain
-V_u = VectorH1(mesh, order=2, dirichlet="left")
+V_u = VectorH1(mesh, order={degree_u}, dirichlet="left")
 u, v = V_u.TnT()
 mu, lam, alpha = {mu}, {lam}, {alpha}
 def Strain(u): return 0.5*(Grad(u) + Grad(u).trans)
@@ -56,13 +69,17 @@ a_u = BilinearForm(InnerProduct(2*mu*Strain(u) + lam*Trace(Strain(u))*Id(2), Str
 f_u = LinearForm(InnerProduct((3*lam+2*mu)*alpha*gfT*Id(2), Strain(v))*dx).Assemble()
 
 gfu = GridFunction(V_u)
-gfu.vec.data = a_u.mat.Inverse(V_u.FreeDofs()) * f_u.vec
+# the support's displacement on its dofs, then the correction on the free dofs
+gfu.Set(CoefficientFunction(({u_left_x}, {u_left_y})), definedon=mesh.Boundaries("left"))
+r_u = f_u.vec.CreateVector()
+r_u.data = f_u.vec - a_u.mat * gfu.vec
+gfu.vec.data += a_u.mat.Inverse(V_u.FreeDofs()) * r_u
 # gfu.name property has no setter — see pitfall in the
 # heat template; supply the name via the consumer (e.g.
 # VTKOutput(names=[...])) instead.
 
-disp_arr = [gfu.components[0](mesh(1,0.5)), gfu.components[1](mesh(1,0.5))]
-print(f"Displacement at (1,0.5): u_x={{disp_arr[0]:.6e}}, u_y={{disp_arr[1]:.6e}}")
+disp_arr = [gfu.components[0](mesh({probe_x},{probe_y})), gfu.components[1](mesh({probe_x},{probe_y}))]
+print(f"Displacement at ({probe_x},{probe_y}): u_x={{disp_arr[0]:.6e}}, u_y={{disp_arr[1]:.6e}}")
 
 vtk = VTKOutput(mesh, coefs=[gfT, gfu], names=["temperature", "displacement"],
                 filename="result", subdivision=1)
@@ -105,12 +122,12 @@ KNOWLEDGE = {
                 "you are in, while the x-only tensor gives an "
                 "eps_xx well above it and a NEGATIVE eps_yy. The "
                 "stress norm is round-off in BOTH cases, so a "
-                "stress-based check passes the bug. (Verified "
-                "2026-08-03 on NGSolve 6.2.2604 — Tier-2 fixture "
+                "stress-based check passes the bug. (Verified"
+                " on NGSolve 6.2.2604 — fixture "
                 "thermal_structural_isotropic_eps_th.)"
             ),
             (
-                "[API] GAP FILLED 2026-08-03: GridFunction.Set() "
+                "[API] GAP FILLED: GridFunction.Set() "
                 "is a WHOLE-VECTOR overwrite, not an "
                 "accumulate-into-a-region. Every call zeroes all "
                 "DOFs outside its `definedon` region first, so "
@@ -131,7 +148,7 @@ KNOWLEDGE = {
                 "what makes the shipped thermal_structural_2d "
                 "template print 'Temperature: [0.00, 0.00]' and "
                 "a zero displacement while still exiting rc=0. "
-                "(Verified empirically 2026-08-03 on NGSolve "
+                "(Verified empirically on NGSolve "
                 "6.2.2604.)"
             ),
             (
@@ -143,18 +160,15 @@ KNOWLEDGE = {
                 "NumberSpace, E=210 GPa, nu=0.3, alpha=1.2e-5, "
                 "dT=100: the (3*lam+2*mu) RHS reproduces the "
                 "exact PLANE-STRAIN free expansion "
-                "eps_xx = eps_yy = (1+nu)*alpha*dT = 1.560000e-03 "
+                "eps_xx = eps_yy = (1+nu)*alpha*dT "
                 "to 6 digits, while the 2*mu RHS gives "
-                "4.800000e-04 (0.31x). CORRECTION to the prior "
-                "text: the error factor (3*lam+2*mu)/(2*mu) = "
+                "0.31 of it. The error factor (3*lam+2*mu)/(2*mu) = "
                 "(1+nu)/(1-2*nu) is only 2.50 / 3.25 / 4.50 at "
                 "nu = 0.25 / 0.30 / 0.35 — i.e. ~3x for typical "
                 "metals, NOT '~30-100x'. It reaches 14.5 only at "
                 "nu=0.45 and 749.5 at nu=0.499, so the large "
                 "numbers belong to rubber-like nearly-"
-                "incompressible materials, not metals. (Verified "
-                "empirically 2026-08-03 on NGSolve 6.2.2604 — "
-                "catalog-drift correction.)"
+                "incompressible materials, not metals. (Verified empirically on NGSolve 6.2.2604.)"
             ),
             (
                 "[Numerical] For two-way coupling: iterate "
@@ -170,8 +184,7 @@ KNOWLEDGE = {
                 "transfer, the one-way result is wrong by "
                 "5-20% on the temperature distribution. Track "
                 "||T_new - T_old|| / ||T_new|| and ||u_new - "
-                "u_old|| / ||u_new|| < 1e-4 to stop. (Audit "
-                "2026-06-02.)"
+                "u_old|| / ||u_new|| < 1e-4 to stop. (Audited.)"
             ),
             "[Syntax] Symbolic-zero RHS: LinearForm(0*v*dx) "
             "collapses before construction, leaving a form with "
@@ -181,8 +194,7 @@ KNOWLEDGE = {
             "to build an empty RHS — matches the fix shipped for "
             "ngsolve::heat. Signal: NgException text 'Linearform "
             "must have TestFunction' emitted from LinearForm."
-            "Assemble. (Verified empirically 2026-06-01 — "
-            "Layer F catch.)",
+            "Assemble. (Verified empirically.)",
             "[API] GridFunction.name is a read-only property in "
             "current NGSolve builds — there is no name setter. "
             "Code like gfu.name = 'displacement' raises "
@@ -192,7 +204,7 @@ KNOWLEDGE = {
             "Signal: AttributeError with the literal text "
             "'property of \\'GridFunction\\' object has no "
             "setter' from a direct gfu.name = '...' assignment. "
-            "(Verified empirically 2026-06-01 — Layer F catch.)",
+            "(Verified empirically.)",
         ],
     },
 }

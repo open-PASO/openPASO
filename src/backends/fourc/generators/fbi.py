@@ -215,7 +215,7 @@ class FBIGenerator(BaseGenerator):
                     "which the fluid mesh never moved. There "
                     "is no 4C_fbi_factory.cpp and no 'FBI is "
                     "incompatible with ALE' message. "
-                    "(Corrected by execution 2026-08-06.)"
+                    "(Verified by execution.)"
                 ),
                 (
                     "[Numerical] The FBI penalty parameter "
@@ -236,8 +236,7 @@ class FBIGenerator(BaseGenerator):
                     "silently and simply under-couples the "
                     "beam, with no warning and no 'slip "
                     "through' anywhere in the log. Compare "
-                    "against a tuned reference. (Corrected by "
-                    "execution 2026-08-06.)"
+                    "against a tuned reference. (Verified by execution.)"
                 ),
                 (
                     "[Mesh] Beam elements (BEAM3R, BEAM3EB) "
@@ -252,11 +251,11 @@ class FBIGenerator(BaseGenerator):
                     "beam displacement comes back exactly "
                     "zero. A partially overlapping beam is "
                     "worse: it moves, wrongly, and still says "
-                    "nothing. The quoted 'beam "
-                    "outside fluid domain' does not exist in "
-                    "4C, and neither does the file it was "
-                    "attributed to, 4C_fbi_partitioner.cpp. "
-                    "(Corrected by execution 2026-08-06.)"
+                    "nothing. There is no message "
+                    "'beam outside fluid domain' in "
+                    "4C, and no file "
+                    "4C_fbi_partitioner.cpp. "
+                    "(Verified by execution.)"
                 ),
                 (
                     "[Numerical] Binning for the beam-fluid "
@@ -274,7 +273,7 @@ class FBIGenerator(BaseGenerator):
                     "TimeMonitor table at the end of the log: "
                     "FBI::FBIBinningCoupler::Search appears "
                     "only under PRESORT_STRATEGY: binning. "
-                    "(Corrected by execution 2026-08-06.)"
+                    "(Verified by execution.)"
                 ),
                 (
                     "[Output] Structural output uses the "
@@ -291,8 +290,7 @@ class FBIGenerator(BaseGenerator):
                     "tests, and the beam-to-fluid coupling "
                     ".vtu files are still written, which is "
                     "what makes it look as though output "
-                    "worked. (Corrected by execution "
-                    "2026-08-06.)"
+                    "worked. (Verified by execution.)"
                 ),
                 (
                     "[Input] FBI beam material uses "
@@ -311,11 +309,11 @@ class FBIGenerator(BaseGenerator):
                     "MAT_BeamReissnerElastHyper_ByModes or "
                     "MAT_BeamReissnerElastPlastic!\" — it "
                     "names the offending material and lists "
-                    "the legal ones. The quoted 'beam "
-                    "element requires beam material' does not "
-                    "exist in 4C, and neither does the file it "
-                    "was attributed to, 4C_mat_beam_base.cpp. "
-                    "(Corrected by execution 2026-08-06.)"
+                    "the legal ones. There is no message "
+                    "'beam element requires beam material' "
+                    "in 4C, and no file "
+                    "4C_mat_beam_base.cpp. "
+                    "(Verified by execution.)"
                 ),
             ],
             "typical_experiments": [
@@ -424,6 +422,7 @@ class FBIGenerator(BaseGenerator):
             # Beam3r::calc_internal_and_inertia_forces_and_stiff, and
             # GenAlpha + MASSLIN: rotations aborts with "MASSLIN=ml_rotations
             # is not supported by classical GenAlpha!".
+            # the beam starts at its reference geometry (the node coordinates and TRIADS, values) at rest: a Reissner beam's rotations have no initial-field form
             STRUCTURAL DYNAMIC:
               DYNAMICTYPE: "GenAlphaLieGroup"
               MASSLIN: "rotations"
@@ -438,6 +437,8 @@ class FBIGenerator(BaseGenerator):
             # == Fluid =========================================================
             FLUID DYNAMIC:
               TIMEINTEGR: "Np_Gen_Alpha"
+              INITIALFIELD: "field_by_function"
+              STARTFUNCNO: <fluid_initial_function_id>
               TIMESTEP: <fluid_timestep>
               NUMSTEP: <fluid_num_steps>
               LINEAR_SOLVER: 2
@@ -497,12 +498,12 @@ class FBIGenerator(BaseGenerator):
 
             # == Boundary Conditions ===========================================
 
-            # Beam: clamped end
+            # Beam: held end (its displacements and rotations prescribed)
             DESIGN POINT DIRICH CONDITIONS:
               - E: <beam_clamped_node_set_id>
                 NUMDOF: 6
                 ONOFF: [1, 1, 1, 1, 1, 1]
-                VAL: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+                VAL: [<beam_clamped_displacement_x>, <beam_clamped_displacement_y>, <beam_clamped_displacement_z>, <beam_clamped_rotation_x>, <beam_clamped_rotation_y>, <beam_clamped_rotation_z>]
                 FUNCT: [0, 0, 0, 0, 0, 0]
 
             # Fluid: inlet
@@ -512,11 +513,11 @@ class FBIGenerator(BaseGenerator):
                 ONOFF: [1, 1, 1, 0]
                 VAL: [<inlet_velocity_x>, <inlet_velocity_y>, <inlet_velocity_z>, 0.0]
                 FUNCT: [<inlet_ramp_function>, 0, 0, 0]
-              # Fluid: no-slip walls
+              # Fluid: walls (their velocity prescribed)
               - E: <wall_face_id>
                 NUMDOF: 4
                 ONOFF: [1, 1, 1, 0]
-                VAL: [0.0, 0.0, 0.0, 0.0]
+                VAL: [<wall_velocity_x>, <wall_velocity_y>, <wall_velocity_z>, 0.0]
                 FUNCT: [0, 0, 0, 0]
 
             # Inlet ramp-up function
@@ -566,138 +567,3 @@ class FBIGenerator(BaseGenerator):
 
     # -- Validation --------------------------------------------------------
 
-    def validate_parameters(self, params: dict[str, Any]) -> list[str]:
-        issues: list[str] = []
-
-        # Check beam Young's modulus
-        young = params.get("YOUNG") or params.get("beam_YOUNG")
-        if young is not None:
-            try:
-                e = float(young)
-                if e <= 0:
-                    issues.append(f"Beam YOUNG must be > 0, got {e}.")
-            except (TypeError, ValueError):
-                issues.append(
-                    f"Beam YOUNG must be a positive number, got {young!r}."
-                )
-
-        # Check penalty parameter
-        penalty = params.get("PENALTY_PARAMETER")
-        if penalty is not None:
-            try:
-                p = float(penalty)
-                if p <= 0:
-                    issues.append(
-                        f"PENALTY_PARAMETER must be > 0, got {p}."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"PENALTY_PARAMETER must be a positive number, "
-                    f"got {penalty!r}."
-                )
-
-        # Check fluid viscosity
-        viscosity = params.get("DYNVISCOSITY")
-        if viscosity is not None:
-            try:
-                mu = float(viscosity)
-                if mu <= 0:
-                    issues.append(
-                        f"Fluid DYNVISCOSITY must be > 0, got {mu}."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"DYNVISCOSITY must be a positive number, "
-                    f"got {viscosity!r}."
-                )
-
-        # Check fluid density
-        density = params.get("DENSITY")
-        if density is not None:
-            try:
-                rho = float(density)
-                if rho <= 0:
-                    issues.append(
-                        f"Fluid DENSITY must be > 0, got {rho}."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"DENSITY must be a positive number, got {density!r}."
-                )
-
-        # Check cross-sectional area
-        crossarea = params.get("CROSSAREA")
-        if crossarea is not None:
-            try:
-                a = float(crossarea)
-                if a <= 0:
-                    issues.append(
-                        f"CROSSAREA must be > 0, got {a}."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"CROSSAREA must be a positive number, "
-                    f"got {crossarea!r}."
-                )
-
-        # COUPLING_TYPE does not exist in the FBI grammar
-        if "COUPLING_TYPE" in params:
-            issues.append(
-                "COUPLING_TYPE is not an FBI parameter.  Use FLUID BEAM "
-                "INTERACTION/COUPLING (fluid|solid|two-way) for the "
-                "coupling direction and FLUID BEAM INTERACTION/BEAM TO "
-                "FLUID MESHTYING/MESHTYING_DISCRETIZATION "
-                "(gauss_point_to_segment|mortar) for the discretisation."
-            )
-
-        # Check coupling direction
-        coupling = params.get("COUPLING")
-        if coupling is not None and coupling not in (
-            "fluid", "solid", "two-way",
-        ):
-            issues.append(
-                f"COUPLING must be 'fluid', 'solid' or 'two-way', "
-                f"got {coupling!r}."
-            )
-
-        # Check meshtying discretisation
-        discretization = params.get("MESHTYING_DISCRETIZATION")
-        if discretization is not None and discretization not in (
-            "none", "gauss_point_to_segment", "mortar",
-        ):
-            issues.append(
-                "MESHTYING_DISCRETIZATION must be 'none', "
-                "'gauss_point_to_segment' or 'mortar', "
-                f"got {discretization!r}."
-            )
-
-        # Check constraint enforcement
-        strategy = params.get("CONSTRAINT_STRATEGY")
-        if strategy is not None and strategy not in ("none", "penalty"):
-            issues.append(
-                "CONSTRAINT_STRATEGY must be 'none' or 'penalty' for "
-                f"beam-to-fluid meshtying, got {strategy!r}."
-            )
-
-        # Check presort strategy
-        presort = params.get("PRESORT_STRATEGY")
-        if presort is not None and presort not in ("bruteforce", "binning"):
-            issues.append(
-                f"PRESORT_STRATEGY must be 'bruteforce' or 'binning', "
-                f"got {presort!r}."
-            )
-
-        # Check search radius
-        search_r = params.get("SEARCH_RADIUS")
-        if search_r is not None:
-            try:
-                r = float(search_r)
-                if r <= 0:
-                    issues.append(f"SEARCH_RADIUS must be > 0, got {r}.")
-            except (TypeError, ValueError):
-                issues.append(
-                    f"SEARCH_RADIUS must be a positive number, "
-                    f"got {search_r!r}."
-                )
-
-        return issues

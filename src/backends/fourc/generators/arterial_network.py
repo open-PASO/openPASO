@@ -227,7 +227,7 @@ class ArterialNetworkGenerator(BaseGenerator):
                     "FOUR_C_THROW - from "
                     "art_net/4C_art_net_artery_ele_calc_lin_exp.cpp:1054 "
                     "- not a NaN and not an energy message. No time step is "
-                    "written and no result test runs. (Audit 2026-08-06, "
+                    "written and no result test runs. (Audited, "
                     "verified by execution.)"
                 ),
                 (
@@ -239,7 +239,7 @@ class ArterialNetworkGenerator(BaseGenerator):
                     "to match section 'MATERIALS'. Getting DIAM wrong is worse "
                     "than linear - the reference area is quadratic in it, and "
                     "the wave speed and junction impedances move together - so "
-                    "match DIAM to the vessel. (Audit 2026-08-06, verified by "
+                    "match DIAM to the vessel. (Audited, verified by "
                     "execution.)"
                 ),
                 (
@@ -253,7 +253,7 @@ class ArterialNetworkGenerator(BaseGenerator):
                     "core/io/src/4C_io_input_spec_builders.cpp - so a case "
                     "slip and a fabricated key are indistinguishable from "
                     "the message. 4C does NOT suggest the right spelling. "
-                    "(Audit 2026-08-07, verified by execution.)"
+                    "(Audited, verified by execution.)"
                 ),
                 (
                     "[Input] The artery result test is ARTNET, not ARTERY, "
@@ -266,8 +266,8 @@ class ArterialNetworkGenerator(BaseGenerator):
                     "transport problems\" from "
                     "art_net/4C_art_net_artery_resulttest.cpp - after every "
                     "time step has been computed and written. Names like "
-                    "'one_d_artery_pressure' do not exist. (Audit "
-                    "2026-08-07, verified by execution.)"
+                    "'one_d_artery_pressure' do not exist. (Audited,"
+                    " verified by execution.)"
                 ),
                 (
                     "[Input] 4C's ArterialNetwork has NO Windkessel outlet: "
@@ -280,7 +280,7 @@ class ArterialNetworkGenerator(BaseGenerator):
                     "section name.\" from core/io/src/4C_io_input_file.cpp. "
                     "Terminal reflection is controlled by the single "
                     "coefficient in DESIGN NODE 1D ARTERY REFLECTIVE "
-                    "CONDITIONS. (Audit 2026-08-06, verified by execution.)"
+                    "CONDITIONS. (Audited, verified by execution.)"
                 ),
                 (
                     "[Input] Junction DEGREE is not checked. A junction id can "
@@ -291,8 +291,8 @@ class ArterialNetworkGenerator(BaseGenerator):
                     "junction is supposed to have at least two nodes!\" and "
                     "\"Junction (N) has all of its nodes defined as outlets\" (or "
                     "inlets). 'inconsistent junction connectivity' does not "
-                    "exist in 4C. Verify each junction degree yourself. (Audit "
-                    "2026-08-06, verified by execution.)"
+                    "exist in 4C. Verify each junction degree yourself. (Audited,"
+                    " verified by execution.)"
                 ),
                 (
                     "[Input] Blood is typically Newtonian with VISCOSITY ~ "
@@ -304,7 +304,7 @@ class ArterialNetworkGenerator(BaseGenerator):
                     "last digit for blood and for water. What viscosity changes "
                     "is the friction, hence the flow. Set it from blood, but "
                     "look for its effect in the flow, not the wave speed. "
-                    "(Audit 2026-08-06, verified by execution.)"
+                    "(Audited, verified by execution.)"
                 ),
                 (
                     "[Numerical] The 1D model assumes axisymmetric flow and a "
@@ -318,7 +318,7 @@ class ArterialNetworkGenerator(BaseGenerator):
                     "inside ArteryEleCalcLinExp::evaluate_wf_and_wb, shell "
                     "status 136 with NO 'PROC 0 ERROR' banner to grep for. "
                     "Nothing about validity is ever printed. Use 3D FSI for "
-                    "aneurysm mechanics. (Audit 2026-08-06, verified by "
+                    "aneurysm mechanics. (Audited, verified by "
                     "execution.)"
                 ),
             ],
@@ -401,6 +401,8 @@ class ArterialNetworkGenerator(BaseGenerator):
               INTERVAL_STEPS: <output_interval_steps>
 
             # == Arterial dynamics =============================================
+            # The explicit 1-D integrator starts every vessel at its reference area (from its diameter, a value)
+            # with zero flow: it reads no initial field (4C_art_net_explicitintegration.cpp).
             ARTERIAL DYNAMIC:
               TIMESTEP: <timestep>
               NUMSTEP: <number_of_steps>
@@ -519,148 +521,3 @@ class ArterialNetworkGenerator(BaseGenerator):
 
     # -- Validation --------------------------------------------------------
 
-    def validate_parameters(self, params: dict[str, Any]) -> list[str]:
-        issues: list[str] = []
-
-        # Check Young's modulus
-        young = params.get("YOUNG")
-        if young is not None:
-            try:
-                e = float(young)
-                if e <= 0:
-                    issues.append(
-                        f"Arterial wall YOUNG must be > 0, got {e}."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"YOUNG must be a positive number, got {young!r}."
-                )
-
-        # Check wall thickness
-        th = params.get("TH")
-        if th is not None:
-            try:
-                t = float(th)
-                if t <= 0:
-                    issues.append(f"Wall thickness TH must be > 0, got {t}.")
-            except (TypeError, ValueError):
-                issues.append(
-                    f"TH must be a positive number, got {th!r}."
-                )
-
-        # Check vessel diameter -- this is 4C's real reference geometry,
-        # and it lives on the ART element line, not in the material.
-        diam = params.get("DIAM")
-        if diam is not None:
-            try:
-                dm = float(diam)
-                if dm <= 0:
-                    issues.append(f"Vessel DIAM must be > 0, got {dm}.")
-            except (TypeError, ValueError):
-                issues.append(
-                    f"DIAM must be a positive number, got {diam!r}."
-                )
-
-        # AREA0 is an openPASO-level convenience input, NOT a 4C key.  It is
-        # accepted here and converted, but it must never reach the deck.
-        area0 = params.get("AREA0")
-        if area0 is not None:
-            try:
-                a = float(area0)
-                if a <= 0:
-                    issues.append(
-                        f"AREA0 (reference area) must be > 0, got {a}."
-                    )
-                elif diam is not None:
-                    try:
-                        implied = self.area0_to_diam(a)
-                        if abs(implied - float(diam)) > 1e-6 * max(
-                            implied, 1.0
-                        ):
-                            issues.append(
-                                f"AREA0 ({a}) implies DIAM "
-                                f"{implied:.6g} (DIAM = 2*sqrt(A0/pi)), "
-                                f"but DIAM was given as {float(diam):.6g}. "
-                                "4C reads only DIAM; drop AREA0 or make "
-                                "them consistent."
-                            )
-                    except (TypeError, ValueError):
-                        pass
-            except (TypeError, ValueError):
-                issues.append(
-                    f"AREA0 must be a positive number, got {area0!r}."
-                )
-
-        # Check blood density
-        dens = params.get("DENS")
-        if dens is not None:
-            try:
-                d = float(dens)
-                if d <= 0:
-                    issues.append(f"Blood DENS must be > 0, got {d}.")
-            except (TypeError, ValueError):
-                issues.append(
-                    f"DENS must be a positive number, got {dens!r}."
-                )
-
-        # Check viscosity
-        visc = params.get("VISCOSITY")
-        if visc is not None:
-            try:
-                mu = float(visc)
-                if mu <= 0:
-                    issues.append(
-                        f"Blood VISCOSITY must be > 0, got {mu}."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"VISCOSITY must be a positive number, got {visc!r}."
-                )
-
-        # 4C's ArterialNetwork has NO Windkessel outlet.  Reject these
-        # loudly rather than silently accepting them into a deck that
-        # would abort with "is not a valid section name."
-        for wk_param in ("R_PROXIMAL", "R_DISTAL", "C", "P_VENOUS"):
-            if params.get(wk_param) is not None:
-                issues.append(
-                    f"{wk_param} is a Windkessel parameter, and 4C's "
-                    "ArterialNetwork has no Windkessel outlet - there is "
-                    "no R, C or R_d anywhere. Terminal behaviour is the "
-                    "single coefficient in DESIGN NODE 1D ARTERY "
-                    "REFLECTIVE CONDITIONS. Writing 'DESIGN POINT "
-                    "WINDKESSEL CONDITIONS' aborts with \"is not a valid "
-                    "section name.\""
-                )
-
-        # Reflection coefficient
-        refl = params.get("REFLECTION_COEFFICIENT")
-        if refl is not None:
-            try:
-                r = float(refl)
-                if not -1.0 <= r <= 1.0:
-                    issues.append(
-                        "Terminal reflection coefficient should lie in "
-                        f"[-1, 1] (0 = non-reflecting), got {r}."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    "REFLECTION_COEFFICIENT must be a number, "
-                    f"got {refl!r}."
-                )
-
-        # Check timestep
-        timestep = params.get("TIMESTEP")
-        if timestep is not None:
-            try:
-                dt = float(timestep)
-                if dt <= 0:
-                    issues.append(
-                        f"TIMESTEP must be > 0, got {dt}."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"TIMESTEP must be a positive number, "
-                    f"got {timestep!r}."
-                )
-
-        return issues

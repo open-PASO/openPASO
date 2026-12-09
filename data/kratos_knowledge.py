@@ -11,9 +11,7 @@ Kratos uses a three-file system:
   - mesh.mdpa: mesh data (nodes, elements, conditions, sub-model-parts)
   - (optional) StructuralMaterials.json or ThermalMaterials.json
 
-Install: pip install KratosMultiphysics-all (core + 16 applications, plus MeshMovingApplication
-  as a dependency; it resolves to the 10.3.0 set. IgaApplication, RANSApplication,
-  OptimizationApplication, CableNetApplication etc. are separate wheels)
+Install: pip install KratosMultiphysics-all (includes ~25 applications)
 Individual: pip install KratosStructuralMechanicsApplication, etc.
 """
 
@@ -29,7 +27,7 @@ KRATOS_APPLICATIONS = {
     },
     "TrilinosApplication": {
         "physics": "Distributed-memory parallel solvers (MPI)",
-        "description": "MPI-parallel linear solvers via Trilinos (AztecOO, Amesos, ML) and AMGCL.",
+        "description": "MPI-parallel linear solvers via Trilinos (AztecOO, Amesos, ML, MueLu).",
     },
     "MetisApplication": {
         "physics": "Graph partitioning for MPI domain decomposition",
@@ -177,6 +175,10 @@ KRATOS_APPLICATIONS = {
         "physics": "Isogeometric Analysis",
         "description": "NURBS-based elements for exact geometry representation.",
     },
+    "MultilevelMonteCarloApplication": {
+        "physics": "Stochastic analysis (MLMC)",
+        "description": "Multilevel Monte Carlo for uncertainty quantification.",
+    },
     "MedApplication": {
         "physics": "MED file format I/O",
         "description": "Read/write MED mesh format (Salome/Code_Aster compatible).",
@@ -184,6 +186,10 @@ KRATOS_APPLICATIONS = {
     "HDF5Application": {
         "physics": "HDF5 I/O",
         "description": "Read/write simulation data in HDF5 format.",
+    },
+    "CoSimIOApplication": {
+        "physics": "Inter-process communication for co-simulation",
+        "description": "Lightweight data exchange library for multi-code coupling.",
     },
 }
 
@@ -228,15 +234,15 @@ STRUCTURAL_MECHANICS = {
 
         # Shell elements
         "ShellThinElement3D3N": "Thin shell triangle (Kirchhoff, no transverse shear)",
-        "ShellThinElementCorotational3D4N": "Thin shell quad (corotational)",
-        "ShellThickElementCorotational3D3N": "Thick shell triangle (corotational, with transverse shear)",
+        "ShellThinElement3D4N": "Thin shell quad",
+        "ShellThickElement3D3N": "Thick shell triangle (Reissner-Mindlin, with transverse shear)",
         "ShellThickElement3D4N": "Thick shell quad",
 
         # Beam elements
         "CrBeamElement3D2N": "Co-rotational 3D Euler-Bernoulli beam",
         "CrBeamElement2D2N": "Co-rotational 2D Euler-Bernoulli beam",
-        "CrLinearBeamElement3D2N": "Linear co-rotational 3D beam",
-        "CrLinearBeamElement2D2N": "Linear co-rotational 2D beam",
+        "CrBeamElementLinear3D2N": "Linear co-rotational 3D beam",
+        "CrBeamElementLinear2D2N": "Linear co-rotational 2D beam",
 
         # Membrane elements
         "MembraneElement3D3N": "Membrane triangle (no bending stiffness)",
@@ -244,7 +250,7 @@ STRUCTURAL_MECHANICS = {
 
         # Truss / cable / spring elements
         "TrussElement3D2N": "3D truss (tension and compression)",
-        "TrussLinearElement3D2N": "Linear 3D truss",  # LinearTrussElement3D2N is also registered
+        "TrussElementLinear3D2N": "Linear 3D truss",
         "CableElement3D2N": "Cable element (tension only, no compression)",
         "SpringDamperElement3D2N": "Point-to-point spring + damper",
 
@@ -269,17 +275,10 @@ STRUCTURAL_MECHANICS = {
 
     # ── Solver Types ──
     "solver_types": {
-        "Static": "structural_mechanics_static_solver (Newton-Raphson for nonlinear, direct for linear); 'static' is accepted too",
-        "Dynamic": ("time_integration_method 'implicit' (the default) -> structural_mechanics_implicit_dynamic_solver "
-                    "(scheme_type newmark, bossak (default), pseudo_static, backward_euler, bdf1-bdf5, relaxation); "
-                    "'explicit' -> structural_mechanics_explicit_dynamic_solver (central_differences or multi_stage, "
-                    "no system solve); 'dynamic' is accepted too"),
-        "formfinding": ("structural_mechanics_formfinding_solver (for membrane/cable form-finding); lower-case only: "
-                        "'Formfinding' and 'Explicit' are rejected as solver_type values"),
-        "eigen_value": "structural_mechanics_eigensolver",
-        "harmonic_analysis": "structural_mechanics_harmonic_analysis_solver",
-        "adjoint_static": "structural_mechanics_adjoint_static_solver",
-        "prebuckling": "structural_mechanics_prebuckling_solver",
+        "Static": "static_mechanical_solver (Newton-Raphson for nonlinear, direct for linear)",
+        "Dynamic": "dynamic_mechanical_solver (time integration: Newmark, Bossak, Generalized-alpha)",
+        "Explicit": "mechanical_explicit_solver (central difference, no system solve)",
+        "Formfinding": "formfinding_mechanical_solver (for membrane/cable form-finding)",
     },
 
     # ── Analysis Types ──
@@ -294,16 +293,15 @@ STRUCTURAL_MECHANICS = {
         "residual_criterion",              # ||R|| < tol
         "and_criterion",                   # Both displacement AND residual
         "or_criterion",                    # Either displacement OR residual
-    ],  # with rotation_dofs / volumetric_strain_dofs / strain_dofs true, these names switch to MixedGenericCriteria / ResidualDisplacementAndOtherDoFCriteria
+        "displacement_and_other_dof_criterion",  # For mixed problems
+    ],
 
     # ── Dynamic Analysis Schemes ──
     "time_integration_schemes": {
         "newmark": {"beta": 0.25, "gamma": 0.5, "description": "Newmark-beta (unconditionally stable)"},
         "bossak": {"alpha": -0.3, "description": "Bossak (numerical damping via alpha)"},
-        "pseudo_static": {"description": "ResidualBasedPseudoStaticDisplacementScheme"},
-        "backward_euler": {"description": "BDF1 (ResidualBasedBDFDisplacementScheme); bdf2 ... bdf5 are accepted too"},
-        "relaxation": {"description": "ResidualBasedRelaxationScheme"},
-    },  # implicit scheme_type default is "bossak" (damp_factor_m -0.3); there is no generalized-alpha scheme; explicit: central_differences, multi_stage
+        "generalized_alpha": {"description": "Generalized-alpha (best for structural dynamics)"},
+    },
 
     # ── ProjectParameters.json Template ──
     "project_parameters_template": {
@@ -451,29 +449,30 @@ CONSTITUTIVE_LAWS = {
             "params": ["DENSITY", "YOUNG_MODULUS", "POISSON_RATIO"],
             "description": "Saint Venant-Kirchhoff (small strain, large rotation)",
         },
-        "HyperElastic3DLaw": {
+        "HyperElasticIsotropicNeoHookean3DLaw": {
             "params": ["DENSITY", "YOUNG_MODULUS", "POISSON_RATIO"],
-            "description": ("Neo-Hookean hyperelastic (large deformation); C++ class HyperElasticIsotropicNeoHookean3D, "
-                            "ConstitutiveLawsApplication. The Simo-Taylor formulation is HyperElasticSimoTaylorNeoHookean3DLaw"),
+            "description": "Neo-Hookean hyperelastic (large deformation)",
         },
-        "HyperElasticPlaneStrain2DLaw": {
+        "HyperElasticIsotropicNeoHookeanPlaneStrain2DLaw": {
             "params": ["DENSITY", "YOUNG_MODULUS", "POISSON_RATIO"],
-            "description": "2D plane strain Neo-Hookean (C++ class HyperElasticIsotropicNeoHookeanPlaneStrain2D)",
+            "description": "2D plane strain Neo-Hookean",
         },
     },
 
     # ── Plasticity (Small Strain) ──
-    # Factory pattern: SmallStrainIsotropicPlasticityFactory (optional "law_type": "3D" (default) or "PlaneStrain")
+    # Factory pattern: SmallStrainIsotropicPlasticityFactory3D
     # Combines yield_surface + plastic_potential
     "plasticity_small_strain": {
-        "factory_name": "SmallStrainIsotropicPlasticityFactory",
+        "factory_name": "SmallStrainIsotropicPlasticityFactory3D",
         "yield_surfaces": [
             "VonMises",
+            "Rankine",
             "Tresca",
             "ModifiedMohrCoulomb",
             "DruckerPrager",
+            "SimoJu",
             "MohrCoulomb",
-        ],  # Rankine and SimoJu are rejected by the plasticity factory (damage laws only)
+        ],
         "plastic_potentials": [
             "VonMises",
             "Tresca",
@@ -490,16 +489,15 @@ CONSTITUTIVE_LAWS = {
         ],
         "hardening_curves": {
             0: "Linear Softening",
-            1: "Exponential Softening",
+            1: "Exponential Hardening",
             2: "Initial Hardening + Exponential Softening (parabolic)",
             3: "Perfect Plasticity",
-            4: "Curve Fitting Hardening (VonMises/Tresca only)",
+            4: "Curve Fitting Hardening (Von Mises only)",
             5: "Linear + Exponential Softening",
-            6: "Curve Defined By Points",
         },
         "materials_json_example": {
             "constitutive_law": {
-                "name": "SmallStrainIsotropicPlasticityFactory",
+                "name": "SmallStrainIsotropicPlasticityFactory3D",
                 "yield_surface": "VonMises",
                 "plastic_potential": "VonMises",
             },
@@ -518,17 +516,14 @@ CONSTITUTIVE_LAWS = {
     # ── Plasticity (Finite Strain) ──
     "plasticity_finite_strain": {
         "description": "Multiplicative decomposition F = Fe * Fp, exponential map integrator",
-        "factory_name": None,  # no finite-strain factory is registered
-        "note": ("Registered directly as FiniteStrainIsotropicPlasticity3D<YieldSurface><PlasticPotential> "
-                 "(e.g. FiniteStrainIsotropicPlasticity3DVonMisesVonMises); SmallStrainIsotropicPlasticityFactory "
-                 "builds only SmallStrainIsotropicPlasticity* laws. Uses TotalLagrangianElement or UpdatedLagrangianElement"),
+        "factory_name": "SmallStrainIsotropicPlasticityFactory3D",  # same factory, finite strain version available
+        "note": "Uses TotalLagrangianElement or UpdatedLagrangianElement",
     },
 
     # ── Damage ──
     "damage_isotropic": {
-        "factory_name": "SmallStrainIsotropicDamageFactory",
-        # the factory appends plastic_potential to the name, so pass "plastic_potential": ""
-        "specific_name_pattern": "SmallStrainIsotropicDamage3D<YieldSurface>",  # e.g. SmallStrainIsotropicDamage3DVonMises
+        "factory_name": "SmallStrainIsotropicDamageFactory3D",
+        "specific_name_pattern": "SmallStrainIsotropicDamage3D<YieldSurface><PlasticPotential>",
         "params": [
             "DENSITY", "YOUNG_MODULUS", "POISSON_RATIO",
             "YIELD_STRESS_TENSION", "YIELD_STRESS_COMPRESSION",
@@ -566,7 +561,7 @@ CONSTITUTIVE_LAWS = {
             "params": ["DENSITY", "LAYER_EULER_ANGLES", "combination_factors"],
             "description": "Iso-strain (Voigt) composite. Sub-properties define constituents.",
         },
-        "SerialParallelRuleOfMixturesLaw3D": {  # 2D variant: SerialParallelRuleOfMixturesLaw2D
+        "SerialParallelRuleOfMixturesLaw": {
             "params": ["combination_factors", "parallel_behaviour_directions", "LAYER_EULER_ANGLES"],
             "description": "Serial-parallel composite for fiber-matrix materials.",
         },
@@ -612,7 +607,7 @@ FLUID_DYNAMICS = {
         "monolithic": {
             "solver_type": "Monolithic",
             "description": "Coupled velocity-pressure solve. More robust, larger system.",
-            "python_module": "navier_stokes_monolithic_solver",
+            "python_module": "navier_stokes_solver_vmsmonolithic",
         },
         "fractional_step": {
             "solver_type": "FractionalStep",
@@ -623,9 +618,11 @@ FLUID_DYNAMICS = {
 
     # ── Element Types ──
     "elements": {
-        # VMS (Variational MultiScale) - monolithic, simplex only (use QSVMS2D4N/QSVMS3D8N for quads/hexes)
+        # VMS (Variational MultiScale) - monolithic
         "VMS2D3N": "VMS stabilized triangle (2D, 3 nodes), monolithic",
+        "VMS2D4N": "VMS stabilized quad (2D, 4 nodes), monolithic",
         "VMS3D4N": "VMS stabilized tetrahedron, monolithic",
+        "VMS3D8N": "VMS stabilized hexahedron, monolithic",
 
         # QSVMS (Quasi-Static VMS) - preferred for monolithic
         "QSVMS2D3N": "Quasi-static VMS triangle, dynamic subscales",
@@ -633,9 +630,11 @@ FLUID_DYNAMICS = {
         "QSVMS3D4N": "Quasi-static VMS tetrahedron",
         "QSVMS3D8N": "Quasi-static VMS hexahedron",
 
-        # Fractional step elements (simplex only)
+        # Fractional step elements
         "FractionalStep2D3N": "Fractional step triangle",
+        "FractionalStep2D4N": "Fractional step quad",
         "FractionalStep3D4N": "Fractional step tetrahedron",
+        "FractionalStep3D8N": "Fractional step hexahedron",
 
         # Two-fluid (free surface)
         "TwoFluidNavierStokes2D3N": "Two-fluid (level-set) triangle",
@@ -650,6 +649,7 @@ FLUID_DYNAMICS = {
     "conditions": {
         "MonolithicWallCondition2D2N": "Wall (no-slip) for monolithic, 2D",
         "MonolithicWallCondition3D3N": "Wall (no-slip) for monolithic, 3D triangle",
+        "MonolithicWallCondition3D4N": "Wall (no-slip) for monolithic, 3D quad",
         "NavierStokesWallCondition2D2N": "Wall with wall law support",
         "NavierStokesWallCondition3D3N": "Wall with wall law support (3D)",
     },
@@ -657,13 +657,13 @@ FLUID_DYNAMICS = {
     # ── Stabilization Settings ──
     "stabilization": {
         "formulation": {
-            "element_type": "vms",  # or "qsvms", "dvms"; "fic" takes no use_orthogonal_subscales
-            "dynamic_tau": 1.0,     # Stabilization parameter (0.0 = no dynamic tau); the vms default is 0.01
-            "use_orthogonal_subscales": False,  # False = ASGS, True = OSS; sets ProcessInfo OSS_SWITCH
-        },  # "oss_switch" (int) is only a solver_settings key of the fractional_step solver
+            "element_type": "vms",  # or "qsvms", "fic"
+            "dynamic_tau": 1.0,     # Stabilization parameter (0.0 = no dynamic tau)
+            "oss_switch": 0,        # 0 = ASGS, 1 = OSS (Orthogonal Sub-Scales)
+        },
         "methods": {
-            "ASGS": "Algebraic Sub-Grid Scales (use_orthogonal_subscales=false, default)",
-            "OSS": "Orthogonal Sub-Scales (use_orthogonal_subscales=true, more accurate but more expensive)",
+            "ASGS": "Algebraic Sub-Grid Scales (oss_switch=0, default)",
+            "OSS": "Orthogonal Sub-Scales (oss_switch=1, more accurate but more expensive)",
             "VMS": "Variational MultiScale (classical)",
             "QSVMS": "Quasi-Static VMS with dynamic subscales (recommended)",
             "FIC": "Finite Increment Calculus",
@@ -847,6 +847,7 @@ CONVECTION_DIFFUSION = {
         "SurfaceCondition3D4N": "3D boundary quad surface",
         "ThermalFace2D2N": "Thermal face condition (alternative)",
         "ThermalFace3D3N": "Thermal face condition 3D",
+        "Condition2D2N": "Generic 2D condition (replaced at runtime)",
     },
 
     # ── Time Scheme Parameter ──
@@ -914,8 +915,9 @@ CONVECTION_DIFFUSION = {
                 "model_part_name": "ThermalModelPart.Parts_Solid",
                 "properties_id": 1,
                 "Material": {
-                    # no "constitutive_law" entry: ConvDiff uses none, and ReadMaterialsUtility
-                    # errors on an unregistered law name
+                    "constitutive_law": {
+                        "name": "Placeholder",  # ConvDiff does not use constitutive laws
+                    },
                     "Variables": {
                         "DENSITY": 1.0,
                         "CONDUCTIVITY": 1.0,
@@ -938,7 +940,7 @@ CONVECTION_DIFFUSION = {
         "HEAT_FLUX is volumetric source (W/m^3), FACE_HEAT_FLUX is surface flux (W/m^2)",
         "convection_diffusion_variables block MUST be present in solver_settings",
         "For convection-dominated: reduce time step or use stabilized elements (SUPG built-in)",
-        "TetrahedralMeshOrientationCheck is run automatically; malformed elements will cause errors",
+        "TetrahedralMeshOrientationCheck runs by itself only inside an AnalysisStage (the solver's own mesh check). An element built with CreateNewElement is integrated with its SIGNED area or volume: a clockwise triangle, or an inverted tetrahedron, enters with the opposite sign and nothing is raised (measured: meshes read by hand, part of whose triangles were clockwise, gave LaplacianElement2D3N a wrong field at every level, one that did not converge, and with the check a field that converged). After reading a mesh file and creating its elements, call KM.TetrahedralMeshOrientationCheck(model_part, False).Execute(), or order each element counter-clockwise",
         "Material properties are applied to nodes, not elements (different from StructuralMechanics)",
     ],
 
@@ -952,6 +954,12 @@ CONVECTION_DIFFUSION = {
                 "3. Apply source via process: assign_scalar_variable_process on HEAT_FLUX",
                 "4. Make sure material has CONDUCTIVITY, DENSITY, SPECIFIC_HEAT defined",
             ],
+        },
+        "wrong_approach": {
+            "description": "Using LaplacianElement with HEAT_FLUX",
+            "why_fails": "LaplacianElement only assembles the diffusion (stiffness) matrix. "
+                         "It does NOT read HEAT_FLUX from the source term. "
+                         "The RHS will be zero regardless of HEAT_FLUX values.",
         },
     },
 }
@@ -978,22 +986,18 @@ COSIMULATION = {
     "convergence_accelerators": {
         "constant_relaxation": {
             "description": "Fixed relaxation factor (simplest, slowest)",
-            "params": {"alpha": 0.125},
+            "params": {"relaxation_coefficient": 0.5},
         },
         "aitken": {
             "description": "Aitken adaptive relaxation (good default for FSI)",
-            "params": {"init_alpha": 0.1, "init_alpha_max": 0.45},
+            "params": {"relaxation_coefficient_initial_value": 0.25},
         },
         "mvqn": {
             "description": "Multi-Vector Quasi-Newton (fast convergence, needs memory)",
             "params": {},
         },
-        "block_ibqnls": {
-            "description": "Interface Block Quasi-Newton Least Squares (block variant)",
-            "params": {},
-        },
-        "block_mvqn": {
-            "description": "Block Multi-Vector Quasi-Newton (block variant)",
+        "ibqn": {
+            "description": "Interface Block Quasi-Newton",
             "params": {},
         },
         "anderson": {
@@ -1010,8 +1014,8 @@ COSIMULATION = {
     "convergence_criteria": [
         "relative_norm_initial_residual",
         "relative_norm_previous_residual",
-        "absolute_norm_energy_conjugate",
-    ],  # the last is energy-conjugate based (needs criteria_composition "energy_conjugate"); the relative_norm criteria also take abs_tolerance
+        "absolute_norm_residual",
+    ],
 
     # ── Predictors ──
     "predictors": [
@@ -1024,8 +1028,9 @@ COSIMULATION = {
     "data_transfer_operators": [
         "copy",                       # Direct copy (matching meshes)
         "kratos_mapping",             # Using MappingApplication
+        "empire_mapping",             # External EMPIRE mapping
         "sum_distributed_to_single",  # Collect distributed data
-        "copy_single_to_distributed", # Distribute single data (deprecated alias of transfer_one_to_many)
+        "copy_single_to_distributed", # Distribute single data
     ],
 
     # ── Solver Wrapper Types ──
@@ -1045,56 +1050,25 @@ COSIMULATION = {
             "parallel_type": "OpenMP",
         },
         "solver_settings": {
-            "type": "coupled_solvers.gauss_seidel_strong",
+            "type": "coupled_solvers",
             "echo_level": 1,
-            # no "coupling_scheme" or "max_iteration" key: the scheme is the "type" above, and the
-            # iteration limit, accelerators and criteria sit at solver_settings level
-            "num_coupling_iterations": 15,
-            "convergence_accelerators": [
-                {
+            "coupling_scheme": {
+                "type": "gauss_seidel_strong",
+                "convergence_accelerator": {
                     "type": "aitken",
-                    "solver": "fluid",
-                    "data_name": "displacement",
-                    "init_alpha": 0.25,
+                    "relaxation_coefficient_initial_value": 0.25,
                 },
-            ],
-            "convergence_criteria": [
-                {
-                    "type": "relative_norm_initial_residual",
-                    "solver": "fluid",
-                    "data_name": "displacement",
-                    "abs_tolerance": 1e-7,
-                    "rel_tolerance": 1e-5,
-                },
-            ],
-            # required: the order the solvers run in and the data each one receives and sends
-            "coupling_sequence": [
-                {
-                    "name": "fluid",
-                    "input_data_list": [],
-                    "output_data_list": [],
-                },
-                {
-                    "name": "structure",
-                    "input_data_list": [
-                        {
-                            "data": "force",
-                            "from_solver": "fluid",
-                            "from_solver_data": "force",
-                            "data_transfer_operator": "mapper",
-                            "data_transfer_operator_options": ["swap_sign"],
-                        },
-                    ],
-                    "output_data_list": [
-                        {
-                            "data": "displacement",
-                            "to_solver": "fluid",
-                            "to_solver_data": "displacement",
-                            "data_transfer_operator": "mapper",
-                        },
-                    ],
-                },
-            ],
+                "convergence_criteria": [
+                    {
+                        "type": "relative_norm_initial_residual",
+                        "solver": "fluid",
+                        "data_name": "displacement",
+                        "abs_tolerance": 1e-7,
+                        "rel_tolerance": 1e-5,
+                    },
+                ],
+                "max_iteration": 15,
+            },
             "solvers": {
                 "fluid": {
                     "type": "solver_wrappers.kratos.fluid_dynamics_wrapper",
@@ -1147,7 +1121,7 @@ COSIMULATION = {
 
     "pitfalls": [
         "Each solver needs its OWN ProjectParameters.json (referenced by input_file)",
-        "Data names used in coupling_sequence, convergence_accelerators and convergence_criteria must match the solvers' data blocks",
+        "Data names must match between coupling_scheme and solver data blocks",
         "Interface SubModelParts must exist in BOTH solver meshes",
         "For FSI: fluid sends REACTION (force), structure sends DISPLACEMENT",
         "convergence_accelerator: aitken is safest default; mvqn is fastest but can diverge",
@@ -1255,10 +1229,7 @@ CONTACT_STRUCTURAL_MECHANICS = {
         },
         "penalty": {
             "description": "Penalty method (simpler, needs tuning of penalty parameter)",
-            "parameter": ("INITIAL_PENALTY (core variable in ProcessInfo): computed automatically as "
-                          "stiffness_factor * E_mean / h_mean (times 1e4 in the penalty process) unless "
-                          "advance_ALM_parameters.manual_ALM is true, then taken from advance_ALM_parameters.penalty. "
-                          "PENALTY_PARAMETER belongs to the legacy ContactMechanicsApplication"),
+            "parameter": "PENALTY_PARAMETER",
         },
         "mortar_NTN": {
             "description": "Node-to-Node mortar (simplified)",
@@ -1279,12 +1250,12 @@ CONTACT_STRUCTURAL_MECHANICS = {
     },
 
     "conditions": {
-        "ALMFrictionlessMortarContactCondition2D2N": "ALM frictionless 2D contact",
-        "ALMFrictionlessMortarContactCondition3D3N": "ALM frictionless 3D (triangle)",
-        "ALMFrictionlessMortarContactCondition3D4N": "ALM frictionless 3D (quad)",
-        "ALMFrictionalMortarContactCondition3D3N": "ALM frictional 3D (triangle)",
-        "PenaltyFrictionlessMortarContactCondition3D3N": "Penalty frictionless 3D",
-        "PenaltyFrictionalMortarContactCondition3D3N": "Penalty frictional 3D",
+        "ALMFrictionlessMortarContact2D2N": "ALM frictionless 2D contact",
+        "ALMFrictionlessMortarContact3D3N": "ALM frictionless 3D (triangle)",
+        "ALMFrictionlessMortarContact3D4N": "ALM frictionless 3D (quad)",
+        "ALMFrictionalMortarContact3D3N": "ALM frictional 3D (triangle)",
+        "PenaltyFrictionlessMortarContact3D3N": "Penalty frictionless 3D",
+        "PenaltyFrictionalMortarContact3D3N": "Penalty frictional 3D",
         "MeshTyingMortarCondition2D2N": "Mesh tying (glued contact) 2D",
         "MeshTyingMortarCondition3D3N": "Mesh tying (glued contact) 3D",
     },
@@ -1315,13 +1286,11 @@ GEOMECHANICS = {
     },
 
     "constitutive_laws": {
-        "GeoLinearElasticPlaneStrain2DLaw": "Linear elastic, plane strain",
-        "GeoIncrementalLinearElastic3DLaw": "Incremental linear elastic, 3D",
-        "GeoMohrCoulombWithTensionCutOff2D": "Mohr-Coulomb with tension cut-off (2D)",
-        "GeoMohrCoulombWithTensionCutOff3D": "Mohr-Coulomb with tension cut-off (3D)",
-        "SmallStrainUDSM2DPlaneStrainLaw": "User-defined soil model from an external library (also SmallStrainUDSM3DLaw)",
-        "SmallStrainUMAT2DPlaneStrainLaw": "UMAT from an external library (also SmallStrainUMAT3DLaw)",
-    },  # GeoMechanicsApplication registers no Drucker-Prager or Cam-Clay law
+        "LinearElastic": "Isotropic linear elastic soil",
+        "MohrCoulomb": "Mohr-Coulomb plasticity (cohesion, friction angle)",
+        "DruckerPrager": "Drucker-Prager plasticity (smooth MC approximation)",
+        "ModifiedCamClay": "Critical state soil model",
+    },
 
     "element_types": {
         "UPwSmallStrainElement2D3N": "Coupled U-Pw triangle (small strain)",
@@ -1777,11 +1746,9 @@ BC_PROCESSES = {
         },
     },
     "ApplyConstantScalarValueProcess": {
-        "python_module": "process_factory",
+        "python_module": "apply_constant_scalar_value_process",
         "kratos_module": "KratosMultiphysics",
-        "process_name": "ApplyConstantScalarValueProcess",
-        "description": ("Legacy C++ process (upstream docs recommend assign_scalar_variable_process); "
-                        "sets a constant scalar at ExecuteInitialize"),
+        "description": "Apply a constant scalar (simpler than AssignScalar)",
         "parameters": {
             "model_part_name": "MainModelPart.SubModelPartName",
             "variable_name": "TEMPERATURE",
@@ -1801,13 +1768,13 @@ VTK_OUTPUT = {
     "kratos_module": "KratosMultiphysics",
     "process_name": "VtkOutputProcess",
     "default_parameters": {
-        "model_part_name": "PLEASE_SPECIFY_MODEL_PART_NAME",  # must be set
-        "file_format": "binary",    # "ascii" or "binary"
+        "model_part_name": "MainModelPart",
+        "file_format": "ascii",    # "ascii" or "binary"
         "output_precision": 7,
         "output_control_type": "step",  # "step" or "time"
-        "output_interval": 1.0,     # Every N steps or dt seconds
+        "output_interval": 1,       # Every N steps or dt seconds
         "output_sub_model_parts": False,
-        "output_path": "VTK_Output",
+        "output_path": "vtk_output",
         "save_output_files_in_folder": True,
         "nodal_solution_step_data_variables": [],  # e.g. ["DISPLACEMENT", "VELOCITY", "PRESSURE"]
         "nodal_data_value_variables": [],
@@ -1862,7 +1829,8 @@ from KratosMultiphysics.CoSimulationApplication.co_simulation_analysis import Co
 if __name__ == "__main__":
     with open("ProjectParametersCoSim.json", 'r') as parameter_file:
         parameters = KratosMultiphysics.Parameters(parameter_file.read())
-    simulation = CoSimulationAnalysis(parameters)  # signature: CoSimulationAnalysis(cosim_settings, models=None); no Model argument
+    model = KratosMultiphysics.Model()
+    simulation = CoSimulationAnalysis(model, parameters)
     simulation.Run()
 ''',
 
@@ -1914,6 +1882,9 @@ LINEAR_SOLVERS = {
             "description": "Built-in skyline LU (serial, simple problems only)",
             "max_recommended_dofs": 50000,
         },
+        "pastix": {
+            "description": "PaSTiX parallel direct solver (if compiled)",
+        },
     },
     "iterative": {
         "amgcl": {
@@ -1934,12 +1905,10 @@ LINEAR_SOLVERS = {
         },
     },
     "trilinos_mpi": {
-        # TrilinosApplication solver_type values; there is no MueLu solver. The Amesos2 types
-        # (amesos2, klu2, basker, ...) exist only in builds with TRILINOS_EXCLUDE_AMESOS2_SOLVER=OFF (default ON)
-        "aztec": "AztecOO Krylov solver (MPI; also cg, bicgstab, gmres)",
-        "amesos": "Amesos direct solver (MPI; also klu, super_lu_dist, mumps)",
-        "multi_level": "ML AMG preconditioned solver (MPI)",
-        "amgcl": "AMGCL AMG solver (MPI)",
+        "trilinos_aztec_solver": "AztecOO Krylov solver (MPI)",
+        "trilinos_amesos_solver": "Amesos direct solver (MPI)",
+        "trilinos_ml_solver": "ML AMG preconditioner (MPI)",
+        "trilinos_muelu_solver": "MueLu AMG preconditioner (MPI, recommended)",
     },
 }
 
@@ -1970,14 +1939,10 @@ GLOBAL_PITFALLS = [
     "Check that BCs don't over-constrain the problem (causes singular matrix)",
 
     # ── Common Errors ──
-    "ERROR: 'The variables list doesn't have this variable:' -> add variable via AddNodalSolutionStepVariable",
+    "ERROR: 'Variable is not in the model part' -> add variable via AddNodalSolutionStepVariable",
     "ERROR: 'Element not registered' -> wrong application imported, or typo in element name",
-    "NO ERROR for missing BCs: Kratos has no 'Zero diagonal in system matrix' error; the block builder silently "
-    "sets the diagonal of all-zero rows, and a singular system (no Dirichlet BCs) solves without an exception to "
-    "a meaningless field. At most the linear solver warns (amgcl: 'Non converged linear solution'; "
-    "skyline_lu_factorization can print 'Error zero sum') -> check BCs and zero-volume elements yourself",
-    "ERROR: 'WARNING:: ELEMENT ID: N INVERTED. DETJ0: ...' (SmallDisplacement/TotalLagrangian/UpdatedLagrangian "
-    "elements) -> element nodes in wrong order, or severely distorted mesh",
+    "ERROR: 'Zero diagonal in system matrix' -> BCs missing, or element has zero volume",
+    "ERROR: 'Negative Jacobian' -> element nodes in wrong order, or severely distorted mesh",
 
     # ── Performance ──
     "For > 100k DOFs: use AMGCL iterative solver, not direct LU",
@@ -1994,8 +1959,8 @@ GLOBAL_PITFALLS = [
     # consistent P1 load 10 * area / 3 = 1.66667 per node when
     # HEAT_FLUX=10 is set on all 3 nodes of a unit-right triangle.
     "LaplacianElement2D3N / LaplacianElement3D4N DO assemble the "
-    "HEAT_FLUX volumetric source term — the prior catalog text was "
-    "wrong; see Tier-2 fixture poisson_laplacian_element_assembles_"
+    "HEAT_FLUX volumetric source term; see fixture "
+    "poisson_laplacian_element_assembles_"
     "heat_flux.",
     "Choose between LaplacianElement and EulerianConvDiff based "
     "on whether the problem has CONVECTION_VELOCITY or transient "

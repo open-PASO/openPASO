@@ -3,17 +3,25 @@
 Based on deal.II tutorial step-22.
 """
 
+from ..._placeholders import count, value as _v
+
 
 def _stokes_2d(params: dict) -> str:
     """FORMAT TEMPLATE: generates a compilable deal.II C++ program.
 
-    All parameter defaults are placeholders. The user/agent must set values
-    appropriate to the specific problem being solved.
+    Every problem value is a SET_<name> placeholder unless params give it;
+    determine each one for your specific problem.
     Based on deal.II step-22.
     """
-    refinements = params.get("refinements", 4)
+    refinements = _v(params, "refinements")
+    L = _v(params, "L")                                   # domain [0, L]^2
+    u_lid_x, u_lid_y = _v(params, "u_lid_x"), _v(params, "u_lid_y")   # the lid velocity on the top face
+    u_wall_x, u_wall_y = _v(params, "u_wall_x"), _v(params, "u_wall_y")   # the wall velocity (left, right, bottom)
+    degree = _v(params, "degree", count)                    # pressure degree; velocity degree + 1 (Taylor-Hood)
     return f'''\
-/* Stokes flow: lid-driven cavity — Taylor-Hood Q2/Q1 — deal.II (step-22 based) */
+/* Stokes flow: lid-driven cavity — Taylor-Hood Q{degree + 1}/Q{degree} — deal.II (step-22 based) */
+#include <deal.II/base/logstream.h>
+#include <deal.II/base/revision.h>
 #include <deal.II/grid/tria.h>
 #include <deal.II/grid/grid_generator.h>
 #include <deal.II/fe/fe_q.h>
@@ -41,20 +49,26 @@ public:
   LidVelocity() : Function<dim>(dim + 1) {{}}
   void vector_value(const Point<dim> &p, Vector<double> &values) const override {{
     values = 0;
-    values(0) = 1.0; // u_x = 1 on lid
+    values(0) = {u_lid_x}; // the lid velocity
+    values(1) = {u_lid_y};
   }}
 }};
 
 int main() {{
+  deallog.depth_console(2);   // and SolverControl at its defaults: a log flag adds a line per iteration
+  // the library's own line, its version and git revision from its headers, so the console shows
+  // which code ran whatever the solve (a direct one prints none)
+  deallog << DEAL_II_PACKAGE_NAME << ' ' << DEAL_II_PACKAGE_VERSION << ", git revision " << DEAL_II_GIT_REVISION
+          << std::endl;
   const int dim = 2;
   Triangulation<dim> tria;
   // colorize=true assigns face boundary_ids 0..3 (left,right,bottom,top)
   // so the lid BC can target ONLY the top face — with a single id the
   // template degenerated to all-zero BCs and a trivial zero solution.
-  GridGenerator::hyper_cube(tria, 0, 1, /*colorize=*/true);
+  GridGenerator::hyper_cube(tria, 0, {L}, /*colorize=*/true);
   tria.refine_global({refinements});
 
-  FESystem<dim> fe(FE_Q<dim>(2), dim, FE_Q<dim>(1), 1); // Q2 velocity + Q1 pressure
+  FESystem<dim> fe(FE_Q<dim>({degree + 1}), dim, FE_Q<dim>({degree}), 1); // Q2 velocity + Q1 pressure
   DoFHandler<dim> dof_handler(tria);
   dof_handler.distribute_dofs(fe);
 
@@ -127,15 +141,15 @@ int main() {{
     }}
   }}
 
-  // BCs: lid velocity u=(1,0) on the top face (id 3), no-slip on the
-  // other three. Constrain VELOCITY components only — interpolating a
+  // BCs: the lid velocity ({u_lid_x}, {u_lid_y}) on the top face (id 3), the wall velocity
+  // ({u_wall_x}, {u_wall_y}) on the other three. Constrain VELOCITY components only — interpolating a
   // ZeroFunction(dim+1) without the component mask also pins every
   // boundary pressure DoF, which is wrong physics.
   const FEValuesExtractors::Vector velocities_bc(0);
   std::map<types::global_dof_index, double> boundary_values;
   for (const auto face_id : {{0, 1, 2}})
     VectorTools::interpolate_boundary_values(dof_handler, face_id,
-      Functions::ZeroFunction<dim>(dim + 1), boundary_values,
+      Functions::ConstantFunction<dim>(std::vector<double>{{{u_wall_x}, {u_wall_y}, 0.0}}), boundary_values,   // the pressure entry is masked out
       fe.component_mask(velocities_bc));
   VectorTools::interpolate_boundary_values(dof_handler, 3,
     LidVelocity<dim>(), boundary_values,
@@ -149,11 +163,8 @@ int main() {{
   // Solve with MinRes (symmetric indefinite saddle-point system).
   // SparseDirectUMFPACK is the obvious direct choice but conda-forge
   // deal.II ships WITHOUT UMFPACK (config.h '#undef
-  // DEAL_II_WITH_UMFPACK') — the class compiles, then
-  // initialize()/factorize()/solve() throw ExcMessage("To call this
-  // function you need UMFPACK, but you configured deal.II without passing
-  // the necessary switch to 'cmake'. ...") at runtime in sparse_direct.cc.
-  // MinRes with the
+  // DEAL_II_WITH_UMFPACK') — the class compiles, then throws
+  // ExcNeedsUMFPACK at runtime in sparse_direct.cc. MinRes with the
   // identity preconditioner is slow but portable; for production use
   // the step-22 block Schur preconditioner.
   SolverControl solver_control(20000, 1e-8 * system_rhs.l2_norm());
@@ -187,7 +198,7 @@ int main() {{
 KNOWLEDGE = {
     "description": "Stokes flow (step-22, step-55 parallel, step-56 GMG)",
     "tutorial_steps": ["step-22 (basic, block system)", "step-55 (MPI parallel)",
-                      "step-56 (geometric multigrid on the velocity block, SOR smoother, inside a block Schur preconditioner)"],
+                      "step-56 (geometric multigrid with Vanka smoother)"],
     "function_space": "FESystem<dim>(FE_Q<dim>(2), dim, FE_Q<dim>(1), 1) — Taylor-Hood Q2/Q1",
     "solver": "Block Schur complement: A*u = f - B^T*p, then S*p = B*A^{-1}*f - g",
     "block_system": "GMRES with Schur complement preconditioner, or direct UMFPACK for small",
@@ -232,7 +243,7 @@ KNOWLEDGE = {
             "with Taylor-Hood at low p.",
         "FE_DGP":
             "Pressure component of MINI / RT/DGP / BDM/DGP. "
-            "Discontinuous P_k space with a Legendre basis; one degree less than "
+            "Discontinuous monomial basis; one degree less than "
             "the velocity (so pair FE_Q_Bubbles(1) + FE_DGP(0), "
             "RT(k) + DGP(k), BDM(k) + DGP(k-1)).",
         "FE_DGQ":
@@ -261,8 +272,8 @@ KNOWLEDGE = {
     ],
     "preconditioners": [
         "BlockSchurPreconditioner (step-22 §) — the textbook approach; A_inv via inner CG on the velocity block, S_inv via the pressure mass matrix scaled by 1/viscosity.",
-        "PreconditionAMG / BoomerAMG on the velocity block — TrilinosWrappers::PreconditionAMG (Trilinos ML) or PETScWrappers::PreconditionBoomerAMG (hypre via PETSc); needed to scale beyond ~10^5 DoFs.",
-        "Geometric multigrid on the velocity block only (step-56: mg::SmootherRelaxation with PreconditionSOR, inside BlockSchurPreconditioner) — point Jacobi / Gauss-Seidel cannot be applied to the full block system because the pressure block has a zero diagonal; Vanka-type preconditioners for the full system exist as SparseVanka / SparseBlockVanka, but no tutorial uses them.",
+        "PreconditionAMG / BoomerAMG on the velocity block — TrilinosWrappers; needed to scale beyond ~10^5 DoFs.",
+        "Vanka smoother for the FULL block system in geometric multigrid (step-56) — point Jacobi DOES NOT work because the saddle-point structure has zero diagonal in the pressure block.",
     ],
     "pitfalls": [
         "[Numerical] The Stokes system is INDEFINITE (saddle "
@@ -284,10 +295,7 @@ KNOWLEDGE = {
         "6.3e-04. On a nastier synthetic saddle point the same CG "
         "call instead exhausted its iteration budget and threw "
         "SolverControl::NoConvergence at step 300 with the "
-        "residual blown up to 3.0e+17. Both outcomes are possible; "
-        "the earlier claim 'breakdown on iteration 2-3 with a "
-        "negative inner product' is NOT — it did not reproduce, and "
-        "SolverCG has no breakdown message of that shape to print. "
+        "residual blown up to 3.0e+17. Both outcomes are possible; there is no 'breakdown on iteration 2-3 with a negative inner product' — SolverCG has no breakdown message of that shape to print. "
         "Diagnose by definiteness or by "
         "cross-checking against MinRes/UMFPACK, not by waiting for "
         "CG to complain.",
@@ -308,9 +316,7 @@ KNOWLEDGE = {
         "component_wise and (162, 25) AFTER — identical. The "
         "renumbering makes each component's DoFs CONTIGUOUS, which "
         "is what BlockSparseMatrix indexing needs; it does not "
-        "change how many DoFs each block has. (This entry used to "
-        "claim the counts come out 'in the wrong proportion (e.g. "
-        "(n, n) instead of (dim*n, n))'; they do not.)",
+        "change how many DoFs each block has. (The counts do not come out in the wrong proportion, e.g. (n, n) instead of (dim*n, n).)",
         "[Physics] Pressure is determined up to a constant for pure "
         "Neumann (closed-cavity) problems — pin one DoF or add a "
         "zero-mean constraint via AffineConstraints. Signal: "
@@ -319,10 +325,8 @@ KNOWLEDGE = {
         "`solution.block(0).l2_norm()` (velocity) converges "
         "normally; SolverGMRES iteration count grows each outer "
         "step as the null space pollutes the Krylov basis.",
-        "[Numerical] For geometric multigrid: apply it to the "
-        "velocity block only, as step-56 does (SOR smoother inside a "
-        "block Schur preconditioner), NOT point Jacobi on the full "
-        "saddle-point system. Point Jacobi diverges "
+        "[Numerical] For geometric multigrid: Vanka-type smoothers "
+        "needed (step-56), NOT point Jacobi. Point Jacobi diverges "
         "on saddle-point systems because the pressure block has "
         "zero diagonal. Signal: MGSmootherRelaxation with point "
         "Jacobi — SolverGMRES residual norm stagnates at ~1e-2 "

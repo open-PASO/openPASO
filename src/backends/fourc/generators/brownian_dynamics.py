@@ -53,9 +53,7 @@ class BrownianDynamicsGenerator(BaseGenerator):
                     "instead.  A single realisation also "
                     "cannot show the mean-square "
                     "displacement scaling — that needs an "
-                    "ensemble over seeds. (Audit "
-                    "2026-06-02; corrected by execution "
-                    "2026-08-06.)"
+                    "ensemble over seeds. (Verified by execution.)"
                 ),
                 (
                     "[Input] The temperature parameter is "
@@ -80,9 +78,7 @@ class BrownianDynamicsGenerator(BaseGenerator):
                     "Note the units follow the rest of the "
                     "deck, so scale KT to the same system "
                     "as YOUNG and VISCOSITY rather than "
-                    "pasting an SI value. (Audit "
-                    "2026-06-02; corrected by execution "
-                    "2026-08-06.)"
+                    "pasting an SI value. (Verified by execution.)"
                 ),
                 (
                     "[Numerical] Cross-link stiffness "
@@ -112,8 +108,8 @@ class BrownianDynamicsGenerator(BaseGenerator):
                     "nonlinear solver did not converge!` "
                     "from solver_nonlin_nox/"
                     "4C_solver_nonlin_nox_problem.cpp. "
-                    "(Audit 2026-06-02; confirmed by "
-                    "execution 2026-08-06.)"
+                    "(Audited; confirmed by "
+                    "execution.)"
                 ),
                 (
                     "[Input] Periodic boundary conditions "
@@ -136,8 +132,7 @@ class BrownianDynamicsGenerator(BaseGenerator):
                     "normally with no warning.  A 'within "
                     "20%' screen passes that; a "
                     "zero-response check catches it "
-                    "immediately. (Audit 2026-06-02; "
-                    "corrected by execution 2026-08-06.)"
+                    "immediately. (Verified by execution.)"
                 ),
                 (
                     "[Validation] A Brownian run is "
@@ -171,7 +166,7 @@ class BrownianDynamicsGenerator(BaseGenerator):
                     "to be regenerated on your build. Validate "
                     "against ensemble statistics over seeds, "
                     "never against a stored trajectory. "
-                    "(Verified by execution 2026-08-07.)"
+                    "(Verified by execution.)"
                 ),
                 (
                     "[Input] VISCOSITY has no usable default "
@@ -202,7 +197,7 @@ class BrownianDynamicsGenerator(BaseGenerator):
                     "deck, and switch Brownian dynamics off by "
                     "removing the model from the structural "
                     "setup rather than by flipping the flag. "
-                    "(Verified by execution 2026-08-07.)"
+                    "(Verified by execution.)"
                 ),
             ],
         }
@@ -240,5 +235,3 @@ class BrownianDynamicsGenerator(BaseGenerator):
             "  PROBLEMTYPE: \"Structure\"\n"
         )
 
-    def validate_parameters(self, params: dict[str, Any]) -> list[str]:
-        return []

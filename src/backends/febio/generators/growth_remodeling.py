@@ -15,6 +15,9 @@ mechanobiology benchmarks.
 """
 
 
+from ..._placeholders import MARKUP, derived, is_placeholder, markup_value as _v, setting
+
+
 def _growth_remodeling_3d_isotropic(params: dict) -> str:
     """Isotropic volumetric growth driven by a time-ramped multiplier.
 
@@ -29,9 +32,12 @@ def _growth_remodeling_3d_isotropic(params: dict) -> str:
     y, z=0 in z), which removes the rigid-body modes without resisting
     the growth.
     """
-    E = params.get("E", 1000.0)
-    nu = params.get("nu", 0.3)
-    multiplier = params.get("growth_multiplier", 1.2)
+    E = _v(params, "E")
+    nu = _v(params, "nu")
+    multiplier = _v(params, "growth_multiplier")
+    density, elastic_density = _v(params, "density"), _v(params, "elastic_density")
+    lx, ly, lz = _v(params, "lx"), _v(params, "ly"), _v(params, "lz")   # the box [0,lx] x [0,ly] x [0,lz]
+    u_x0_x, u_y0_y, u_z0_z = _v(params, "u_x0_x"), _v(params, "u_y0_y"), _v(params, "u_z0_z")   # the normal displacement of the faces x=0, y=0, z=0 (the symmetry rollers)
     return f'''\
 <?xml version="1.0" encoding="ISO-8859-1"?>
 <febio_spec version="4.0">
@@ -46,9 +52,9 @@ def _growth_remodeling_3d_isotropic(params: dict) -> str:
   </Control>
   <Material>
     <material id="1" name="Material1" type="kinematic growth">
-      <density>1.0</density>
+      <density>{density}</density>
       <elastic type="neo-Hookean">
-        <density>1.0</density>
+        <density>{elastic_density}</density>
         <E>{E}</E>
         <v>{nu}</v>
       </elastic>
@@ -60,13 +66,13 @@ def _growth_remodeling_3d_isotropic(params: dict) -> str:
   <Mesh>
     <Nodes name="Object1">
       <node id="1">0,0,0</node>
-      <node id="2">1,0,0</node>
-      <node id="3">1,1,0</node>
-      <node id="4">0,1,0</node>
-      <node id="5">0,0,1</node>
-      <node id="6">1,0,1</node>
-      <node id="7">1,1,1</node>
-      <node id="8">0,1,1</node>
+      <node id="2">{lx},0,0</node>
+      <node id="3">{lx},{ly},0</node>
+      <node id="4">0,{ly},0</node>
+      <node id="5">0,0,{lz}</node>
+      <node id="6">{lx},0,{lz}</node>
+      <node id="7">{lx},{ly},{lz}</node>
+      <node id="8">0,{ly},{lz}</node>
     </Nodes>
     <Elements type="hex8" name="Part1">
       <elem id="1">1,2,3,4,5,6,7,8</elem>
@@ -79,14 +85,17 @@ def _growth_remodeling_3d_isotropic(params: dict) -> str:
     <SolidDomain name="Part1" mat="Material1"/>
   </MeshDomains>
   <Boundary>
-    <bc name="sym_x" type="zero displacement" node_set="face_x0">
-      <x_dof>1</x_dof>
+    <bc name="sym_x" type="prescribed displacement" node_set="face_x0">
+      <dof>x</dof>
+      <value>{u_x0_x}</value>
     </bc>
-    <bc name="sym_y" type="zero displacement" node_set="face_y0">
-      <y_dof>1</y_dof>
+    <bc name="sym_y" type="prescribed displacement" node_set="face_y0">
+      <dof>y</dof>
+      <value>{u_y0_y}</value>
     </bc>
-    <bc name="sym_z" type="zero displacement" node_set="face_z0">
-      <z_dof>1</z_dof>
+    <bc name="sym_z" type="prescribed displacement" node_set="face_z0">
+      <dof>z</dof>
+      <value>{u_z0_z}</value>
     </bc>
   </Boundary>
   <LoadData>
@@ -126,8 +135,8 @@ KNOWLEDGE = {
                   "current growth-tensor parameters at every update",
         "materials": {
             "kinematic growth": {
-                "_placement": "TOP-LEVEL material. Executed "
-                              "2026-08-03: as the sole <solid> of a "
+                "_placement": "TOP-LEVEL material. Executed:"
+                              " as the sole <solid> of a "
                               "'solid mixture' the deck reads but the "
                               "solve fails at the first increment.",
                 "elastic": "REQUIRED nested elastic material, and it "
@@ -149,7 +158,7 @@ KNOWLEDGE = {
                          "</vector></fiber>. Default is (1,0,0), i.e. "
                          "global x. `volume growth` ignores it.",
                 "mat_axis": "NOT a parameter of this material. "
-                            "Executed 2026-08-03: a <mat_axis> child "
+                            "Executed: a <mat_axis> child "
                             "of <material type=\"kinematic growth\"> "
                             "is rejected with `tag \"mat_axis\" "
                             "(line N) : unrecognized tag`. To vary "
@@ -159,7 +168,7 @@ KNOWLEDGE = {
                             "</MeshDomains>; that route is accepted "
                             "and does rotate the growth direction.",
                 "_verified": (
-                    "LIVE-VERIFIED 2026-08-03 on FEBio "
+                    "LIVE-VERIFIED on FEBio "
                     "4.12.0.86045466d — this material runs a hex8 "
                     "deck to N O R M A L   T E R M I N A T I O N: "
                     "<material id=\"1\" name=\"M1\" type=\"kinematic "
@@ -176,8 +185,8 @@ KNOWLEDGE = {
                     "resisting it."),
             },
             "cell growth": (
-                "Registered FEMATERIAL_ID, osmotic. Executed "
-                "2026-08-03 inside a 'solid mixture' next to a "
+                "Registered FEMATERIAL_ID, osmotic. Executed"
+                " inside a 'solid mixture' next to a "
                 "neo-Hookean: <solid type=\"cell growth\"><phir>0.5"
                 "</phir><cr>300</cr><ce>300</ce></solid> runs to "
                 "N O R M A L   T E R M I N A T I O N. It REQUIRES a "
@@ -187,7 +196,7 @@ KNOWLEDGE = {
                 "constant R must be defined in Globals section`."),
             "remodeling solid": (
                 "Registered FEMATERIAL_ID, density-driven bone "
-                "remodeling. Executed 2026-08-03 as a top-level "
+                "remodeling. Executed as a top-level "
                 "material: <material id=\"1\" name=\"M1\" "
                 "type=\"remodeling solid\"><density>1.0</density>"
                 "<min_density>0.1</min_density><max_density>10.0"
@@ -202,7 +211,7 @@ KNOWLEDGE = {
             "_not_registered": (
                 "`growth`, `remodeling` and `isotropic growth` are "
                 "NOT material types in FEBio 4.12. All three were "
-                "executed on 2026-08-03 and every one was rejected "
+                "executed and every one was rejected "
                 "with tag \"material\" (line N) : `invalid value for "
                 "attribute \"type\"` and `Reading file "
                 "...FAILED!`. The registered growth / remodeling "
@@ -243,15 +252,10 @@ KNOWLEDGE = {
                 "repeatedly, then `------- failed to converge at time "
                 ": 0.1`, `Number of time steps completed "
                 ".................... : 0` and `E R R O R   T E R M I "
-                "N A T I O N`, exit 1. THIS CORRECTS AN EARLIER "
-                "VERSION OF THIS ENTRY, which said the mixture form "
-                "dies with `8 negative jacobians detected.`. "
-                "Re-executed on the shipped template: the plural "
-                "`negative jacobians detected.` never appears, but "
-                "after three `Max nr of iterations reached.` warnings "
-                "a single `Negative jacobian detected.` is reported (an "
-                "element inverts in a Newton iterate) before the step "
-                "fails. A missing child is caught at "
+                "N A T I O N`, exit 1. There is no `8 negative jacobians detected.` for the mixture form: re-executed on the shipped template, no element "
+                "inverts and the string `negative jacobians detected.` "
+                "never appears — the failure is plain Newton "
+                "non-convergence. A missing child is caught at "
                 "read time: `Component \"M1\" needs to have property "
                 "\"growth\" defined (line N)` or the same message "
                 "with \"elastic\". An uncoupled elastic child is "
@@ -262,7 +266,7 @@ KNOWLEDGE = {
                 "tag \"material\" (line N) : `invalid value for "
                 "attribute \"type\"` and `Reading file "
                 "...FAILED!`. "
-                "(Executed 2026-08-03, FEBio 4.12.0.86045466d.)"
+                "(Executed on FEBio 4.12.0.86045466d.)"
             ),
             (
                 "[Numerical] Growth in `kinematic growth` is NOT "
@@ -304,7 +308,7 @@ KNOWLEDGE = {
                 "and the dump-restart reproduced the uninterrupted "
                 "run exactly when the curve was continued, but "
                 "un-grew the block when the curve was reset. "
-                "(Executed 2026-08-03, FEBio 4.12.0.86045466d.)"
+                "(Executed on FEBio 4.12.0.86045466d.)"
             ),
             (
                 "[Numerical] Growth against a fully clamped boundary "
@@ -339,7 +343,7 @@ KNOWLEDGE = {
                 "clamped model still terminated normally, with the "
                 "residual stress running into hundreds of times the "
                 "modulus — there is no divergence to warn you. "
-                "(Executed 2026-08-03, FEBio 4.12.0.86045466d.)"
+                "(Executed on FEBio 4.12.0.86045466d.)"
             ),
             (
                 "[Input] Anisotropy comes from WHICH growth-tensor "
@@ -382,7 +386,7 @@ KNOWLEDGE = {
                 "mat_axis route; `area growth` left the axis alone "
                 "and stretched the other two edges by the square root "
                 "of the multiplier. "
-                "(Executed 2026-08-03, FEBio 4.12.0.86045466d.)"
+                "(Executed on FEBio 4.12.0.86045466d.)"
             ),
         ],
     },

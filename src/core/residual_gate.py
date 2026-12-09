@@ -136,8 +136,8 @@ def _parse_coefficient(coefficient, dim: int):
     assembles a well-formed operator for a DIFFERENT problem, and a residual
     measured against the wrong operator is wrong in the permissive direction.
     """
-    if coefficient in (None, "", "1", "1.0"):
-        return None
+    if coefficient in ("1", "1.0", 1, 1.0):
+        return None                       # stated unit coefficient: the plain Laplacian
     if isinstance(coefficient, (list, tuple)):
         rows = list(coefficient)
         if len(rows) != dim or any(
@@ -149,6 +149,23 @@ def _parse_coefficient(coefficient, dim: int):
         return [[_compile_expression(str(rows[i][j]), f"coefficient[{i}][{j}]")
                  for j in range(dim)] for i in range(dim)]
     return _compile_expression(str(coefficient), "coefficient")
+
+
+def _solver_test(spec: dict) -> str | None:
+    """The test the declaration states its solver_tol to be of (`solver_test`; tools.vv_standards.SOLVER_TEST is
+    the one from which a backward error at most solver_tol follows); None when it states none."""
+    v = spec.get("solver_test")
+    return str(v).strip().lower() if v not in (None, "") else None
+
+
+def _solver_tol(spec: dict) -> float | None:
+    """The solver tolerance the declaration states (`solver_tol`), the only number a backward error is judged
+    against; None when it states none."""
+    try:
+        v = spec.get("solver_tol")
+        return float(v) if v not in (None, "") else None
+    except (TypeError, ValueError):
+        raise ResidualSpecError("`solver_tol` must be a number: the relative residual your linear solve stops at")
 
 
 def parse_spec(spec: str | dict) -> dict:
@@ -198,8 +215,22 @@ def parse_spec(spec: str | dict) -> dict:
                                if spec.get("domain_measure") is not None else None),
             "field": str(spec.get("field", "")),
             "result_file": spec.get("result_file"),
+            "solver_tol": _solver_tol(spec),
+            "solver_test": _solver_test(spec),
+            "declared": {k: spec.get(k) for k in ("operator", "source", "young", "poisson",
+                                                   "dim", "domain_measure", "solver_tol", "solver_test")
+                         if spec.get(k) is not None},
         }
 
+    # NO SILENT DEFAULT FOR A PHYSICS INPUT (section 2 of the fix specification): the
+    # coefficient was taken as 1 whenever the declaration left it out.
+    if spec.get("coefficient") in (None, ""):
+        raise ResidualSpecError(
+            "give `coefficient`: the conductivity K of -div(K grad u) as an expression or a "
+            f"{dim}x{dim} list (\"1\" for the plain Laplacian); openPASO fills in no coefficient")
+    if operator == "reaction_diffusion" and spec.get("reaction") in (None, ""):
+        raise ResidualSpecError(
+            "reaction_diffusion needs `reaction`: the c of -div(K grad u) + c u = f")
     measure = spec.get("domain_measure")
     adv = spec.get("advection")
     if adv is not None:
@@ -229,6 +260,11 @@ def parse_spec(spec: str | dict) -> dict:
         "domain_measure": float(measure) if measure is not None else None,
         "field": str(spec.get("field", "")),
         "result_file": spec.get("result_file"),
+        "solver_tol": _solver_tol(spec),
+        "solver_test": _solver_test(spec),
+        "declared": {k: spec.get(k) for k in ("operator", "source", "coefficient", "advection",
+                                               "reaction", "dim", "domain_measure", "solver_tol", "solver_test")
+                     if spec.get(k) is not None},
     }
 
 
@@ -247,11 +283,9 @@ def _as_result(verdict, field_name: str, artefact) -> dict:
         return {"verdict": "UNSUPPORTED", "detail": verdict.detail,
                 "field": field_name, "artefact": artefact.name}
     return {
-        "verdict": {"solves": "SOLVES", "does_not_solve": "DOES_NOT_SOLVE",
-                    "inconclusive": "INCONCLUSIVE"}.get(
-                        verdict.status,
-                        "SOLVES" if verdict.solver_like else "DOES_NOT_SOLVE"),
-        "relative_residual": verdict.relative_residual,
+        "verdict": {"solves": "SOLVES", "inconclusive": "INCONCLUSIVE"}.get(
+                        verdict.status, "INCONCLUSIVE"),
+        "relative_residual": verdict.relative_residual,   # the normwise backward error
         "n_interior_dofs": verdict.n_interior,
         "domain_measure": verdict.domain_measure,
         "field": field_name,
@@ -271,11 +305,17 @@ def check_run_residual(spec: str | dict, result_files) -> dict:
     """Measure whether the run's field satisfies the problem it declared.
 
     Returns a dict the verification gate can act on. `verdict` is one of:
-      SOLVES        — the field satisfies the discrete system to solver tolerance
-      DOES_NOT_SOLVE— it does not; this field was not obtained by solving this
-                      problem on this mesh
+      SOLVES        — the field satisfies the system openPASO assembles to a backward
+                      error (2-norm) at most the solver tolerance the declaration
+                      states (`solver_tol`), for the test it states that tolerance
+                      to be of (`solver_test`: "relative_residual_2norm")
+      INCONCLUSIVE  — it does not reach that, or no tolerance is declared, which a solve
+                      of another discretisation (element, load rule, material
+                      law, polygon of a curved domain) also gives: nothing is said
       UNSUPPORTED   — openPASO cannot assemble this problem, so nothing was checked
       REFUSED       — the declaration or the artefacts were unusable
+    DOES_NOT_SOLVE is never returned (G1-B10, see core/residual_check.py). The
+    declaration as read is echoed under `declared`.
 
     Never raises: a gate that dies on a malformed declaration is a gate an agent
     can switch off by malforming one.
@@ -323,8 +363,9 @@ def check_run_residual(spec: str | dict, result_files) -> dict:
             points, cells, values, dim=dim,
             source_fn=_vector_evaluator(parsed["source_code"], dim),
             young=parsed["young"], poisson=parsed["poisson"],
-            domain_measure_expected=parsed["domain_measure"])
-        return _as_result(ev, name, chosen)
+            domain_measure_expected=parsed["domain_measure"], solver_tol=parsed.get("solver_tol"),
+            solver_test=parsed.get("solver_test"))
+        return {**_as_result(ev, name, chosen), "declared": parsed["declared"]}
 
     if values.ndim > 1:
         return {"verdict": "UNSUPPORTED",
@@ -340,21 +381,10 @@ def check_run_residual(spec: str | dict, result_files) -> dict:
                       if parsed.get("advection_code") else None),
         reaction_fn=(_evaluator(parsed["reaction_code"], dim)
                      if parsed.get("reaction_code") is not None else None),
-        domain_measure_expected=parsed["domain_measure"])
+        domain_measure_expected=parsed["domain_measure"], solver_tol=parsed.get("solver_tol"),
+            solver_test=parsed.get("solver_test"))
 
     if not verdict.supported:
         return {"verdict": "UNSUPPORTED", "detail": verdict.detail,
                 "field": name, "artefact": chosen.name}
-    return {
-        "verdict": {"solves": "SOLVES",
-                    "does_not_solve": "DOES_NOT_SOLVE",
-                    "inconclusive": "INCONCLUSIVE"}.get(
-                        verdict.status,
-                        "SOLVES" if verdict.solver_like else "DOES_NOT_SOLVE"),
-        "relative_residual": verdict.relative_residual,
-        "n_interior_dofs": verdict.n_interior,
-        "domain_measure": verdict.domain_measure,
-        "field": name,
-        "artefact": chosen.name,
-        "detail": verdict.detail,
-    }
+    return {**_as_result(verdict, name, chosen), "declared": parsed["declared"]}

@@ -1,4 +1,6 @@
-# Discrete Element Method (DEM): 48 spheres settle under gravity inside a
+# Settings kept as written (not problem values; each decides how 4C solves, never the problem): STDOUTEVERY, VERBOSITY, RESULTSEVERY, RESTARTEVERY and WRITE_PARTICLE_ENERGY (output); BIN_SIZE_LOWER_BOUND (the neighbour search's bin size: at least the largest particle diameter); DYNAMICTYPE VelocityVerlet (the explicit time scheme); PHASE_TO_DYNLOADBALFAC (load balancing); NORMALCONTACTLAW, TANGENTIALCONTACTLAW and TENSION_CUTOFF (the contact law's form).
+# Structure, not problem values: PHASE_TO_MATERIAL_ID and PARTICLE_WALL_MAT map phases and walls to materials; PARTICLE_WALL_SOURCE BoundingBox makes DOMAINBOUNDINGBOX the container's walls; INITIAL_VELOCITY_FIELD and INITIAL_ANGULAR_VELOCITY_FIELD name the FUNCTs that hold both phases' initial velocity and spin (values; the tangential contact law makes the spin a state).
+# Discrete Element Method (DEM): spheres settle under gravity inside a
 # closed box. The box walls are generated automatically from the binning
 # DOMAINBOUNDINGBOX (PARTICLE_WALL_SOURCE: BoundingBox), so no mesh is needed.
 PROBLEM TYPE:
@@ -10,94 +12,65 @@ IO:
 # The bounding box doubles as the rigid container.
 BINNING STRATEGY:
   BIN_SIZE_LOWER_BOUND: 0.03
-  DOMAINBOUNDINGBOX: "-0.06 -0.06 0.0 0.06 0.06 0.2"
+  DOMAINBOUNDINGBOX: "<container_box>"
 PARTICLE DYNAMIC:
   INTERACTION: "DEM"
   DYNAMICTYPE: "VelocityVerlet"
   RESULTSEVERY: 500
   RESTARTEVERY: 20000
-  TIMESTEP: 2.5e-05
-  NUMSTEP: 20000
-  MAXTIME: 0.5
-  GRAVITY_ACCELERATION: "0.0 0.0 -9.81"
+  TIMESTEP: <timestep>
+  NUMSTEP: <number_of_steps>
+  MAXTIME: <end_time>
+  GRAVITY_ACCELERATION: "<gravity>"
   # two particle phases, each mapped to its own MAT_ParticleDEM
   PHASE_TO_DYNLOADBALFAC: "phase1 1.0 phase2 1.0"
   PHASE_TO_MATERIAL_ID: "phase1 1 phase2 2"
   PARTICLE_WALL_SOURCE: "BoundingBox"
   PARTICLE_WALL_MAT: 3
+PARTICLE DYNAMIC/INITIAL AND BOUNDARY CONDITIONS:
+  INITIAL_VELOCITY_FIELD: "phase1 1 phase2 1"
+  INITIAL_ANGULAR_VELOCITY_FIELD: "phase1 2 phase2 2"
 # Contact law. REL_PENETRATION + MAX_VELOCITY fix the spring stiffness
 # k_n = 2/3*pi*r_max*rho_max*v_max^2/c^2; COEFF_RESTITUTION sets the damper.
 # Time step must stay below ~0.75*0.22*sqrt(m_min/k_n).
 PARTICLE DYNAMIC/DEM:
   NORMALCONTACTLAW: "NormalLinearSpringDamp"
   TANGENTIALCONTACTLAW: "TangentialLinSpringDamp"
-  MAX_RADIUS: 0.01
-  MAX_VELOCITY: 1.5
-  REL_PENETRATION: 0.05
-  COEFF_RESTITUTION: 0.6
-  DAMP_REG_FAC: 0.2
-  POISSON_RATIO: 0.3
-  FRICT_COEFF_TANG: 0.3
+  MAX_RADIUS: <max_radius>
+  MAX_VELOCITY: <max_velocity>
+  REL_PENETRATION: <relative_penetration>
+  COEFF_RESTITUTION: <restitution_coefficient>
+  DAMP_REG_FAC: <damping_regularization_factor>
+  POISSON_RATIO: <poisson_ratio>
+  FRICT_COEFF_TANG: <friction_coefficient>
   TENSION_CUTOFF: true
   WRITE_PARTICLE_ENERGY: true
 MATERIALS:
   - MAT: 1
     MAT_ParticleDEM:
-      INITRADIUS: 0.01
-      INITDENSITY: 1000
+      INITRADIUS: <phase1_initradius>
+      INITDENSITY: <phase1_initdensity>
   - MAT: 2
     MAT_ParticleDEM:
-      INITRADIUS: 0.008
-      INITDENSITY: 2500
+      INITRADIUS: <phase2_initradius>
+      INITDENSITY: <phase2_initdensity>
   - MAT: 3
     MAT_ParticleWallDEM:
-      FRICT_COEFF_TANG: 0.3
+      FRICT_COEFF_TANG: <wall_frict_coeff_tang>
+FUNCT1:
+  - COMPONENT: 0
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_velocity_x>"
+  - COMPONENT: 1
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_velocity_y>"
+  - COMPONENT: 2
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_velocity_z>"
+FUNCT2:
+  - COMPONENT: 0
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_angular_velocity_x>"
+  - COMPONENT: 1
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_angular_velocity_y>"
+  - COMPONENT: 2
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_angular_velocity_z>"
 PARTICLES:
-  - "TYPE phase1 POS -0.0375 -0.0375 0.06"
-  - "TYPE phase1 POS -0.0125 -0.0375 0.06"
-  - "TYPE phase2 POS 0.0125 -0.0375 0.06"
-  - "TYPE phase2 POS 0.0375 -0.0375 0.06"
-  - "TYPE phase1 POS -0.0375 -0.0125 0.06"
-  - "TYPE phase1 POS -0.0125 -0.0125 0.06"
-  - "TYPE phase2 POS 0.0125 -0.0125 0.06"
-  - "TYPE phase2 POS 0.0375 -0.0125 0.06"
-  - "TYPE phase1 POS -0.0375 0.0125 0.06"
-  - "TYPE phase1 POS -0.0125 0.0125 0.06"
-  - "TYPE phase2 POS 0.0125 0.0125 0.06"
-  - "TYPE phase2 POS 0.0375 0.0125 0.06"
-  - "TYPE phase1 POS -0.0375 0.0375 0.06"
-  - "TYPE phase1 POS -0.0125 0.0375 0.06"
-  - "TYPE phase2 POS 0.0125 0.0375 0.06"
-  - "TYPE phase2 POS 0.0375 0.0375 0.06"
-  - "TYPE phase1 POS -0.0375 -0.0375 0.085"
-  - "TYPE phase1 POS -0.0125 -0.0375 0.085"
-  - "TYPE phase2 POS 0.0125 -0.0375 0.085"
-  - "TYPE phase2 POS 0.0375 -0.0375 0.085"
-  - "TYPE phase1 POS -0.0375 -0.0125 0.085"
-  - "TYPE phase1 POS -0.0125 -0.0125 0.085"
-  - "TYPE phase2 POS 0.0125 -0.0125 0.085"
-  - "TYPE phase2 POS 0.0375 -0.0125 0.085"
-  - "TYPE phase1 POS -0.0375 0.0125 0.085"
-  - "TYPE phase1 POS -0.0125 0.0125 0.085"
-  - "TYPE phase2 POS 0.0125 0.0125 0.085"
-  - "TYPE phase2 POS 0.0375 0.0125 0.085"
-  - "TYPE phase1 POS -0.0375 0.0375 0.085"
-  - "TYPE phase1 POS -0.0125 0.0375 0.085"
-  - "TYPE phase2 POS 0.0125 0.0375 0.085"
-  - "TYPE phase2 POS 0.0375 0.0375 0.085"
-  - "TYPE phase1 POS -0.0375 -0.0375 0.11"
-  - "TYPE phase1 POS -0.0125 -0.0375 0.11"
-  - "TYPE phase2 POS 0.0125 -0.0375 0.11"
-  - "TYPE phase2 POS 0.0375 -0.0375 0.11"
-  - "TYPE phase1 POS -0.0375 -0.0125 0.11"
-  - "TYPE phase1 POS -0.0125 -0.0125 0.11"
-  - "TYPE phase2 POS 0.0125 -0.0125 0.11"
-  - "TYPE phase2 POS 0.0375 -0.0125 0.11"
-  - "TYPE phase1 POS -0.0375 0.0125 0.11"
-  - "TYPE phase1 POS -0.0125 0.0125 0.11"
-  - "TYPE phase2 POS 0.0125 0.0125 0.11"
-  - "TYPE phase2 POS 0.0375 0.0125 0.11"
-  - "TYPE phase1 POS -0.0375 0.0375 0.11"
-  - "TYPE phase1 POS -0.0125 0.0375 0.11"
-  - "TYPE phase2 POS 0.0125 0.0375 0.11"
-  - "TYPE phase2 POS 0.0375 0.0375 0.11"
+  # one line per particle, "TYPE phase POS x y z"
+  <particles>

@@ -121,10 +121,7 @@ class SSIGenerator(BaseGenerator):
                         "Defines concentration-dependent diffusion "
                         "coefficient, electronic conductivity, maximum "
                         "concentration, and open-circuit potential (OCP) "
-                        "model.  Used in the scalar transport field.  The "
-                        "parameters below are those of 4C before 2026.3.0 "
-                        "(the 2026.2.0 release included); "
-                        "changed_in_4C_2026_3 gives 4C 2026.3.0's form."
+                        "model.  Used in the scalar transport field."
                     ),
                     "parameters": {
                         "DIFF_PARA_NUM": {
@@ -174,21 +171,8 @@ class SSIGenerator(BaseGenerator):
                             ),
                         },
                     },
-                    "changed_in_4C_2026_3": (
-                        "4C 2026.3.0 replaced the function-id-plus-parameter "
-                        "form above. DIFF_COEF and COND are constants; "
-                        "DIFF_COEF_CONC_SCALE_FUNCT, DIFF_COEF_TEMP_SCALE_FUNCT, "
-                        "COND_CONC_SCALE_FUNCT and COND_TEMP_SCALE_FUNCT are "
-                        "optional FUNCT ids that scale them; the *_PARA_NUM / "
-                        "*_PARA pairs and OCP_PARA_NUM are gone, and an optional "
-                        "LITHIATION_BOUNDS group replaces X_MIN / X_MAX. 4C's "
-                        "own tests were migrated as DIFF_COEF_CONC_DEP_FUNCT: "
-                        "-1 with DIFF_PARA: [d] -> DIFF_COEF: d. openPASO's "
-                        "ssi, sti and ssti templates are served in the form "
-                        "your 4C reads."
-                    ),
                     "also_required_by_the_spec": (
-                        "4C before 2026.3.0: DIFF_COEF_CONC_DEP_FUNCT, "
+                        "DIFF_COEF_CONC_DEP_FUNCT, "
                         "DIFF_COEF_TEMP_SCALE_FUNCT, COND_CONC_DEP_FUNCT "
                         "and COND_TEMP_SCALE_FUNCT.  Upstream writes -1 for "
                         "the two _CONC_DEP_ ones (use the DIFF_PARA / "
@@ -308,10 +292,7 @@ class SSIGenerator(BaseGenerator):
                     "message ending '...it is not reasonable "
                     "to use them with more than one "
                     "transported scalar', exit 1. (Verified by "
-                    "execution 2026-08-06.  An earlier version "
-                    "predicted a silent fallback to plain "
-                    "scalar transport with a zero "
-                    "Butler-Volmer current; no time step ever "
+                    "execution.  There is no silent fallback to plain scalar transport with a zero Butler-Volmer current; no time step ever "
                     "runs, so there is no zero current to "
                     "observe.)"
                 ),
@@ -332,10 +313,7 @@ class SSIGenerator(BaseGenerator):
                     "-- the element asks the material for the "
                     "concentration derivative of the stress, "
                     "which IS the swelling coupling term. "
-                    "(Verified by execution 2026-08-06; the "
-                    "earlier prediction of a quiet "
-                    "zero-deformation answer is wrong, the run "
-                    "stops.)"
+                    "(Verified by execution: there is no quiet zero-deformation answer, the run stops.)"
                 ),
                 (
                     "[Input] S2I (scatra-scatra interface) "
@@ -354,7 +332,7 @@ class SSIGenerator(BaseGenerator):
                     "exit 1.  With NO S2I conditions the same "
                     "section is entirely inert, which is why "
                     "deleting it looks harmless on some decks. "
-                    "(Verified by execution 2026-08-06; there "
+                    "(Verified by execution; there "
                     "is no silently decoupled run.)"
                 ),
                 (
@@ -397,7 +375,7 @@ class SSIGenerator(BaseGenerator):
                     "kinetics pair carries only E, ConditionID "
                     "and INTERFACE_SIDE -- no KINETIC_MODEL and "
                     "no kinetic parameters. (Verified by "
-                    "execution 2026-08-07.)"
+                    "execution.)"
                 ),
                 (
                     "[Input] VELOCITYFIELD must be set to "
@@ -409,10 +387,7 @@ class SSIGenerator(BaseGenerator):
                     "scalar-structure interaction!' from "
                     "src/ssi/4C_ssi_monolithic.cpp at "
                     "SsiMono::init(), exit 1, before any field "
-                    "is built. (Verified by execution "
-                    "2026-08-06; the earlier prediction of a "
-                    "quietly stationary concentration field is "
-                    "wrong.)"
+                    "is built. (Verified by execution: the concentration field is not quietly stationary.)"
                 ),
                 (
                     "[Numerical] CONVFORM must be "
@@ -430,10 +405,7 @@ class SSIGenerator(BaseGenerator):
                     "the SCALAR TRANSPORT DYNAMIC section.', "
                     "exit 1.  Note the condition is on the "
                     "SCALAR's definition, not on SSI as such. "
-                    "(Verified by execution 2026-08-06; the "
-                    "earlier prediction of a slow "
-                    "mass-balance drift is wrong -- no time "
-                    "step runs at all.)"
+                    "(Verified by execution: there is no slow mass-balance drift -- no time step runs at all.)"
                 ),
                 (
                     "[Input] What must agree is SSI CONTROL/"
@@ -454,12 +426,8 @@ class SSIGenerator(BaseGenerator):
                     "associated with scalar transport field!' "
                     "from src/ssi/4C_ssi_monolithic.cpp at "
                     "SsiMono::setup_system().  Both exit 1 "
-                    "before any solve. (Verified by execution "
-                    "2026-08-06.  An earlier version framed "
-                    "both mismatches as performance problems "
-                    "-- exploding preconditioner iterations, "
-                    "wasted memory; neither happens, they are "
-                    "hard errors.)"
+                    "before any solve. (Verified by execution."
+                    "  Neither mismatch is a performance problem -- no exploding preconditioner iterations, no wasted memory; they are hard errors.)"
                 ),
             ],
             "typical_experiments": [
@@ -511,9 +479,6 @@ class SSIGenerator(BaseGenerator):
     def _template_monolithic_elch_3d() -> str:
         return textwrap.dedent("""\
             # FORMAT TEMPLATE — all numerical values are placeholders.
-            # Written in the input grammar of 4C before 2026.3.0 (the 2026.2.0 release
-            # included); 4C 2026.3.0 renamed some of the keys below. The decks openPASO runs are served in the grammar of the
-            # 4C it finds.
             # ---------------------------------------------------------------
             # 3-D Monolithic Structure-Scalar Interaction (Electrochemistry)
             #
@@ -642,12 +607,12 @@ class SSIGenerator(BaseGenerator):
 
             # == Boundary Conditions ===========================================
 
-            # Structural Dirichlet: fixed face
+            # Structural Dirichlet: held face (its displacement prescribed)
             DESIGN SURF DIRICH CONDITIONS:
               - E: <fixed_face_id>
                 NUMDOF: 3
                 ONOFF: [1, 1, 1]
-                VAL: [0.0, 0.0, 0.0]
+                VAL: [<fixed_face_displacement_x>, <fixed_face_displacement_y>, <fixed_face_displacement_z>]
                 FUNCT: [0, 0, 0]
               # Structural: prescribed displacement face
               - E: <loaded_face_id>
@@ -717,6 +682,12 @@ class SSIGenerator(BaseGenerator):
               - SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<ocp_expression>"
 
             # == Geometry ======================================================
+            # the scalars' initial state (INITIALFIELD field_by_condition): its FUNCT holds it, a value; the structure's
+            # initial displacement and velocity are not values here: SSI takes neither (measured on the ssi deck)
+            DESIGN VOL INITIAL FIELD CONDITIONS:
+              - E: <scatra_volume_id>
+                FIELD: "ScaTra"
+                FUNCT: <initial_scalar_function_id>
             STRUCTURE GEOMETRY:
               FILE: "<mesh_file>"
               ELEMENT_BLOCKS:
@@ -750,89 +721,3 @@ class SSIGenerator(BaseGenerator):
 
     # -- Validation --------------------------------------------------------
 
-    def validate_parameters(self, params: dict[str, Any]) -> list[str]:
-        issues: list[str] = []
-
-        # Check Young's modulus
-        young = params.get("YOUNG")
-        if young is not None:
-            try:
-                e = float(young)
-                if e <= 0:
-                    issues.append(f"YOUNG must be > 0, got {e}.")
-            except (TypeError, ValueError):
-                issues.append(
-                    f"YOUNG must be a positive number, got {young!r}."
-                )
-
-        # Check Poisson's ratio
-        nue = params.get("NUE")
-        if nue is not None:
-            try:
-                nu = float(nue)
-                if nu <= 0 or nu >= 0.5:
-                    issues.append(
-                        f"NUE must be in (0, 0.5), got {nu}."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"NUE must be a number in (0, 0.5), got {nue!r}."
-                )
-
-        # Check C_MAX
-        c_max = params.get("C_MAX")
-        if c_max is not None:
-            try:
-                cm = float(c_max)
-                if cm <= 0:
-                    issues.append(
-                        f"C_MAX (max concentration) must be > 0, got {cm}."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"C_MAX must be a positive number, got {c_max!r}."
-                )
-
-        # Check coupling algorithm.  These are the eight values 4C's
-        # SSI::SolutionSchemeOverFields enum actually accepts -- note there
-        # is NO underscore between "IterStagg" and "FixedRel"/"Aitken".
-        coupalgo_values = (
-            "ssi_OneWay_ScatraToSolid",
-            "ssi_OneWay_SolidToScatra",
-            "ssi_IterStagg",
-            "ssi_IterStaggFixedRel_ScatraToSolid",
-            "ssi_IterStaggFixedRel_SolidToScatra",
-            "ssi_IterStaggAitken_ScatraToSolid",
-            "ssi_IterStaggAitken_SolidToScatra",
-            "ssi_Monolithic",
-        )
-        coupalgo = params.get("COUPALGO")
-        if coupalgo is not None and coupalgo not in coupalgo_values:
-            issues.append(
-                f"COUPALGO must be one of {', '.join(coupalgo_values)}; "
-                f"got {coupalgo!r}."
-            )
-
-        # Check SCATRATIMINTTYPE
-        scatra_type = params.get("SCATRATIMINTTYPE")
-        if scatra_type is not None and scatra_type not in (
-            "Standard", "Elch", "Cardiac_Monodomain",
-        ):
-            issues.append(
-                f"SCATRATIMINTTYPE must be 'Standard', 'Elch' or "
-                f"'Cardiac_Monodomain', got {scatra_type!r}."
-            )
-
-        # Check density
-        dens = params.get("DENS")
-        if dens is not None:
-            try:
-                d = float(dens)
-                if d <= 0:
-                    issues.append(f"DENS must be > 0, got {d}.")
-            except (TypeError, ValueError):
-                issues.append(
-                    f"DENS must be a positive number, got {dens!r}."
-                )
-
-        return issues

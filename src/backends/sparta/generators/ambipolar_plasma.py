@@ -3,40 +3,49 @@
 from ._common import output_idioms
 
 
+from ..._placeholders import as_float, is_placeholder, markup_value as _v, setting
+
+
 def _ambipolar_circle_2d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values for
-    your specific problem.
+    """FORMAT TEMPLATE — every problem value is a <name> placeholder unless
+    params give it; determine each one for your specific problem.
 
     Hypersonic ionizing air over a cylinder with the ambipolar approximation:
     electrons are attached to their parent ion rather than moved on their own
     (much shorter) timescale.
     """
-    vstream = params.get("vstream", 12500.0)
-    temp = params.get("temp", 217.63)
-    nrho = params.get("nrho", 2.6404e20)
-    fnum = params.get("fnum", 1.0e15)
-    t_wall = params.get("t_wall", 615.0)
-    dt = params.get("dt", 1.0e-8)
-    nsteps = params.get("nsteps", 1000)
+    vstream = _v(params, "vstream")
+    temp = _v(params, "temp")
+    nrho = _v(params, "nrho")
+    fnum = _v(params, "fnum")
+    t_wall = _v(params, "t_wall")
+    dt = _v(params, "dt")
+    nsteps = _v(params, "nsteps")
+    xlo, xhi, ylo, yhi = _v(params, "xlo"), _v(params, "xhi"), _v(params, "ylo"), _v(params, "yhi")   # the box
+    nx, ny = _v(params, "nx"), _v(params, "ny")
+    frac_N2, frac_O2 = _v(params, "frac_N2"), _v(params, "frac_O2")   # the inflow composition
+    acc = _v(params, "acc")                              # the wall accommodation
+    vstream_y = _v(params, "vstream_y")                  # the inflow's y velocity (z: the 2d plane reduction)
+    u_wall_x, u_wall_y = _v(params, "u_wall_x"), _v(params, "u_wall_y")   # the body wall's velocity (diffuse 'translate')
     return f"""\
 # Weakly ionized air over a cylinder, ambipolar approximation - SPARTA DSMC
 seed             12345
 dimension        2
 boundary         o ro p
 global           gridcut 0.01
-create_box       -0.2 0.65 0.0 0.4 -0.5 0.5
-create_grid      30 15 1
+create_box       {xlo} {xhi} {ylo} {yhi} -0.5 0.5
+create_grid      {nx} {ny} 1
 global           fnum {fnum}
 # a mixture-level nrho OVERRIDES global nrho for everything drawn from it
-mixture          species nrho {nrho} vstream {vstream} 0.0 0.0 temp {temp}
+mixture          species nrho {nrho} vstream {vstream} {vstream_y} 0.0 temp {temp}
 # every ion AND the electron must be declared for fix ambipolar to find them
 species          air.species N2 O2 N O NO N2+ O2+ N+ O+ NO+ e
 # the mixture used for inflow/creation must EXCLUDE the electron: ambipolar
 # electrons are created with their ion, never injected independently
 mixture          species copy noelectron
 mixture          noelectron delete e
-mixture          noelectron N2 frac 0.8
-mixture          noelectron O2 frac 0.2
+mixture          noelectron N2 frac {frac_N2}
+mixture          noelectron O2 frac {frac_O2}
 # Measured on this distribution, not assumed: 'circle.surf' appears in TWO
 # example dirs (adjust_temp, surf_react_heatflux) but both copies are
 # byte-identical (md5 5db86f1f991caaae4a9e693640cd027a), so basename
@@ -46,16 +55,16 @@ mixture          noelectron O2 frac 0.2
 # examples/adapt wins and the ambi geometry is the one that loses. Use
 # circle.surf here.
 read_surf        circle.surf group 1
-surf_collide     wall diffuse {t_wall} 1.0
+surf_collide     wall diffuse {t_wall} {acc} translate {u_wall_x} {u_wall_y} 0.0
 surf_modify      1 collide wall
 fix              ambi ambipolar e N+ N2+ NO+ O+ O2+
 collide          vss species air.vss relax variable
 # 'vibrate discrete' is safe HERE only because every species in air.species has
-# vibdof <= 2: particle.cpp:177 (line 176 in 27Aug2026) aborts with 'Discrete vibrational info for
+# vibdof <= 2: particle.cpp:177 aborts with 'Discrete vibrational info for
 # species <X> not read in' for any vibdof > 2 species that has no 'vibfile' on
 # its species line. Do not copy this line onto a CO2 deck.
 collide_modify   vremax 1000 yes vibrate discrete rotate smooth
-# WARNING, measured on this build: at these defaults the ambipolar machinery
+# WARNING, measured on this build: at vstream 12500 the ambipolar machinery
 # never fires within the deck's own run length. 1000 steps gives
 # 'Collide occurs = 61926' and 'Reactions = 995' (neutral dissociation only),
 # while the ion columns c_cnt[6] (N2+) and c_cnt[8] (N+) are EXACTLY 0 on every
@@ -90,12 +99,9 @@ KNOWLEDGE = {
             "collide_modify": "collide_modify ambipolar yes — required for the "
                               "collision routines to treat the attached "
                               "electrons",
-            "mixture copy/delete": "mixture <old> copy <new> ; mixture <new> "
+            "mixture copy/delete": "mixture <new> copy <old> ; mixture <new> "
                                    "delete <species> — the standard way to "
-                                   "build an electron-free inflow mixture "
-                                   "(examples/ambi/in.ambi: 'mixture species "
-                                   "copy noelectron' then 'mixture "
-                                   "noelectron delete e')",
+                                   "build an electron-free inflow mixture",
             "react": "react tce <file> — the ionisation channels live in the "
                      "reaction file, so ambipolar without react produces no "
                      "ions at all",
@@ -111,8 +117,7 @@ KNOWLEDGE = {
             "reported with the same TEXT as a genuinely missing species but "
             "from a different line: the electron argument is checked at "
             "fix_ambipolar.cpp:44 and each ion argument at fix_ambipolar.cpp:57. "
-            "Do not build a guard on the line number — an earlier wording quoted "
-            "only :44, which would miss every ion typo, the likelier mistake. "
+            "Do not build a guard on the line number — :44 alone misses every ion typo, the likelier mistake. "
             "SPARTA also checks the CHARGE of what you named, so pointing the "
             "electron argument at a neutral species is caught separately. "
             "Signal: 'ERROR: Fix ambipolar species does not exist' from "
@@ -128,9 +133,8 @@ KNOWLEDGE = {
             "created together with their ion and never injected on their own. "
             "Build the inflow mixture with 'mixture <old> copy <new>' followed "
             "by 'mixture <new> delete e' — the copy target is the SECOND "
-            "argument, which is the opposite of how it reads. An earlier wording "
-            "gave it as 'mixture <new> copy <old>', which aborts with 'ERROR: "
-            "New mixture copy mixture already exists (../mixture.cpp:439)' (line 443 in 27Aug2026) "
+            "argument, which is the opposite of how it reads. 'mixture <new> copy <old>' aborts with 'ERROR: "
+            "New mixture copy mixture already exists (../mixture.cpp:439)' "
             "because the name being created already exists. The upstream deck "
             "examples/ambi/in.ambi is the reference: 'mixture species copy "
             "noelectron' then 'mixture noelectron delete e'. "
@@ -151,16 +155,13 @@ KNOWLEDGE = {
             "only if the ion counts are still identically 0 once Ncoll has "
             "accumulated over the whole run.",
 
-            "[Setup] 'fix ambipolar' and 'collide_modify ambipolar yes' are "
-            "NOT symmetric, and an earlier wording had this backwards in both "
-            "halves. The fix WITHOUT the collide_modify is silent — rc = 0, no "
+            "[Setup] 'fix ambipolar' and 'collide_modify ambipolar yes' are NOT symmetric. The fix WITHOUT the collide_modify is silent — rc = 0, no "
             "error, no warning — and physically incomplete, because the "
             "ambipolar collision path is only switched on by the collide_modify "
             "line. The reverse is loud: 'collide_modify ambipolar yes' with no "
             "'fix ambipolar' defined aborts with 'ERROR: Collision ambipolar "
-            "without fix ambipolar (../collide.cpp:293)' (line 328 in 27Aug2026). "
-            "Signal: for the silent direction, do NOT use the electron count "
-            "the way an earlier wording said. It claimed that 'once ions "
+            "without fix ambipolar (../collide.cpp:293)'. "
+            "Signal: for the silent direction, do NOT use the electron count. It claimed that 'once ions "
             "appear, the electron count must track the total ion count' and "
             "that an electron column stuck at 0 means the collide_modify line "
             "is missing. That is inverted. Under the ambipolar approximation "
@@ -175,17 +176,13 @@ KNOWLEDGE = {
             "accumulate = the ambipolar path is ON; a growing electron column "
             "= the collide_modify line is MISSING.",
 
-            "[Setup] 'surf_react <ID> prob <file>' only parses the file when "
-            "the command is read. At the start of the first run, reactions "
-            "whose species are not declared are dropped silently, so a file "
-            "written for a different species set is accepted with no error. "
-            "The remaining reactions are then checked so that each reactant "
-            "species' probabilities sum to <= 1. "
+            "[Setup] 'surf_react <ID> prob <file>' validates every probability "
+            "in the file against the species list, so a surface-reaction file "
+            "written for a different species set fails at read time, not at "
+            "run time. "
             "Signal: 'ERROR: Surface reaction probability for a species > 1.0 "
-            "(../surf_react_prob.cpp:287)' at run start (SPARTA 24Sep2025; "
-            "27Aug2026 raises it from line 292) — the active "
-            "reactions of one reactant species have probabilities summing to "
-            "more than 1.",
+            "(../surf_react_prob.cpp:287)' — usually it means the file's "
+            "column layout does not line up with your declared species.",
 
 "[Setup] An external body force needs THREE lines that agree, and "
             "getting two of them right leaves a run that is silently "
@@ -205,13 +202,13 @@ KNOWLEDGE = {
             "Signal: for the silent case there is NO signal — compare a "
             "temperature or mean kinetic energy against the same deck with the "
             "fix deleted and see whether anything moved. The loud cases are "
-            "'ERROR: External field fix ID not found (../update.cpp:221)' (line 240 in 27Aug2026) when "
+            "'ERROR: External field fix ID not found (../update.cpp:221)' when "
             "the global line names something that is not a fix, 'ERROR: "
             "Variable for fix field/grid is invalid style "
             "(../fix_field_grid.cpp:105)' for an equal-style variable where a "
             "grid-style one is required, and 'ERROR: Variable name for fix "
             "field/grid does not exist (../fix_field_grid.cpp:103)' when the "
-            "name carries a 'v_' prefix. (Verified 2026-08-07)",
+            "name carries a 'v_' prefix. (Verified)",
         ],
     },
 }

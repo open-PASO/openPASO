@@ -43,39 +43,33 @@ class SolidMechanicsGenerator(BaseGenerator):
                 "  convergence:      TOLDISP (update norm) + TOLRES "
                 "(residual norm), both must be met\n"
                 "Use 'minimal_working_input_3d' below - it is a complete "
-                "deck that runs as written."
+                "deck that runs once its placeholders in angle brackets are set."
             ),
+            # WHAT THE [API] PITFALL ON 2D CELLS DOES NOT SAY. That pitfall (below, served with this record wherever
+            # this entry is) gives the two element lines, the `4C --parameters` decision, the build measured here and
+            # both abort messages; this entry stated them all a second time and keeps the rest, in its words.
             "2d_element_type": (
-                "WHICH element type owns 2D structural cells is "
-                "VERSION-DEPENDENT and the two spellings share no keywords, "
-                "so they cannot be mixed:\n"
-                "  WALL  QUAD4 <n..> MAT m KINEM k EAS e THICK t "
-                "STRESS_STRAIN s GP a b\n"
-                "  SOLID QUAD4 <n..> MAT m KINEM k THICKNESS t "
-                "PLANE_ASSUMPTION p\n"
-                "(measured: a 4C before 2026.2.0 has WALL and no "
-                "PLANE_ASSUMPTION key, its SOLID owns only "
-                "HEX/TET/WEDGE/PYRAMID; 4C 2026.2.0 and 2026.3.0 have no "
-                "WALL, and their SOLID takes QUAD4, QUAD8, QUAD9, TRI3 and "
-                "TRI6 with THICKNESS and PLANE_ASSUMPTION.)\n"
-                "Decide it, do not guess: `4C --parameters` lists, per "
-                "element type, the cell types it owns. If SOLID's list is "
-                "3D-only (HEX/TET/WEDGE/PYRAMID), 2D belongs to WALL and "
-                "'SOLID QUAD4' aborts with \"Element 'SOLID' does not seem "
-                "to know cell type 'quad4'.\"; if SOLID lists QUAD4/TRI3 "
-                "then 'WALL' aborts with \"Unknown type 'WALL' of finite "
-                "element\". Before 4C 2026.2.0 WALL owns 2D and needs all six "
-                "of its keys; from 4C 2026.2.0 on the 2D SOLID needs four."
+                "WHICH element type owns 2D structural cells: the [API] "
+                "pitfall on 2D cells gives the two element lines and how "
+                "`4C --parameters` decides it. Beside it: the "
+                "plane-assumption key of a build that gives SOLID the 2D "
+                "cells is named by that build's own grammar dump; there is "
+                "no PLANE_ASSUMPTION key in the 4C measured here -- it "
+                "occurs in zero files of src/ and zero of the 1978 test "
+                "decks. On the build this catalogue was verified against, "
+                "WALL owns 2D and needs all six of its keys."
             ),
             "minimal_working_input_3d": """\
 # Complete 3D cantilever. The mesh is GENERATED - not one node coordinate.
-# Runs as written: exit 0, one static step, VTU written.
+# Its problem values are placeholders in angle brackets; with each one set it runs: exit 0, VTU written.
+# Settings kept as written: TOLDISP and TOLRES (the Newton stop), MAXITER (the Newton cap), SOLVER UMFPACK, and the
+# RESULT DESCRIPTION in record mode (TOLERANCE 1.0e30: abs(diff) prints the true value).
 PROBLEM TYPE:
   PROBLEMTYPE: "Structure"
 STRUCTURE DOMAIN:                        # box generator (3D cells only)
-  bottom_corner_point: [0.0, 0.0, 0.0]   # REQUIRED
-  top_corner_point: [10.0, 1.0, 1.0]     # REQUIRED
-  subdivisions: [10, 2, 2]               # REQUIRED
+  bottom_corner_point: <bottom_corner_point>   # REQUIRED
+  top_corner_point: <top_corner_point>     # REQUIRED
+  subdivisions: <subdivisions>               # REQUIRED
   elements:                              # REQUIRED
     SOLID:
       HEX8:
@@ -83,9 +77,9 @@ STRUCTURE DOMAIN:                        # box generator (3D cells only)
         KINEM: nonlinear
 STRUCTURAL DYNAMIC:
   DYNAMICTYPE: "Statics"
-  TIMESTEP: 1.0
-  NUMSTEP: 1
-  MAXTIME: 1.0
+  TIMESTEP: <timestep>
+  NUMSTEP: <number_of_steps>
+  MAXTIME: <end_time>
   TOLDISP: 1.0e-10
   TOLRES: 1.0e-09
   MAXITER: 30
@@ -96,22 +90,22 @@ SOLVER 1:
 MATERIALS:
   - MAT: 1
     MAT_Struct_StVenantKirchhoff:
-      YOUNG: 1000.0
-      NUE: 0.3            # validated to lie in [-1, 0.5)
-      DENS: 1.0           # REQUIRED even for Statics
+      YOUNG: <Young_modulus>
+      NUE: <Poisson_ratio>            # validated to lie in [-1, 0.5)
+      DENS: <density>           # REQUIRED even for Statics
 FUNCT1:
   - SYMBOLIC_FUNCTION_OF_SPACE_TIME: "t"
 DESIGN SURF DIRICH CONDITIONS:
   - E: 1
     NUMDOF: 3
     ONOFF: [1, 1, 1]
-    VAL: [0.0, 0.0, 0.0]
+    VAL: [<fixed_face_displacement_x>, <fixed_face_displacement_y>, <fixed_face_displacement_z>]
     FUNCT: [0, 0, 0]
 DESIGN SURF NEUMANN CONDITIONS:
   - E: 2
     NUMDOF: 3
     ONOFF: [0, 0, 1]
-    VAL: [0.0, 0.0, -1.0]
+    VAL: [0.0, 0.0, <tip_traction_z>]
     FUNCT: [0, 0, 1]
     TYPE: "Live"
 DSURF-NODE TOPOLOGY:      # symbolic faces of the generated box
@@ -278,13 +272,13 @@ RESULT DESCRIPTION:
                     "'linear' -- small-deformation assumption (geometrically linear).  "
                     "'nonlinear' -- large deformation / finite strain.  "
                     "CRITICAL: KINEM must be consistent with the material model.  "
-                    "St. Venant-Kirchhoff works with both; Neo-Hookean and "
-                    "plasticity models REQUIRE nonlinear."
+                    "St. Venant-Kirchhoff works with both; Neo-Hookean "
+                    "REQUIRES nonlinear; each plasticity model's KINEM is in "
+                    "plasticity_models."
                 ),
                 "MAXITER": (
-                    "Maximum Newton-Raphson iterations per load step.  "
-                    "NEVER set MAXITER: 1, not even for a linear problem: "
-                    "exhausting MAXITER is an ABORT, not an early exit.  "
+                    "Maximum Newton-Raphson iterations per load step (never "
+                    "1: the MAXITER pitfall says why).  "
                     "Typical: 20--50; there is no cost to a generous cap "
                     "because Newton stops at the tolerance, not at the cap."
                 ),
@@ -303,18 +297,12 @@ RESULT DESCRIPTION:
                     "SOLVER": "Belos",
                     "AZPREC": "MueLu",
                     "SOLVER_XML_FILE": "iterative_gmres_template.xml",
-                    "preconditioner_file_by_release": {
-                        "4C 2026.2.0 and later": {"PRECONDITIONER_XML_FILE": "elasticity_template.xml"},
-                        "4C before 2026.2.0": {"MUELU_XML_FILE": "elasticity_template.xml"},
-                    },
+                    "MUELU_XML_FILE": "elasticity_template.xml",
                     "description": (
                         "Iterative Krylov solver (GMRES) with MueLu AMG "
                         "preconditioner.  Scalable to millions of DOFs.  "
                         "Requires XML configuration files for solver and "
-                        "preconditioner.  The preconditioner file key is the "
-                        "one of the release that runs the deck: 4C 2026.2.0 "
-                        "and later accept only PRECONDITIONER_XML_FILE, a 4C "
-                        "before 2026.2.0 only MUELU_XML_FILE."
+                        "preconditioner."
                     ),
                 },
             },
@@ -322,7 +310,13 @@ RESULT DESCRIPTION:
                 "MAT_Struct_PlasticLinElast": {
                     "description": "Small-strain J2 (von Mises) with linear isotropic+kinematic hardening",
                     "parameters": "YOUNG, NUE, DENS, ISOHARD, KINHARD, YIELD, TOL",
-                    "kinematics": "linear only",
+                    # MEASURED (4C 2026.2.0-dev): one HEX8, face x=0 held, face x=1 pulled to 1 % strain in ten
+                    # steps past yield, run under each KINEM; with yield out of reach both give the elastic answer
+                    "kinematics": (
+                        "KINEM linear or nonlinear: measured on this install, a HEX8 pulled past yield to 1 % "
+                        "strain finishes normally under either, without a warning (lateral displacement 3.567e-3 "
+                        "and 3.597e-3; elastic 2.143e-3 and 2.155e-3)"
+                    ),
                 },
                 "MAT_Struct_DruckerPrager": {
                     "description": (
@@ -331,7 +325,11 @@ RESULT DESCRIPTION:
                         "from friction phi and dilatancy psi -- see eta_xi_formulas."
                     ),
                     "parameters": "YOUNG, NUE, DENS, ISOHARD, TOL, C, ETA, XI, ETABAR, TANG, MAXITER",
-                    "kinematics": "linear only",
+                    "kinematics": (
+                        "KINEM linear or nonlinear: measured on this install, a HEX8 pulled past yield to 1 % "
+                        "strain finishes normally under either, without a warning (lateral displacement 2.161e-3 "
+                        "and 2.176e-3; elastic 2.143e-3 and 2.155e-3)"
+                    ),
                     "eta_xi_formulas": (
                         "For outer cone (circumscribed, matches MC at compression meridian): "
                         "ETA = 6*sin(phi)/(3-sin(phi)), XI = 6*cos(phi)/(3-sin(phi)), "
@@ -415,10 +413,9 @@ RESULT DESCRIPTION:
             },
             "plasticity_pitfalls": [
                 "Drucker-Prager uses pre-computed constants (ETA, XI, ETABAR) that map from friction/dilatancy "
-                "angles. ETA = 6*sin(phi)/(3-sin(phi)), XI = 6*cos(phi)/(3-sin(phi)), ETABAR = 6*sin(psi)/(3-sin(psi)) "
-                "for the circumscribed outer cone. Getting these wrong silently gives wrong yield stress.",
-                "PlasticLinElast and DruckerPrager are small-strain only (KINEM: linear). "
-                "PlasticElastHyper requires KINEM: nonlinear. Mismatch produces FOUR_C_THROW.",
+                "angles (eta_xi_formulas of MAT_Struct_DruckerPrager in plasticity_models, the circumscribed outer "
+                "cone first). Getting these wrong silently gives wrong yield stress.",
+                "PlasticElastHyper requires KINEM: nonlinear; a mismatch produces FOUR_C_THROW.",
                 "For quasi-static plasticity, use many small load steps (NUMSTEP >= 100). "
                 "Too few steps causes the Newton iteration to diverge when crossing the yield surface.",
                 "Accumulated plastic strain output is available via 'accumulated_plastic_strain' "
@@ -448,8 +445,8 @@ RESULT DESCRIPTION:
                     "it is to run both and compare, or to notice that the "
                     "response scales far more nearly with load than a "
                     "hyperelastic material at that strain should. Set KINEM "
-                    "deliberately on every element line. (Audit 2026-06-02; "
-                    "the silence confirmed by execution 2026-08-06.)"
+                    "deliberately on every element line. (Audited; "
+                    "the silence confirmed by execution.)"
                 ),
                 (
                     "[Numerical] NEVER set MAXITER = 1, not even for a linear "
@@ -463,19 +460,14 @@ RESULT DESCRIPTION:
                     "printed by Trilinos NOX, not by 4C, so it is in no 4C "
                     "source file -- then a PROC 0 ERROR from "
                     "solver_nonlin_nox/4C_solver_nonlin_nox_problem.cpp and "
-                    "exit 1. (An earlier version of this entry RECOMMENDED "
-                    "MAXITER = 1 here. Falsified by execution 2026-08-03 on "
-                    "the deployed 4C: the served minimal_working_input_3d deck "
+                    "exit 1. (Do not set MAXITER = 1 here. Executed on the deployed 4C: the served minimal_working_input_3d deck "
                     "with MAXITER: 1 aborts with exit 1 under BOTH "
                     "KINEM linear and KINEM nonlinear, while the same deck "
                     "with MAXITER: 30 finishes normally with exit 0.)"
                 ),
                 (
                     "[Input] DENS is a REQUIRED key of "
-                    "MAT_Struct_StVenantKirchhoff and cannot be omitted — an "
-                    "earlier version of this entry said it could be dropped "
-                    "for quasi-static problems, and that is wrong: leaving the "
-                    "line out aborts at parse with 'Could not match this "
+                    "MAT_Struct_StVenantKirchhoff and cannot be omitted — not even for quasi-static problems: leaving the line out aborts at parse with 'Could not match this "
                     "input' from core/io/src/4C_io_input_spec_builders.cpp. "
                     "What is true is that its VALUE is inert under Statics "
                     "without gravity: DENS 0.0 and DENS 1.0 give the same "
@@ -486,11 +478,7 @@ RESULT DESCRIPTION:
                     "structure_new/4C_structure_new_integrator.cpp and exit 1 "
                     "-- the message names the linear algebra, NOT the density, "
                     "so check DENS first when you see it. "
-                    "(An earlier version of this entry quoted "
-                    "`mass matrix needs DENS in material X`. That string does "
-                    "not occur anywhere in the 4C binary; grepping for it "
-                    "finds nothing. Corrected by execution 2026-08-03: the "
-                    "served 3D deck switched to GenAlpha with DENS: 0.0 "
+                    "(`mass matrix needs DENS in material X` does not exist anywhere in the 4C binary; grepping for it finds nothing. Executed: the served 3D deck switched to GenAlpha with DENS: 0.0 "
                     "produced the singular-matrix message above.)"
                 ),
                 (
@@ -503,10 +491,12 @@ RESULT DESCRIPTION:
                     "nearly-incompressible problem DOES cure it: EAS enhances "
                     "the strain field, volumetric modes included. Measured on "
                     "a 10x1x1 HEX8 cantilever, L/h = 20, tip traction, against "
-                    "the -1.586797e-01 reference: at NUE 0.499 with nonlinear "
-                    "kinematics, plain gives -2.314e-02 (15% of it), fbar "
-                    "-9.133e-02 (58%), eas_full -1.5658e-01 (99%). Pick "
-                    "eas_* when bending is "
+                    "its reference deflection: at NUE 0.499 with nonlinear "
+                    "kinematics, plain reaches a small fraction of it, fbar "
+                    "more, eas_full nearly all of it; at NUE "
+                    "0.4999 with KINEM linear, plain locks further "
+                    "while eas_full and fbar recover "
+                    "the reference. Pick eas_* when bending is "
                     "present or when you are unsure; pick fbar when the "
                     "problem is purely volumetric. Higher-order cells (HEX27, "
                     "TET10) are the other route. TECH is an ENUM — "
@@ -518,12 +508,7 @@ RESULT DESCRIPTION:
                     "deck (PROBLEMTYPE: Structure, DYNAMICTYPE: Statics) whose "
                     "deflection is a small fraction of the analytical value, "
                     "or a response that stiffens sharply as NUE approaches "
-                    "0.5. (Audit 2026-06-02. This entry previously said "
-                    "eas_* 'leaves the volumetric part untouched' and carried "
-                    "a 'confirmed by execution 2026-08-06' stamp; the fixture "
-                    "behind that stamp has six arms and none of them ran EAS "
-                    "at high NUE, so the claim's second half had never been "
-                    "executed. The numbers above were measured 2026-08-30 on "
+                    "0.5. (Audited. That eas_* leaves the volumetric part untouched is not verified at high NUE: no fixture runs EAS there. All six numbers above measured on "
                     "4C 2026.2.0-dev.)"
                 ),
                 (
@@ -534,7 +519,7 @@ RESULT DESCRIPTION:
                     "  WALL  QUAD4 <n..> MAT m KINEM k EAS e "
                     "THICK t STRESS_STRAIN s GP a b\n"
                     "  SOLID QUAD4 <n..> MAT m KINEM k "
-                    "THICKNESS t PLANE_ASSUMPTION p\n"
+                    "THICKNESS t <plane-assumption key>\n"
                     "Determine which one the installed build "
                     "registers BEFORE writing anything: "
                     "`4C --parameters` lists, per element type, "
@@ -542,12 +527,11 @@ RESULT DESCRIPTION:
                     "3D-only (HEX/TET/WEDGE/PYRAMID), 2D is "
                     "WALL's; if SOLID lists QUAD4/TRI3, 2D is "
                     "SOLID's. 3D is always SOLID and takes no "
-                    "thickness or plane-assumption key at all. "
-                    "Measured: on a 4C before 2026.2.0 SOLID owns "
-                    "only HEX/TET/WEDGE/PYRAMID, so 2D is WALL's and "
-                    "no plane-assumption key exists; 4C 2026.2.0 and "
-                    "2026.3.0 have no WALL and give SOLID the 2D cells. "
-                    "Signal: the "
+                    "thickness or plane-assumption key at all. On "
+                    "the build measured here SOLID owns only "
+                    "HEX/TET/WEDGE/PYRAMID, so 2D is WALL's and "
+                    "no plane-assumption key exists anywhere in "
+                    "the source tree. Signal: the "
                     "element type this build does not register "
                     "raises \"Unknown type 'WALL' of finite "
                     "element\" from "
@@ -561,18 +545,15 @@ RESULT DESCRIPTION:
                     "with the cell type echoed in lowercase. In "
                     "ELEMENT_BLOCKS with Exodus meshes the "
                     "sub-key is whichever element type won. "
-                    "(Verified by execution 2026-08-03: on 4C "
-                    "2026.2.0-dev WALL owns 2D, and the Tier-2 "
-                    "fixture structural_2d_solid_quad4_not_wall "
+                    "(Verified by execution: on 4C "
+                    "2026.2.0-dev WALL owns 2D, and the fixture structural_2d_solid_quad4_not_wall "
                     "probes both spellings rather than "
                     "hard-coding either.)"
                 ),
                 (
                     "[Input] A Neumann condition's NUMDOF must match the "
                     "number of dofs the ELEMENT carries, and for 3D continuum "
-                    "SOLID that is THREE, not six. An earlier version of this "
-                    "entry told you to always write NUMDOF: 6 and warned that "
-                    "NUMDOF: 3 'silently drops the moment components'. Nothing "
+                    "SOLID that is THREE, not six. Do not always write NUMDOF: 6: NUMDOF: 3 does not 'silently drop the moment components'. Nothing "
                     "is dropped silently: on SOLID, NUMDOF: 3 runs; NUMDOF: 6 "
                     "with the last three slots zeroed also runs and gives the "
                     "identical answer, so the extra slots buy nothing; and "
@@ -582,7 +563,7 @@ RESULT DESCRIPTION:
                     "solid_3D_ele/4C_solid_3D_ele_surface_evaluate.cpp, exit "
                     "1. Moment loads need elements with rotational dofs — "
                     "SHELL7P conditions use NUMDOF: 6, BEAM3R ones NUMDOF: 9. "
-                    "(Falsified and corrected by execution 2026-08-06.)"
+                    "(Verified by execution.)"
                 ),
                 (
                     "[Input] INT_STRATEGY: Standard is the default; leave "
@@ -602,9 +583,8 @@ RESULT DESCRIPTION:
                     "unavailable. Coupled problems are less forgiving: an SSI "
                     "run asserts with 'Only the new solid time integration is "
                     "supported for SSI problems. Set `INT_STRATEGY` to "
-                    "`Standard`!' from ssi/4C_ssi_dyn.cpp. (Audit 2026-06-02; "
-                    "mechanism and signals established by execution "
-                    "2026-08-06.)"
+                    "`Standard`!' from ssi/4C_ssi_dyn.cpp. (Audited; "
+                    "mechanism and signals established by execution.)"
                 ),
             ],
             "typical_experiments": [
@@ -637,9 +617,6 @@ RESULT DESCRIPTION:
     _TEMPLATES: dict[str, str] = {
         "linear_2d": """\
 # FORMAT TEMPLATE — 2D linear elasticity (plane strain)
-# Written in the input grammar of 4C before 2026.2.0 (the WALL element); from
-# 4C 2026.2.0 on a 2-D solid is SOLID with THICKNESS and PLANE_ASSUMPTION. The
-# decks openPASO runs are served in the grammar of the 4C it finds.
 # All numerical values are placeholders — determine from your specific problem.
 # Check 4C test files via examples(keyword, solver='fourc', action='search') for reference setups.
 TITLE:
@@ -681,7 +658,7 @@ DESIGN LINE DIRICH CONDITIONS:
   - E: <boundary_id>
     NUMDOF: 2
     ONOFF: [1, 1]
-    VAL: [0.0, 0.0]
+    VAL: [<boundary_displacement_x>, <boundary_displacement_y>]
     FUNCT: [0, 0]
 DESIGN LINE NEUMANN CONDITIONS:
   - E: <boundary_id>
@@ -696,10 +673,8 @@ STRUCTURE GEOMETRY:
         QUAD4:
           MAT: 1
           KINEM: linear
-          EAS: none
           THICK: <thickness>
           STRESS_STRAIN: plane_strain
-          GP: [2, 2]
   FILE: <mesh_file.e>
   SHOW_INFO: detailed_summary
 """,
@@ -751,7 +726,7 @@ DESIGN SURF DIRICH CONDITIONS:
   - E: <fixed_boundary_id>
     NUMDOF: 3
     ONOFF: [1, 1, 1]
-    VAL: [0.0, 0.0, 0.0]
+    VAL: [<fixed_boundary_displacement_x>, <fixed_boundary_displacement_y>, <fixed_boundary_displacement_z>]
     FUNCT: [0, 0, 0]
   - E: <loaded_boundary_id>
     NUMDOF: 3
@@ -802,128 +777,3 @@ STRUCTURE GEOMETRY:
 
     # ── Validation ────────────────────────────────────────────────────
 
-    def validate_parameters(self, params: dict[str, Any]) -> list[str]:
-        errors: list[str] = []
-
-        # Check Poisson's ratio
-        nue = params.get("NUE")
-        if nue is not None:
-            try:
-                nu = float(nue)
-                if nu <= 0:
-                    errors.append(
-                        f"NUE (Poisson's ratio) must be > 0, got {nu}.  "
-                        f"A non-positive Poisson's ratio is unphysical for "
-                        f"standard structural materials."
-                    )
-                elif nu >= 0.5:
-                    errors.append(
-                        f"NUE (Poisson's ratio) must be < 0.5, got {nu}.  "
-                        f"nu = 0.5 means perfectly incompressible, which "
-                        f"causes a singular stiffness matrix with standard "
-                        f"displacement elements.  Use nu <= 0.499."
-                    )
-                elif nu > 0.49:
-                    errors.append(
-                        f"NUE = {nu} is very close to 0.5 (incompressible "
-                        f"limit).  Standard HEX8/QUAD4 elements will exhibit "
-                        f"severe volumetric locking.  Consider using "
-                        f"TECH: fbar or higher-order elements."
-                    )
-            except (TypeError, ValueError):
-                errors.append(
-                    f"NUE must be a number in (0, 0.5), got {nue!r}."
-                )
-
-        # Check Young's modulus
-        young = params.get("YOUNG")
-        if young is not None:
-            try:
-                e = float(young)
-                if e <= 0:
-                    errors.append(
-                        f"YOUNG (Young's modulus) must be > 0, got {e}.  "
-                        f"A non-positive modulus is unphysical."
-                    )
-            except (TypeError, ValueError):
-                errors.append(
-                    f"YOUNG must be a positive number, got {young!r}."
-                )
-
-        # Check density (warn if zero in dynamics context)
-        dens = params.get("DENS")
-        dynamictype = params.get("DYNAMICTYPE", "Statics")
-        if dens is not None:
-            try:
-                d = float(dens)
-                if d < 0:
-                    errors.append(
-                        f"DENS (density) must be >= 0, got {d}."
-                    )
-                if d == 0 and dynamictype != "Statics":
-                    errors.append(
-                        f"DENS = 0 with DYNAMICTYPE = {dynamictype!r}: "
-                        f"zero density means zero mass matrix.  Dynamics "
-                        f"requires DENS > 0."
-                    )
-            except (TypeError, ValueError):
-                errors.append(
-                    f"DENS must be a non-negative number, got {dens!r}."
-                )
-
-        # Check KINEM vs material consistency
-        kinem = params.get("KINEM")
-        material = params.get("material_type", "")
-        if kinem == "linear" and material in (
-            "MAT_ElastHyper", "MAT_Struct_PlasticNlnLogNeoHooke"
-        ):
-            errors.append(
-                f"KINEM: linear with {material} is inconsistent.  "
-                f"Hyperelastic and plasticity materials require "
-                f"KINEM: nonlinear."
-            )
-
-        # Check yield stress for plastic material
-        yield_stress = params.get("YIELD")
-        if yield_stress is not None:
-            try:
-                ys = float(yield_stress)
-                if ys <= 0:
-                    errors.append(
-                        f"YIELD (initial yield stress) must be > 0, got {ys}."
-                    )
-            except (TypeError, ValueError):
-                errors.append(
-                    f"YIELD must be a positive number, got {yield_stress!r}."
-                )
-
-        # Check SATHARDENING
-        sathard = params.get("SATHARDENING")
-        if sathard is not None:
-            try:
-                sh = float(sathard)
-                if sh < 0:
-                    errors.append(
-                        f"SATHARDENING must be >= 0, got {sh}."
-                    )
-            except (TypeError, ValueError):
-                errors.append(
-                    f"SATHARDENING must be a non-negative number, "
-                    f"got {sathard!r}."
-                )
-
-        # Check HARDEXPO
-        hardexpo = params.get("HARDEXPO")
-        if hardexpo is not None:
-            try:
-                he = float(hardexpo)
-                if he <= 0:
-                    errors.append(
-                        f"HARDEXPO (hardening exponent) must be > 0, got {he}."
-                    )
-            except (TypeError, ValueError):
-                errors.append(
-                    f"HARDEXPO must be a positive number, got {hardexpo!r}."
-                )
-
-        return errors

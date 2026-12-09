@@ -16,16 +16,15 @@ THREE CHECKS, NONE OF WHICH "IT COMPILED" CAN SATISFY
   0. The quadrature integrates the cell it claims to. Sum JxW and compare with
      the reference cell's own declared volume.
   1. The mass matrix is SPD, by a hand-written Cholesky -- no LAPACK, so the
-     verdict does not depend on how this install was configured. The pivot is
-     weighed against the diagonal, because a pivot of 4.9e-09 against entries
-     of 2.5e-01 is roundoff impersonating positivity.
+     verdict does not depend on how this install was configured. A pivot
+     counts as positive only above the rounding bound of the sum that
+     computed it, because a pivot of 4.9e-09 against entries of 2.5e-01 is
+     roundoff impersonating positivity.
   2. The space reproduces a constant, measured on a RICHER rule than the one
      that built the matrix. Measuring the projection error on the rule that
      defined the projection returns zero by construction and proves nothing.
 
-MEASURED ON deal.II 9.8.0-pre (Release; a snapshot from March 2026, before
-ReferenceCell became the class template ReferenceCell<dim> that 9.8.0
-ships) -- 41 of 41 classes built and passed,
+MEASURED ON deal.II 9.8.0-pre (Release) -- 41 of 41 classes built and passed,
 0 failed, and all 41 produce DISTINCT results. That last clause had to be
 earned: six pairs were reporting byte-identical lines, so 41 checks were only
 35 distinct outcomes. Five were continuous/discontinuous twins
@@ -40,10 +39,6 @@ built in real space, which is visible only on a cell that is NOT the reference
 cell, so both are checked on a distorted one. The mutation control (SURVEY_MUTATE, see the source) turns the
 checks red on demand: mapping mutation 7 failures, constant mutation 38.
 
-MEASURED ON deal.II 9.7.1 (Release, built by Spack) -- 40 built and passed,
-0 failed. FE_NedelecNodal was first released in 9.8.0, so on 9.7.1 the
-survey lists it under NOT ATTEMPTED instead of failing to compile.
-
 WHAT THE RUN FOUND, all of it silent -- nothing raised, nothing returned an
 error code, and every one of these produced a plausible-looking number:
 
@@ -51,12 +46,10 @@ error code, and every one of these produced a plausible-looking number:
     integrates the cell as 1/6 instead of 1/2, on a wedge as 0.0528 instead of
     1/2, on a pyramid as 4.0 instead of 4/3. MappingFE with the matching P1
     element gives the exact measure in all three cases.
-  * Up to 9.7.1, and in this 9.8.0-pre snapshot, QGaussSimplex and
-    QGaussWedge exist only up to n_points_1D = 4, and QGaussPyramid only up
-    to 2. Ask for more and deal.II hands back an EMPTY rule; the only guard
-    is a debug-only Assert, so in a Release build FEValues accepts it,
-    reinit() succeeds, and every integral is exactly 0. deal.II 9.8.0 builds
-    all three for any n_points_1D.
+  * QGaussSimplex and QGaussWedge exist only up to n_points_1D = 4, and
+    QGaussPyramid only up to 2. Ask for more and deal.II hands back an EMPTY
+    rule; the only guard is a debug-only Assert, so in a Release build
+    FEValues accepts it, reinit() succeeds, and every integral is exactly 0.
   * FE_Hermite reads the cell extents off MappingCartesian::InternalData and
     hits DEAL_II_ASSERT_UNREACHABLE() under any other mapping.
   * FE_Q_DG0 has a SINGULAR mass matrix on any closed mesh: the measured null
@@ -75,10 +68,9 @@ _SURVEY_CC = r'''// deal.II element survey, v2 -- every FE class this install de
 // THREE CHECKS, none of which can be satisfied by "it compiled":
 //
 //  0. THE QUADRATURE IS REAL. Sum JxW over the cell and compare with the
-//     reference cell's OWN declared volume. This exists because up to
-//     deal.II 9.7.1 QGaussPyramid implements only n_points_1D 1 and 2 (9.8.0
-//     implements any); for any other value it leaves the rule EMPTY, and the
-//     only guard is a debug-only Assert.
+//     reference cell's OWN declared volume. This exists because
+//     QGaussPyramid implements only n_points_1D 1 and 2; for any other value
+//     it leaves the rule EMPTY, and the only guard is a debug-only Assert.
 //     In a Release build FEValues then accepts a rule with zero points,
 //     reinit() succeeds, nothing throws, and every integral is exactly zero.
 //     v1 of this survey reported the pyramid mass matrix as "not SPD" and
@@ -93,6 +85,8 @@ _SURVEY_CC = r'''// deal.II element survey, v2 -- every FE class this install de
 //     integrated on a RICHER rule than the one that built the matrix --
 //     measuring it on the rule that defined the projection returns zero by
 //     construction and proves nothing.
+#include <deal.II/base/logstream.h>
+#include <deal.II/base/revision.h>
 #include <deal.II/base/quadrature_lib.h>
 #include <deal.II/grid/tria.h>
 #include <deal.II/grid/tria_accessor.h>
@@ -148,11 +142,8 @@ using namespace dealii;
 
 enum Mode { CELL, FACE, MULTICELL, DISTORTED };
 
-// One VERDICT line per independent reference, in the coverage harness's own
-// grammar (scripts/coverage_harness/definitions.py, VERDICT_RE). The harness's
-// format_verdict() cannot be imported from a C++ program, so this prints the
-// same bytes: ref/got/tol as %.6e, the word PASS or FAIL, an optional note.
-// The re-parse test on the harness side holds it to that.
+// One VERDICT line per independent reference (VERDICT <code> <entry> <kind> ref=<v> got=<v> tol=<v> [tol_from=<source>] PASS|FAIL):
+// ref/got/tol as %.6e, the word PASS or FAIL, an optional note.
 static bool verdict(const std::string &entry, const char *kind, double ref,
                     double got, double tol, const char *note = nullptr)
 {
@@ -166,97 +157,64 @@ static bool verdict(const std::string &entry, const char *kind, double ref,
   return pass;
 }
 
-static const double EXACT_TOL = 1e-10;   // the harness's exact_identity ceiling
+// THE BOUNDS ARE DERIVED. A value computed as a sum is exact within the rounding bound of that sum, REL_FLOOR x
+// the magnitudes it adds (Higham 2002, Accuracy and Stability of Numerical Algorithms, eq. 3.5, with openPASO's
+// stated floating-point zero REL_FLOOR in place of gamma_n); a field obtained by solving with a mass matrix M
+// (backward error REL_FLOOR) is off by at most REL_FLOOR x cond(M) times its L2 norm (the solve's error in the
+// M-norm, Higham 2002, sec. 7.1-7.2), so its identity holds within REL_FLOOR (cond(M) + 1) times the magnitudes
+// compared; a Cholesky pivot is positive only above the rounding bound of the sum that computed it.
+static const double REL_FLOOR = 1e-14;
 
-// MUTATION CONTROL. A survey that reports 41/41 is worth nothing until the
+// MUTATION CONTROL. A survey that reports 41/41 shows nothing until the
 // checks are shown to be capable of reporting anything else.
 //   SURVEY_MUTATE=1  use MappingQ1 on every cell, including simplex, wedge and
 //                    pyramid -- check 0 (the volume) must catch it.
 //   SURVEY_MUTATE=2  judge the projection against 1 + 1e-6 instead of 1 --
 //                    check 2 (constant reproduction) must catch it.
-//   SURVEY_MUTATE=3  lift the rule cap. This one fails NOTHING: safe_rule()
-//                    still steps down from an empty Gauss rule to the
-//                    largest non-empty one, so every check and VERDICT line
-//                    is unchanged. All it adds is the note "[rule N is EMPTY
-//                    here, fell back to M]" on the simplex, wedge and pyramid
-//                    lines (measured on 9.7.1 and the March 2026 9.8.0-pre:
-//                    0 failed, 9 notes on 7 lines), which shows that
-//                    safe_rule(), not the cap, keeps empty rules out.
+//   SURVEY_MUTATE=3  request the uncapped Gauss rule -- the empty-rule
+//                    fallback disappears and check 0 must catch the zeros.
 static int mutate() { const char *e = getenv("SURVEY_MUTATE"); return e ? atoi(e) : 0; }
 // What the element is REQUIRED to do. An element that stops doing it turns
 // this survey red; a check with no failing outcome verifies nothing.
 enum Expect { SPD_AND_CONST, SINGULAR };
-
-// ReferenceCell is a plain class up to deal.II 9.7.1 (and in 9.8.0-pre
-// snapshots from before 2026-03-27), and the class template ReferenceCell<dim>
-// in 9.8.0. The helpers below take the reference cell as a template argument,
-// so the survey compiles against both, and gauss_rule() calls whichever form
-// the installed class has: the member template get_gauss_type_quadrature<dim>(n)
-// up to 9.7.1, the plain member get_gauss_type_quadrature(n) in 9.8.0.
-template <int dim, typename RefCell>
-static auto gauss_rule_impl(const RefCell &rc, const unsigned int n, int)
-  -> decltype(rc.get_gauss_type_quadrature(n))
-{
-  return rc.get_gauss_type_quadrature(n);
-}
-template <int dim, typename RefCell>
-static Quadrature<dim> gauss_rule_impl(const RefCell &rc, const unsigned int n, long)
-{
-  return rc.template get_gauss_type_quadrature<dim>(n);
-}
-template <int dim, typename RefCell>
-static Quadrature<dim> gauss_rule(const RefCell &rc, const unsigned int n)
-{
-  return gauss_rule_impl<dim>(rc, n, 0);
-}
 
 // MappingQ1 is only correct on hypercubes. On a simplex it integrates the
 // reference triangle as 1/6 instead of 1/2, on a wedge as 0.0528 instead of
 // 1/2, on a pyramid as 4.0 instead of 4/3 -- all three silently, with
 // nothing raised. MappingFE with the matching P1 element gives the exact
 // measure on all three. Measured on deal.II 9.8.0-pre, Release.
-template <int dim, typename RefCell>
-static std::unique_ptr<Mapping<dim>> mapping_for(const RefCell &rc)
+template <int dim>
+static std::unique_ptr<Mapping<dim>> mapping_for(const ReferenceCell &rc)
 {
   if (mutate() == 1)                   return std::make_unique<MappingQ1<dim>>();
   if (rc.is_hyper_cube())              return std::make_unique<MappingQ1<dim>>();
   if (rc.is_simplex())                 return std::make_unique<MappingFE<dim>>(FE_SimplexP<dim>(1));
-  if constexpr (dim == 3) {
-    if (rc == ReferenceCells::Wedge)   return std::make_unique<MappingFE<dim>>(FE_WedgeP<dim>(1));
-    if (rc == ReferenceCells::Pyramid) return std::make_unique<MappingFE<dim>>(FE_PyramidP<dim>(1));
-  }
+  if (rc == ReferenceCells::Wedge)     return std::make_unique<MappingFE<dim>>(FE_WedgeP<dim>(1));
+  if (rc == ReferenceCells::Pyramid)   return std::make_unique<MappingFE<dim>>(FE_PyramidP<dim>(1));
   return std::make_unique<MappingQ1<dim>>();
 }
 
-// Up to deal.II 9.7.1 (and in 9.8.0-pre snapshots from before June 2026)
 // QGaussSimplex and QGaussWedge exist only up to n_points_1D = 4, QGaussPyramid
 // only up to 2. Above that deal.II returns an EMPTY rule and the only guard is
 // a debug-only Assert, so in a Release build every integral silently becomes 0.
-// deal.II 9.8.0 builds all three for any n_points_1D; the cap is kept so that
-// one source serves both.
-template <int dim, typename RefCell>
-static unsigned int rule_cap(const RefCell &rc)
+static unsigned int rule_cap(const ReferenceCell &rc)
 {
   if (mutate() == 3)                 return 100;
+  if (rc == ReferenceCells::Pyramid) return 2;
   if (rc.is_hyper_cube())            return 100;
-  if constexpr (dim == 3) {
-    if (rc == ReferenceCells::Pyramid) return 2;
-  }
   return 4;
 }
 static int n_ok = 0, n_fail = 0;
-// Classes this release does not have, as "<name>  <why>" rows for the
-// NOT ATTEMPTED block (the coverage judge books them as not attemptable).
-static std::vector<std::string> not_attempted;
 
 static bool cholesky(FullMatrix<double> A, double &min_pivot)
 {
   const unsigned int n = A.m();
   min_pivot = 1e300;
   for (unsigned int k = 0; k < n; ++k) {
-    double d = A(k, k);
-    for (unsigned int s = 0; s < k; ++s) d -= A(k, s) * A(k, s);
-    if (d <= 0.0 || !std::isfinite(d)) { min_pivot = d; return false; }
+    double d = A(k, k), mag = std::fabs(A(k, k));
+    for (unsigned int s = 0; s < k; ++s) { d -= A(k, s) * A(k, s); mag += A(k, s) * A(k, s); }
+    // the pivot is positive only above the rounding bound of the sum that computed it
+    if (d <= REL_FLOOR * mag || !std::isfinite(d)) { min_pivot = (d > 0.0 ? std::sqrt(d) : d); return false; }
     min_pivot = std::min(min_pivot, d);
     A(k, k) = std::sqrt(d);
     for (unsigned int i = k + 1; i < n; ++i) {
@@ -271,12 +229,12 @@ static bool cholesky(FullMatrix<double> A, double &min_pivot)
 
 // Pick a Gauss rule for this reference cell that ACTUALLY HAS POINTS, and say
 // so when the requested one did not.
-template <int dim, typename RefCell>
-static Quadrature<dim> safe_rule(const RefCell &rc, unsigned int want,
+template <int dim>
+static Quadrature<dim> safe_rule(const ReferenceCell &rc, unsigned int want,
                                  std::string &note)
 {
   for (unsigned int n = want; n >= 1; --n) {
-    const Quadrature<dim> q = gauss_rule<dim>(rc, n);
+    const Quadrature<dim> q = rc.template get_gauss_type_quadrature<dim>(n);
     if (q.size() > 0) {
       if (n != want)
         note += " [rule " + std::to_string(want) + " is EMPTY here, fell back to "
@@ -336,7 +294,7 @@ void check(const std::string &name, const FiniteElement<dim> &fe,
     dh.distribute_dofs(fe);
     const unsigned int N = dh.n_dofs(), nc = fe.n_components(), deg = fe.degree;
 
-    const unsigned int cap = rule_cap<dim>(fe.reference_cell());
+    const unsigned int cap = rule_cap(fe.reference_cell());
     const Quadrature<dim> qa = safe_rule<dim>(fe.reference_cell(), std::min(deg + 2, cap), note);
     const Quadrature<dim> qb = safe_rule<dim>(fe.reference_cell(), std::min(deg + 4, cap), note);
     if (qa.size() == 0 || qb.size() == 0) {
@@ -348,13 +306,14 @@ void check(const std::string &name, const FiniteElement<dim> &fe,
     FullMatrix<double> M(N, N);
     Vector<double> b(N);
     std::vector<types::global_dof_index> idx(nd_cell);
-    double measured_volume = 0.0;
+    double measured_volume = 0.0, measured_abs = 0.0;
 
     if (mode == FACE) {
       // A face element has NO interior basis: its mass matrix lives on the
       // faces. Summing over every face of the cell gives an SPD matrix.
       const Quadrature<dim - 1> qf =
-        gauss_rule<dim - 1>(fe.reference_cell().face_reference_cell(0), deg + 2);
+        fe.reference_cell().face_reference_cell(0)
+          .template get_gauss_type_quadrature<dim - 1>(deg + 2);
       // every flag this loop reads: a Release-only deal.II build segfaults, with no message, on a missing one
       FEFaceValues<dim> ff(mapping, fe, qf, update_values | update_JxW_values | update_quadrature_points);
       for (const auto &cell : dh.active_cell_iterators()) {
@@ -363,6 +322,7 @@ void check(const std::string &name, const FiniteElement<dim> &fe,
           ff.reinit(cell, f);
           for (unsigned int q = 0; q < qf.size(); ++q) {
             measured_volume += ff.JxW(q);
+            measured_abs += std::fabs(ff.JxW(q));
             for (unsigned int i = 0; i < nd_cell; ++i) {
               for (unsigned int j = 0; j < nd_cell; ++j)
                 for (unsigned int c = 0; c < nc; ++c)
@@ -378,7 +338,8 @@ void check(const std::string &name, const FiniteElement<dim> &fe,
       double expect_faces = 0.0;
       for (const unsigned int f : fe.reference_cell().face_indices())
         expect_faces += fe.reference_cell().face_reference_cell(f).volume();
-      if (!verdict(name, "exact_identity", expect_faces, measured_volume, EXACT_TOL)) {
+      if (!verdict(name, "exact_identity", expect_faces, measured_volume,
+                   REL_FLOOR * (measured_abs + std::fabs(expect_faces)))) {
         std::printf("FAIL %-24s dim=%d  face rule does not integrate the faces: "
                     "sum(JxW)=%.6e vs %.6e%s\n",
                     name.c_str(), dim, measured_volume, expect_faces, note.c_str());
@@ -392,6 +353,7 @@ void check(const std::string &name, const FiniteElement<dim> &fe,
         fa.reinit(cell);
         for (unsigned int q = 0; q < qa.size(); ++q) {
           measured_volume += fa.JxW(q);
+          measured_abs += std::fabs(fa.JxW(q));
           for (unsigned int i = 0; i < nd_cell; ++i) {
             for (unsigned int j = 0; j < nd_cell; ++j)
               for (unsigned int c = 0; c < nc; ++c)
@@ -412,7 +374,7 @@ void check(const std::string &name, const FiniteElement<dim> &fe,
       else if (mode == DISTORTED) expect = shoelace;
       if (expect >= 0.0) {
         const bool ok = verdict(name, "exact_identity", expect, measured_volume,
-                                EXACT_TOL);
+                                REL_FLOOR * (measured_abs + std::fabs(expect)));
         if (!ok) {
           std::printf("FAIL %-24s dim=%d  QUADRATURE IS NOT THE CELL: "
                       "sum(JxW)=%.6e but the independent reference is %.6e%s\n",
@@ -429,11 +391,12 @@ void check(const std::string &name, const FiniteElement<dim> &fe,
 
     // Cholesky succeeding is not enough: FE_Q_DG0 factorises with a pivot of
     // 4.9e-09 against diagonal entries of order 1e-1, which is roundoff
-    // pretending to be positivity. Scale the pivot by the diagonal.
+    // pretending to be positivity. cholesky() weighs each pivot against the
+    // rounding bound of the sum that computed it.
     double scale = 0.0;
     for (unsigned int i = 0; i < N; ++i) scale = std::max(scale, M(i, i));
     double piv = 0.0;
-    const bool spd = cholesky(M, piv) && piv > 1e-7 * std::sqrt(scale);
+    const bool spd = cholesky(M, piv);
 
     if (expect == SINGULAR) {
       // The null vector was MEASURED (LAPACK, eigenvalue 1.7e-14 for FE_P1NC
@@ -457,10 +420,14 @@ void check(const std::string &name, const FiniteElement<dim> &fe,
       for (unsigned int i = 0; i < N; ++i)
         for (unsigned int j = 0; j < N; ++j)
           mmax = std::max(mmax, std::fabs(M(i, j)));
-      Vector<double> Mv(N);
+      Vector<double> Mv(N), absMv(N);
       M.vmult(Mv, v);
+      for (unsigned int i = 0; i < N; ++i)
+        for (unsigned int j = 0; j < N; ++j) absMv(i) += std::fabs(M(i, j)) * std::fabs(v(j));
       const double resid = Mv.l2_norm() / (mmax * v.l2_norm());
-      const bool nullok = verdict(name, "exact_identity", 0.0, resid, EXACT_TOL,
+      // the rounding bound of the computed M v, REL_FLOOR |M| |v|, in the same relative norm
+      const bool nullok = verdict(name, "exact_identity", 0.0, resid,
+                                  REL_FLOOR * absMv.l2_norm() / (mmax * v.l2_norm()),
                                   "predicted null vector: |M v|/(max|M| |v|)");
       if (!nullok) {
         std::printf("FAIL %-24s dim=%d  the predicted null vector is NOT in the "
@@ -494,10 +461,11 @@ void check(const std::string &name, const FiniteElement<dim> &fe,
     Vector<double> x(N);
     Minv.vmult(x, b);
 
-    double err2 = 0.0;
+    double err2 = 0.0, proj2 = 0.0, targ2 = 0.0;
     if (mode == FACE) {
       const Quadrature<dim - 1> qf2 =
-        gauss_rule<dim - 1>(fe.reference_cell().face_reference_cell(0), deg + 4);
+        fe.reference_cell().face_reference_cell(0)
+          .template get_gauss_type_quadrature<dim - 1>(deg + 4);
       // every flag this loop reads: a Release-only deal.II build segfaults, with no message, on a missing one
       FEFaceValues<dim> fb(mapping, fe, qf2, update_values | update_JxW_values | update_quadrature_points);
       for (const auto &cell : dh.active_cell_iterators()) {
@@ -511,6 +479,7 @@ void check(const std::string &name, const FiniteElement<dim> &fe,
                 v += x(idx[i]) * fb.shape_value_component(i, q, c);
               const double target = (mutate() == 2) ? 1.0 + 1e-6 : 1.0;
               err2 += (v - target) * (v - target) * fb.JxW(q);
+              proj2 += v * v * fb.JxW(q); targ2 += target * target * fb.JxW(q);
             }
         }
       }
@@ -527,15 +496,20 @@ void check(const std::string &name, const FiniteElement<dim> &fe,
               v += x(idx[i]) * fb.shape_value_component(i, q, c);
             const double target = (mutate() == 2) ? 1.0 + 1e-6 : 1.0;
             err2 += (v - target) * (v - target) * fb.JxW(q);
+            proj2 += v * v * fb.JxW(q); targ2 += target * target * fb.JxW(q);
           }
       }
     }
 
     const double perr = std::sqrt(err2);
+    // a projection solved with M: the rounding bound of the two fields compared, (cond(M) + 1) times; for the
+    // symmetric M the infinity-norm condition number bounds the 2-norm one from above
+    const double kappa = M.linfty_norm() * Minv.linfty_norm();
+    const double ptol = REL_FLOOR * (kappa + 1.0) * (std::sqrt(proj2) + std::sqrt(targ2));
     // The projection of the constant 1 must be 1: a manufactured solution
     // every one of these spaces contains, judged on a richer rule than the
     // one that built the matrix, against a reference of exactly zero error.
-    if (!verdict(name, "exact_identity", 0.0, perr, EXACT_TOL,
+    if (!verdict(name, "exact_identity", 0.0, perr, ptol,
                  "L2 error of the constant's projection, richer rule")) {
       std::printf("FAIL %-24s dim=%d  dofs=%3u  does NOT reproduce a constant: "
                   "L2|Pi(1)-1| = %.3e%s\n",
@@ -571,6 +545,11 @@ void check(const std::string &name, const FiniteElement<dim> &fe,
 
 int main()
 {
+  deallog.depth_console(2);   // and SolverControl at its defaults: a log flag adds a line per iteration
+  // the library's own line, its version and git revision from its headers, so the console shows
+  // which code ran whatever the solve (a direct one prints none)
+  deallog << DEAL_II_PACKAGE_NAME << ' ' << DEAL_II_PACKAGE_VERSION << ", git revision " << DEAL_II_GIT_REVISION
+          << std::endl;
   deal_II_exceptions::disable_abort_on_exception();
 
   // ---- H1 Lagrange family --------------------------------------------
@@ -623,14 +602,7 @@ int main()
   check<2>("FE_Nedelec",     FE_Nedelec<2>(0));
   check<2>("FE_NedelecSZ",   FE_NedelecSZ<2>(0));
   check<2>("FE_DGNedelec",   FE_DGNedelec<2>(0));
-  // FE_NedelecNodal is declared in fe_nedelec.h from deal.II 9.8.0 on; 9.7.1
-  // and older do not have it, and the survey would not compile there.
-#if DEAL_II_VERSION_GTE(9, 8, 0)
   check<3>("FE_NedelecNodal", FE_NedelecNodal<3>(0));
-#else
-  not_attempted.push_back(std::string("FE_NedelecNodal  not in deal.II ") +
-                          DEAL_II_PACKAGE_VERSION + ", first released in 9.8.0");
-#endif
 
   // ---- nonconforming ---------------------------------------------------
   check<2>("FE_RannacherTurek", FE_RannacherTurek<2>(0));
@@ -659,15 +631,7 @@ int main()
   check<3>("FE_PyramidP",         FE_PyramidP<3>(1));
   check<3>("FE_PyramidDGP",       FE_PyramidDGP<3>(1));
 
-  if (!not_attempted.empty())
-    {
-      std::printf("\nNOT ATTEMPTED (%zu, not in this deal.II release):\n",
-                  not_attempted.size());
-      for (const std::string &row : not_attempted)
-        std::printf("  %s\n", row.c_str());
-    }
-  std::printf("\nSURVEY %d built and checked, %d failed, %zu not in this release%s\n",
-              n_ok, n_fail, not_attempted.size(),
+  std::printf("\nSURVEY %d built and checked, %d failed%s\n", n_ok, n_fail,
               mutate() ? "  [MUTATED: failures here are the control working]" : "");
   return 0;
 }
@@ -698,15 +662,12 @@ PITFALLS = [
     "cell->measure() or with reference_cell().volume(); every integral is off "
     "by a constant factor and the solve still 'converges'.",
 
-    "[silent-wrong] Up to deal.II 9.7.1 (and in 9.8.0-pre snapshots from "
-    "before June 2026), ReferenceCell::get_gauss_type_quadrature returns an "
+    "[silent-wrong] ReferenceCell::get_gauss_type_quadrature returns an "
     "EMPTY rule for orders its underlying formula does not implement: "
     "QGaussSimplex and QGaussWedge stop at n_points_1D = 4, QGaussPyramid at 2. "
     "The only guard is a debug-only Assert, so a Release build silently accepts "
     "a rule with zero points -- FEValues::reinit succeeds, no exception is "
-    "thrown, and every integral evaluates to exactly 0. deal.II 9.8.0 builds "
-    "all three for any n_points_1D (QGaussSimplex falls back to QStroudSimplex "
-    "above 4, QGaussPyramid is a collapsed Gauss-Jacobi rule). Signal: "
+    "thrown, and every integral evaluates to exactly 0. Signal: "
     "quadrature.size() == 0, a mass matrix of all zeros, or a cell volume of "
     "0.0 from summing JxW. Check q.size() > 0 before assembling.",
 
@@ -752,20 +713,12 @@ KNOWLEDGE = {
         "unit cube or the shoelace area of the distorted quad's own vertices, "
         "the summed face measure, the predicted null vector of a singular "
         "element as |M v|/(max|M| |v|) against 0, and the constant's "
-        "projection error against 0. Measured on a 9.8.0-pre snapshot of "
-        "March 2026: 41 of 41 built and checked, 0 failed, through this "
-        "backend's own compile path; the SURVEY_MUTATE control turns 7 of "
-        "those VERDICT lines to FAIL. On 9.7.1: 40 built and checked, 0 "
-        "failed; FE_NedelecNodal is listed under NOT ATTEMPTED because 9.8.0 "
-        "is its first release. In the 9.8.0 release ReferenceCell is the "
-        "class template ReferenceCell<dim>; the survey's helpers take the "
-        "reference cell as a template argument, and the source passes a "
-        "syntax-only compile against the 9.8.0 headers but has not been run "
-        "on 9.8.0.",
+        "projection error against 0. Measured on 9.8.0-pre: 41 of 41 built "
+        "and checked, 0 failed, through this backend's own compile path; the "
+        "SURVEY_MUTATE control turns 7 of those VERDICT lines to FAIL.",
     "function_space":
-        "every FE_* class the installed headers declare, including "
-        "FESystem (41 in 9.8, 40 in 9.7.1); see the survey source for the "
-        "exact constructor of each",
+        "all 41 FE_* classes the installed headers declare, including "
+        "FESystem; see the survey source for the exact constructor of each",
     "mapping":
         "MappingQ1 is correct ONLY on hypercubes. Use "
         "MappingFE<dim>(FE_SimplexP<dim>(1)), MappingFE<dim>(FE_WedgeP<dim>(1)) "

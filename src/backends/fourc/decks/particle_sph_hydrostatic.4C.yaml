@@ -1,3 +1,5 @@
+# Settings kept as written (not problem values; each decides how 4C solves, never the problem): STDOUTEVERY, VERBOSITY, RESULTSEVERY and RESTARTEVERY (output); BIN_SIZE_LOWER_BOUND and DOMAINBOUNDINGBOX (the neighbour search: the bin at least the kernel support radius, the box holding every particle for the whole run); DYNAMICTYPE VelocityVerlet (the explicit time scheme); PHASE_TO_DYNLOADBALFAC (load balancing); KERNEL, KERNEL_SPACE_DIM, EQUATIONOFSTATE, MOMENTUMFORMULATION, DENSITYEVALUATION and the boundary formulation entries (the SPH scheme).
+# Structure, not problem values: PHASE_TO_MATERIAL_ID maps the phases to the materials; GRAVITY_RAMP_FUNCT 1 scales the gravity by FUNCT1, the ramp; INITIAL_VELOCITY_FIELD names the FUNCT that holds the phase1 particles' initial velocity (a value; the particles' initial positions are the PARTICLES lines).
 # SPH: hydrostatic free-surface column (weakly compressible, 1-D kernel).
 # A column of fluid particles rests on three layers of boundary particles and
 # is loaded by gravity. The steady state is the hydrostatic density/pressure
@@ -18,107 +20,66 @@ PARTICLE DYNAMIC:
   DYNAMICTYPE: "VelocityVerlet"
   RESULTSEVERY: 500
   RESTARTEVERY: 4000
-  TIMESTEP: 0.5
-  NUMSTEP: 4000
-  MAXTIME: 2000
+  TIMESTEP: <timestep>
+  NUMSTEP: <number_of_steps>
+  MAXTIME: <end_time>
   # gravity points along -x, i.e. "down" the column
-  GRAVITY_ACCELERATION: "-0.0001 0.0 0.0"
+  GRAVITY_ACCELERATION: "<gravity>"
   GRAVITY_RAMP_FUNCT: 1
   # artificial damping that lets the column relax to the static solution
-  VISCOUS_DAMPING: 0.1
+  VISCOUS_DAMPING: <viscous_damping>
   PHASE_TO_DYNLOADBALFAC: "phase1 1.0 boundaryphase 1.0"
   PHASE_TO_MATERIAL_ID: "phase1 1 boundaryphase 2"
+PARTICLE DYNAMIC/INITIAL AND BOUNDARY CONDITIONS:
+  INITIAL_VELOCITY_FIELD: "phase1 2"
 # Core SPH discretisation switches: smoothing kernel, spatial dimension of the
 # kernel, initial particle spacing, how the density is evolved, and how the
 # wall (boundary) particles enter the fluid equations.
 PARTICLE DYNAMIC/SPH:
   KERNEL: "CubicSpline"
   KERNEL_SPACE_DIM: "Kernel1D"
-  INITIALPARTICLESPACING: 0.1
+  INITIALPARTICLESPACING: <particle_spacing>
   EQUATIONOFSTATE: "GenTait"
   MOMENTUMFORMULATION: "AdamiMomentumFormulation"
   DENSITYEVALUATION: "DensityIntegration"
   BOUNDARYPARTICLEFORMULATION: "AdamiBoundaryFormulation"
-# Gravity is ramped up smoothly over the first 500 time units to avoid a
+# Gravity is ramped up smoothly (FUNCT1) to avoid a
 # shock at t = 0.
 FUNCT1:
   - SYMBOLIC_FUNCTION_OF_TIME: "a"
   - VARIABLE: 0
     NAME: "a"
     TYPE: "multifunction"
-    NUMPOINTS: 3
-    TIMES: [0, 500, 10000]
-    DESCRIPTION: ["0.5*(1.0-cos((t*pi)/500.0))", "1.0"]
+    NUMPOINTS: <gravity_ramp_number_of_points>
+    TIMES: <gravity_ramp_times>
+    DESCRIPTION: <gravity_ramp_pieces>
+FUNCT2:
+  - COMPONENT: 0
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<phase1_initial_velocity_x>"
+  - COMPONENT: 1
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<phase1_initial_velocity_y>"
+  - COMPONENT: 2
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<phase1_initial_velocity_z>"
 # BULK_MODULUS sets the artificial speed of sound c = sqrt(K/rho0) and hence
 # the stable time step. INITRADIUS is the kernel support radius.
 MATERIALS:
   - MAT: 1
     MAT_ParticleSPHFluid:
-      INITRADIUS: 0.2
-      INITDENSITY: 1
-      REFDENSFAC: 1
-      EXPONENT: 1
-      BACKGROUNDPRESSURE: 0
-      BULK_MODULUS: 0.01
-      DYNAMIC_VISCOSITY: 0
-      BULK_VISCOSITY: 0
-      ARTIFICIAL_VISCOSITY: 0
+      INITRADIUS: <fluid_initradius>
+      INITDENSITY: <fluid_initdensity>
+      REFDENSFAC: <fluid_refdensfac>
+      EXPONENT: <fluid_exponent>
+      BACKGROUNDPRESSURE: <fluid_backgroundpressure>
+      BULK_MODULUS: <fluid_bulk_modulus>
+      DYNAMIC_VISCOSITY: <fluid_dynamic_viscosity>
+      BULK_VISCOSITY: <fluid_bulk_viscosity>
+      ARTIFICIAL_VISCOSITY: <fluid_artificial_viscosity>
   - MAT: 2
     MAT_ParticleSPHBoundary:
-      INITRADIUS: 0.2
-      INITDENSITY: 1
+      INITRADIUS: <wall_initradius>
+      INITDENSITY: <wall_initdensity>
 # Initial particle positions. "boundaryphase" are the three wall layers at the
 # bottom of the column, "phase1" is the fluid.
 PARTICLES:
-  - "TYPE boundaryphase POS -0.25 0.0 0.0"
-  - "TYPE boundaryphase POS -0.15 0.0 0.0"
-  - "TYPE boundaryphase POS -0.05 0.0 0.0"
-  - "TYPE phase1 POS 0.05 0.0 0.0"
-  - "TYPE phase1 POS 0.15 0.0 0.0"
-  - "TYPE phase1 POS 0.25 0.0 0.0"
-  - "TYPE phase1 POS 0.35 0.0 0.0"
-  - "TYPE phase1 POS 0.45 0.0 0.0"
-  - "TYPE phase1 POS 0.55 0.0 0.0"
-  - "TYPE phase1 POS 0.65 0.0 0.0"
-  - "TYPE phase1 POS 0.75 0.0 0.0"
-  - "TYPE phase1 POS 0.85 0.0 0.0"
-  - "TYPE phase1 POS 0.95 0.0 0.0"
-  - "TYPE phase1 POS 1.05 0.0 0.0"
-  - "TYPE phase1 POS 1.15 0.0 0.0"
-  - "TYPE phase1 POS 1.25 0.0 0.0"
-  - "TYPE phase1 POS 1.35 0.0 0.0"
-  - "TYPE phase1 POS 1.45 0.0 0.0"
-  - "TYPE phase1 POS 1.55 0.0 0.0"
-  - "TYPE phase1 POS 1.65 0.0 0.0"
-  - "TYPE phase1 POS 1.75 0.0 0.0"
-  - "TYPE phase1 POS 1.85 0.0 0.0"
-  - "TYPE phase1 POS 1.95 0.0 0.0"
-  - "TYPE phase1 POS 2.05 0.0 0.0"
-  - "TYPE phase1 POS 2.15 0.0 0.0"
-  - "TYPE phase1 POS 2.25 0.0 0.0"
-  - "TYPE phase1 POS 2.35 0.0 0.0"
-  - "TYPE phase1 POS 2.45 0.0 0.0"
-  - "TYPE phase1 POS 2.55 0.0 0.0"
-  - "TYPE phase1 POS 2.65 0.0 0.0"
-  - "TYPE phase1 POS 2.75 0.0 0.0"
-  - "TYPE phase1 POS 2.85 0.0 0.0"
-  - "TYPE phase1 POS 2.95 0.0 0.0"
-  - "TYPE phase1 POS 3.05 0.0 0.0"
-  - "TYPE phase1 POS 3.15 0.0 0.0"
-  - "TYPE phase1 POS 3.25 0.0 0.0"
-  - "TYPE phase1 POS 3.35 0.0 0.0"
-  - "TYPE phase1 POS 3.45 0.0 0.0"
-  - "TYPE phase1 POS 3.55 0.0 0.0"
-  - "TYPE phase1 POS 3.65 0.0 0.0"
-  - "TYPE phase1 POS 3.75 0.0 0.0"
-  - "TYPE phase1 POS 3.85 0.0 0.0"
-  - "TYPE phase1 POS 3.95 0.0 0.0"
-  - "TYPE phase1 POS 4.05 0.0 0.0"
-  - "TYPE phase1 POS 4.15 0.0 0.0"
-  - "TYPE phase1 POS 4.25 0.0 0.0"
-  - "TYPE phase1 POS 4.35 0.0 0.0"
-  - "TYPE phase1 POS 4.45 0.0 0.0"
-  - "TYPE phase1 POS 4.55 0.0 0.0"
-  - "TYPE phase1 POS 4.65 0.0 0.0"
-  - "TYPE phase1 POS 4.75 0.0 0.0"
-  - "TYPE phase1 POS 4.85 0.0 0.0"
+  # one line per particle, "TYPE phase POS x y z"
+  <particles>

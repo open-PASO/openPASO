@@ -1,0 +1,30 @@
+{
+  "id": "dealii-dg-constraints-and-indefinite-cg",
+  "date": "2026-05-31",
+  "backend": "dealii",
+  "physics": "dg_transport, helmholtz",
+  "surface_symptom": "Two deal.II calls return normally on a discontinuous element without doing what a user expects of them, and SolverCG says nothing about an indefinite Helmholtz operator: on an FE_DGQ DoFHandler DoFTools::make_hanging_node_constraints yields no constraints even where the mesh has hanging nodes, and VectorTools::interpolate_boundary_values writes no boundary values; SolverCG prints no 'breakdown' and may converge on an indefinite operator.",
+  "root_cause": "FE_DGQ has no face support points and no continuity between cells, so hanging-node constraints and interpolated boundary values have nothing to act on: the constraints object and the boundary-value map stay empty, in Debug and Release alike, with no exception. A discontinuous Galerkin method takes its inflow data weakly, through the numerical flux on boundary faces. SolverCG has no breakdown message to print; its convergence on an indefinite operator is no evidence that the operator is definite, and with k^2 at an eigenvalue of K, a singular operator, it raises SolverControl::NoConvergence at max_steps.",
+  "categories": ["API", "Numerical"],
+  "pitfall_db_entries": [
+    "[API] On an FE_DGQ DoFHandler, DoFTools::make_hanging_node_constraints produces an empty AffineConstraints (n_constraints() == 0) even on a mesh with hanging nodes, and VectorTools::interpolate_boundary_values returns an empty boundary_values map; neither raises, in Debug or Release. Impose inflow data weakly through the numerical flux on boundary faces. Signal: n_constraints() == 0 and boundary_values.size() == 0 right after the calls.",
+    "[Numerical] deal.II's SolverCG never prints a 'breakdown'. On an indefinite Helmholtz operator (k^2 above the smallest eigenvalue of K) it may still converge, so test definiteness directly; with k^2 at an eigenvalue of K, a singular operator, it raises SolverControl::NoConvergence after max_steps (measured with the 1-D finite-difference Laplacian on 32 nodes and k^2 at its fourth eigenvalue). Signal: SolverControl::NoConvergence at max_steps where k^2 meets the spectrum; elsewhere no signal from the solver at all."
+  ],
+  "agent_detection_after_fix": "The deal.II catalog's dg_transport entries name n_constraints() == 0 and the empty boundary-value map as their signals, and its helmholtz entry says to test definiteness rather than wait for SolverCG; knowledge(topic='pitfalls', solver='dealii', signal=<the text seen>) finds them.",
+  "source_refs": [
+    "scripts/verify_signal_clauses.py — _load_entity_split src-path fix",
+    "scripts/run_tier2_fixtures.py — KRATOS_PYTHON / NGSOLVE_PYTHON / SKFEM_PYTHON env routing",
+    "scripts/tier2_fixtures/dealii/poisson_hyper_rectangle_colorize/",
+    "scripts/tier2_fixtures/dealii/gmsh_second_order_rejected/",
+    "scripts/tier2_fixtures/dealii/helmholtz_cg_resonant_breakdown/",
+    "scripts/tier2_fixtures/dealii/subdivided_rect_no_colorize/",
+    "scripts/tier2_fixtures/dealii/dg_affineconstraints_noop/",
+    "scripts/tier2_fixtures/dealii/dg_interpolate_boundary_silent/",
+    "data/postmortems/_falsifiability.json — dg_transport#5/#6 + helmholtz#0 reclassification notes",
+    "tests/test_signal_verification.py — MIN_TIER2_* floor raises",
+    "task #46 — Pitfall-DB-first merge discipline",
+    "task #51 — Validation audit: catalog text vs reality",
+    "task #53 — Close cheap deal.II Tier-2 bucket",
+    "earlier id: dealii-cheap-bucket-closed-and-verify-determinism-fix"
+  ]
+}

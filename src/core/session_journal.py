@@ -106,12 +106,11 @@ def live_session_dir() -> Path:
 
     Order: the explicit override, then XDG's state directory, then its default
     location. An evaluation harness sets the override to each run's own directory, so
-    a run's journal stays with the run. The server's shutdown save uses the same
-    function, so there is exactly one answer to "where does the journal go".
+    a run's journal stays with the run.
     """
     import os as _os
     base = _os.environ.get("OPENPASO_JOURNAL_LIVE_DIR")
-    if base:                       # a campaign points this directly at each cell's own dir
+    if base:
         return Path(base)
     return state_dir("sessions")   # otherwise the shared state resolution
 

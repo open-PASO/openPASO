@@ -1,9 +1,11 @@
+# Settings kept as written (not problem values; each decides how 4C solves, never the problem): THETA 1 (One-Step-Theta with theta = 1: backward Euler; theta = 1/2 would be Crank-Nicolson, Crank & Nicolson 1947); ITEMAX 20, CONVTOL 1e-05 and ABSTOLRES 1e-10 (the Newton cap and stops); SKIPINITDER true (no initial time derivative is computed); STABTYPE no_stabilization; RESULTSEVERY, RESTARTEVERY, WRITEMAXINTSTATE and WRITEMAXIONICCURRENTS (output); SOLVER 1 UMFPACK (a direct solve); PERTURBATION_DERIV 1e-06 (the step of the ionic model's numerical derivative).
+# Structure, not problem values: the Neumann VAL scales FUNCT1, the stimulus' time profile; PROBLEM SIZE counts the mesh's elements and nodes; INITIALFIELD field_by_function with INITFUNCNO 2 names the FUNCT that holds the initial potential (a value).
 TITLE:
-  - "Cardiac monodomain: Minimal-Ventricular (Bueno-Orovio) myocard cell model on a
-    single HEX8, periodically stimulated by a volume Neumann current"
+  - "Cardiac monodomain: Minimal-Ventricular (Bueno-Orovio) myocard cell model,
+    stimulated by a volume Neumann current"
 PROBLEM SIZE:
-  ELEMENTS: 1
-  NODES: 8
+  ELEMENTS: <number_of_elements>
+  NODES: <number_of_nodes>
 PROBLEM TYPE:
   PROBLEMTYPE: "Cardiac_Monodomain"
 IO:
@@ -12,9 +14,11 @@ SCALAR TRANSPORT DYNAMIC:
   SOLVERTYPE: "nonlinear"
   TIMEINTEGR: "One_Step_Theta"
   THETA: 1
-  TIMESTEP: 0.1
-  NUMSTEP: 4000
-  MAXTIME: 400
+  TIMESTEP: <timestep>
+  NUMSTEP: <number_of_steps>
+  MAXTIME: <end_time>
+  INITIALFIELD: "field_by_function"
+  INITFUNCNO: 2
   RESULTSEVERY: 50
   RESTARTEVERY: 1000
   MATID: 1
@@ -37,16 +41,16 @@ SOLVER 1:
 MATERIALS:
   - MAT: 1
     MAT_myocard:
-      DIFF1: 0.0001171
-      DIFF2: 0.0001171
-      DIFF3: 0.0001171
+      DIFF1: <tissue_diffusivity_1>
+      DIFF2: <tissue_diffusivity_2>
+      DIFF3: <tissue_diffusivity_3>
       PERTURBATION_DERIV: 1e-06
-      TIME_SCALE: 1
+      TIME_SCALE: <tissue_time_scale>
 DESIGN VOL NEUMANN CONDITIONS:
   - E: 1
     NUMDOF: 1
     ONOFF: [1]
-    VAL: [0.3]
+    VAL: [<stimulus_current>]
     FUNCT: [1]
 FUNCT1:
   - COMPONENT: 0
@@ -54,26 +58,17 @@ FUNCT1:
   - VARIABLE: 0
     NAME: "a"
     TYPE: "multifunction"
-    NUMPOINTS: 5
-    TIMES: [0, 2, 350, 352, 500000]
-    DESCRIPTION: ["1", "0", "1", "0"]
+    NUMPOINTS: <stimulus_number_of_points>
+    TIMES: <stimulus_times>
+    DESCRIPTION: <stimulus_pieces>
+FUNCT2:
+  - SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_potential>"
 DVOL-NODE TOPOLOGY:
-  - "NODE 1 DVOL 1"
-  - "NODE 2 DVOL 1"
-  - "NODE 3 DVOL 1"
-  - "NODE 4 DVOL 1"
-  - "NODE 5 DVOL 1"
-  - "NODE 6 DVOL 1"
-  - "NODE 7 DVOL 1"
-  - "NODE 8 DVOL 1"
+  # one line per node of each set, "NODE i DVOL k"
+  <dvol_topology>
 NODE COORDS:
-  - "NODE 1 COORD  0.000e+00 -5.000e-03  5.000e-03"
-  - "NODE 2 COORD  0.000e+00 -5.000e-03 -5.000e-03"
-  - "NODE 3 COORD  0.000e+00  5.000e-03 -5.000e-03"
-  - "NODE 4 COORD  0.000e+00  5.000e-03  5.000e-03"
-  - "NODE 5 COORD  1.000e-02 -5.000e-03  5.000e-03"
-  - "NODE 6 COORD  1.000e-02 -5.000e-03 -5.000e-03"
-  - "NODE 7 COORD  1.000e-02  5.000e-03 -5.000e-03"
-  - "NODE 8 COORD  1.000e-02  5.000e-03  5.000e-03"
+  # one line per node, "NODE i COORD x y z"
+  <node_coordinates>
 TRANSPORT ELEMENTS:
-  - "1 TRANSP HEX8 1 2 3 4 5 6 7 8 MAT 1 TYPE CardMono FIBER1 1.0 0.0 0.0"
+  # one line per element, "e TRANSP HEX8 n1 .. n8 MAT 1 TYPE CardMono FIBER1 f1 f2 f3" (FIBER1: the fibre direction)
+  <transport_elements>

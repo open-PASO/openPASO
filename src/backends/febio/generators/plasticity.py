@@ -14,16 +14,23 @@ implants in orthopedic-load benchmarks.
 """
 
 
+from ..._placeholders import MARKUP, derived, is_placeholder, markup_value as _v, setting
+
+
 def _plasticity_3d_uniaxial(params: dict) -> str:
     """Uniaxial tension test on a hex8 cube — von-Mises plasticity with linear
     isotropic hardening. Bottom face fixed, top face pulled in z with
     prescribed displacement past the yield strain. Plastic flow
     activates above sigma_yield and follows the hardening modulus E_h.
     """
-    E = params.get("E", 200000.0)
-    nu = params.get("nu", 0.3)
-    sig_y = params.get("yield_stress", 250.0)
-    E_h = params.get("hardening_modulus", 1000.0)
+    E = _v(params, "E")
+    nu = _v(params, "nu")
+    sig_y = _v(params, "yield_stress")
+    E_h = _v(params, "hardening_modulus")
+    density = _v(params, "density")
+    displacement = _v(params, "displacement")     # prescribed z-displacement of the top face
+    lx, ly, lz = _v(params, "lx"), _v(params, "ly"), _v(params, "lz")   # the box [0,lx] x [0,ly] x [0,lz]
+    u_bottom_x, u_bottom_y, u_bottom_z = _v(params, "u_bottom_x"), _v(params, "u_bottom_y"), _v(params, "u_bottom_z")   # the bottom face's displacement (its support)
     return f'''\
 <?xml version="1.0" encoding="ISO-8859-1"?>
 <febio_spec version="4.0">
@@ -39,7 +46,7 @@ def _plasticity_3d_uniaxial(params: dict) -> str:
   </Control>
   <Material>
     <material id="1" name="Material1" type="von-Mises plasticity">
-      <density>1.0</density>
+      <density>{density}</density>
       <E>{E}</E>
       <v>{nu}</v>
       <Y>{sig_y}</Y>
@@ -49,13 +56,13 @@ def _plasticity_3d_uniaxial(params: dict) -> str:
   <Mesh>
     <Nodes name="Object1">
       <node id="1">0,0,0</node>
-      <node id="2">1,0,0</node>
-      <node id="3">1,1,0</node>
-      <node id="4">0,1,0</node>
-      <node id="5">0,0,1</node>
-      <node id="6">1,0,1</node>
-      <node id="7">1,1,1</node>
-      <node id="8">0,1,1</node>
+      <node id="2">{lx},0,0</node>
+      <node id="3">{lx},{ly},0</node>
+      <node id="4">0,{ly},0</node>
+      <node id="5">0,0,{lz}</node>
+      <node id="6">{lx},0,{lz}</node>
+      <node id="7">{lx},{ly},{lz}</node>
+      <node id="8">0,{ly},{lz}</node>
     </Nodes>
     <Elements type="hex8" mat="1" name="Part1">
       <elem id="1">1,2,3,4,5,6,7,8</elem>
@@ -67,12 +74,21 @@ def _plasticity_3d_uniaxial(params: dict) -> str:
     <SolidDomain name="Part1" mat="Material1"/>
   </MeshDomains>
   <Boundary>
-    <bc name="fix" type="zero displacement" node_set="fix_bottom">
-      <x_dof>1</x_dof><y_dof>1</y_dof><z_dof>1</z_dof>
+    <bc name="fix_x" type="prescribed displacement" node_set="fix_bottom">
+      <dof>x</dof>
+      <value>{u_bottom_x}</value>
+    </bc>
+    <bc name="fix_y" type="prescribed displacement" node_set="fix_bottom">
+      <dof>y</dof>
+      <value>{u_bottom_y}</value>
+    </bc>
+    <bc name="fix_z" type="prescribed displacement" node_set="fix_bottom">
+      <dof>z</dof>
+      <value>{u_bottom_z}</value>
     </bc>
     <bc name="pull" type="prescribed displacement" node_set="load_top">
       <dof>z</dof>
-      <value lc="1">0.02</value>
+      <value lc="1">{displacement}</value>
     </bc>
   </Boundary>
   <LoadData>
@@ -114,7 +130,7 @@ KNOWLEDGE = {
                 "Y": "Initial yield stress (von Mises). NOT `Y0`.",
                 "H": "Linear isotropic hardening modulus (dY/dep)",
                 "_verified": (
-                    "LIVE-VERIFIED 2026-08-03 on FEBio "
+                    "LIVE-VERIFIED on FEBio "
                     "4.12.0.86045466d: <material id=\"1\" "
                     "name=\"M1\" type=\"von-Mises plasticity\">"
                     "<density>1</density><E>1000</E><v>0.3</v>"
@@ -122,10 +138,7 @@ KNOWLEDGE = {
                     "and runs to N O R M A L   T E R M I N A T I O N."),
             },
             "_falsified_2026_08_03": (
-                "CORRECTION. This block previously listed three "
-                "materials — `J2 plasticity`, `Hill orthotropic "
-                "plasticity` and `plastic flow curve`. NONE of "
-                "the three is registered in FEBio 4.12: they do "
+                "`J2 plasticity`, `Hill orthotropic plasticity` and `plastic flow curve` are not materials: NONE of the three is registered in FEBio 4.12: they do "
                 "not appear in the `list` factory dump under "
                 "FEMATERIAL_ID, and a deck using any of them is "
                 "rejected at parse with `tag \"material\" (line "
@@ -145,15 +158,15 @@ KNOWLEDGE = {
                 "WRONG: reading a peak stress well above Y as evidence that yield was missed — with H comparable to E that is the correct answer. "
                 "RIGHT: for engineering metals keep H between about 0.001*E and 0.05*E, where the peak stress stays close to Y. "
                 "Signal: none — every value runs clean. Measure the peak with <element_data data=\"sz\"/>. Executed as an H/E sweep of 0.001, 0.01, 0.1 and 1.0 on two meshes at a fixed prescribed stretch: the peak stress rose monotonically and by roughly a factor of three from the lowest ratio to the highest, and both meshes agreed on the trend. "
-                "(Executed 2026-08-03, FEBio 4.12.0.86045466d.)"
+                "(Executed on FEBio 4.12.0.86045466d.)"
             ),
             (
                 "[Input] The plasticity material is `von-Mises plasticity` and its yield parameter is `Y`. Every wrong parameter name is a HARD parse error that NAMES the offending tag — nothing is ever silently defaulted. "
                 "WRONG: <material id=\"1\" name=\"M1\" type=\"J2 plasticity\">, or the parameter spellings \"Y0\" or \"yield_stress\". "
                 "RIGHT: <material id=\"1\" name=\"M1\" type=\"von-Mises plasticity\"><density>1.0</density><E>1000.0</E><v>0.3</v><Y>10.0</Y><H>100.0</H></material>. "
                 "Signal: for a bad parameter, tag \"Y0\" (line N) : `unrecognized tag` and `Reading file ...FAILED!`, with the quoted name echoing whatever you wrote. For the unregistered material type, tag \"material\" (line N) : `invalid value for attribute \"type\"`. Executed for \"Y0\", \"yield_stress\", \"kinematic\" and \"beta\". "
-                "This corrects an earlier entry that claimed the material was \"J2 plasticity\", the parameter was \"Y0\", and the failure was a WARNING followed by a silent default to zero. All three were false, and the warning text it quoted occurs nowhere in the binary, so that Signal could never have matched. "
-                "(Executed 2026-08-03, FEBio 4.12.0.86045466d.)"
+                "So there is no material \"J2 plasticity\" and no parameter \"Y0\", and the failure is no WARNING followed by a silent default to zero: no such warning text occurs anywhere in the binary. "
+                "(Executed on FEBio 4.12.0.86045466d.)"
             ),
             (
                 "[Numerical] H does NOT trade off against permanent strain the way it is usually described: raising H toward E does not make the response near-elastic. FEBio's `von-Mises plasticity` is isotropic-hardening, so a higher H raises the stress the material carries while it keeps yielding — it does not stop it yielding. "
@@ -161,9 +174,9 @@ KNOWLEDGE = {
                 "RIGHT: choose H from the material's measured hardening slope; use Y, not H, to control when yielding starts. "
                 "Signal: none — measure it, and SAY WHICH RESIDUAL YOU MEASURED, because two different quantities both get called permanent strain and they do not behave the same. (i) residual STRESS with the prescribed displacement forced back to zero, <element_data data=\"sz\"/>; (ii) residual STRAIN, the displacement at which the top-face reaction crosses zero, <node_data data=\"uz;Rz\"/>. Both need a load-then-unload load curve, e.g. <points><pt>0,0</pt><pt>1,1</pt><pt>2,0</pt></points>. "
                 "Executed on two meshes at H/E = 0.001, 0.01, 0.1 and 1.0 using measure (i): the residual was LARGE at every ratio, was NOT smallest at H/E = 1, and was non-monotone in H with the largest residual at an intermediate ratio. "
-                "RE-EXECUTED 2026-08-05 with measure (ii) on the shipped single-hex8 deck at 200 steps, H/E = 0.001, 0.1, 0.5, 1.0 and 10.0: residual strain / applied strain came out 28.9%, 65.7%, 43.3%, 30.3% and 4.8%. So (a) non-monotone in H is reproduced, with the peak at H/E ~ 0.1; (b) the large-at-every-ratio finding holds through H/E = 1 (30% of the applied strain is not near-elastic); but (c) the claim should NOT be extrapolated past H/E = 1 — at H/E = 10 the residual falls to 4.8% and the response IS close to elastic. "
+                "RE-EXECUTED with measure (ii) on the shipped single-hex8 deck at 200 steps, H/E = 0.001, 0.1, 0.5, 1.0 and 10.0: residual strain / applied strain came out 28.9%, 65.7%, 43.3%, 30.3% and 4.8%. So (a) non-monotone in H is reproduced, with the peak at H/E ~ 0.1; (b) the large-at-every-ratio finding holds through H/E = 1 (30% of the applied strain is not near-elastic); but (c) the claim should NOT be extrapolated past H/E = 1 — at H/E = 10 the residual falls to 4.8% and the response IS close to elastic. "
                 "The two measures do not agree on their ordering, and an independent re-run of measure (ii) on a different mesh with a traction-free release came out MONOTONE decreasing instead of non-monotone, so the non-monotonicity is setup-dependent. Do not quote a ranking without re-measuring on your own deck with your own residual definition. "
-                "(Executed 2026-08-03, extended 2026-08-05, FEBio 4.12.0.86045466d. The direction still FALSIFIES the previous claim that H ~ E gives \"near-elastic (small permanent strain)\" — at H/E = 1 the residual is about a third of the applied strain.)"
+                "(Executed, extended on FEBio 4.12.0.86045466d. H ~ E does not give a near-elastic response (small permanent strain) — at H/E = 1 the residual is about a third of the applied strain.)"
             ),
             (
                 "[Numerical] FEBio 4.12's `von-Mises plasticity` "
@@ -192,7 +205,7 @@ KNOWLEDGE = {
                 "keeps expanding, which is the opposite of the "
                 "Bauschinger softening a cyclic experiment shows. "
                 "Both meshes agreed. "
-                "(Executed 2026-08-03, FEBio 4.12.0.86045466d.)"
+                "(Executed on FEBio 4.12.0.86045466d.)"
             ),
         ],
     },

@@ -1,15 +1,5 @@
-# Needs a bond-based peridynamics BRANCH build of 4C, not upstream 4C.
-# PRE_CRACKS and IMPACTOR_VELOCITY (PARTICLE DYNAMIC/PD) and the per-particle
-# PDFIXED flag (PARTICLES) are not upstream 4C input: upstream's PARTICLE
-# DYNAMIC/PD rejects the two keys with "Could not match this input", and its
-# particle reader has no PDFIXED state (it takes RAD, RIGIDCOLOR, PDBODYID
-# and, from v2026.2.0, DIRICHLET_FUNCT and BOUNDARYID) and aborts with
-# "Optional particle state with label 'PDFIXED' unknown!". On upstream 4C,
-# DIRICHLET_BOUNDARY_CONDITION prescribes motion for a whole particle phase,
-# and from v2026.2.0 the per-particle DIRICHLET_FUNCT <funct> (phase listed in
-# DIRICHLET_BOUNDARY_CONDITION_FLAGGED) does it for single particles; from
-# v2026.2.0 upstream pre-cracks are PRE_CRACK_LINES (list of START/END
-# 3-vectors) or PRE_CRACK_PLANES (list of P0/P1/P2 3-vectors).
+# Settings kept as written (not problem values; each decides how 4C solves, never the problem): STDOUTEVERY, VERBOSITY, RESULTSEVERY and RESTARTEVERY (output); BIN_SIZE_LOWER_BOUND and DOMAINBOUNDINGBOX (the neighbour search: the box must hold every particle for the whole run); DYNAMICTYPE VelocityVerlet (the explicit time scheme); PHASE_TO_DYNLOADBALFAC (load balancing); KERNEL_SPACE_DIM (the kernel's dimension).
+# Structure, not problem values: INTERACTION SPH with PD_BODY_INTERACTION true is how 4C runs peridynamics; CONSTRAINT Projection2D is required by a 2-D PD_DIMENSION; PDFIXED 1 pins a particle at its reference position; PDFIXED 2 makes it part of the rigid body moved at IMPACTOR_VELOCITY; INITIAL_VELOCITY_FIELD names the FUNCT that holds the pdphase particles' initial velocity (a value; the particles' initial positions are the PARTICLES lines).
 TITLE:
   - "Bond-based peridynamics: pre-cracked 2-D plate pulled in tension"
 PROBLEM TYPE:
@@ -24,174 +14,40 @@ PARTICLE DYNAMIC:
   DYNAMICTYPE: "VelocityVerlet"
   INTERACTION: "SPH"
   PD_BODY_INTERACTION: true
-  TIMESTEP: 5.07e-08
-  NUMSTEP: 200
-  MAXTIME: 1.0
+  TIMESTEP: <timestep>
+  NUMSTEP: <number_of_steps>
+  MAXTIME: <end_time>
   RESULTSEVERY: 20
   RESTARTEVERY: 0
-  GRAVITY_ACCELERATION: "0.0 0.0 0.0"
+  GRAVITY_ACCELERATION: "<gravity>"
   PHASE_TO_MATERIAL_ID: "pdphase 1"
   PHASE_TO_DYNLOADBALFAC: "pdphase 1.0"
 PARTICLE DYNAMIC/INITIAL AND BOUNDARY CONDITIONS:
   CONSTRAINT: Projection2D
+  INITIAL_VELOCITY_FIELD: "pdphase 1"
 PARTICLE DYNAMIC/SPH:
   KERNEL_SPACE_DIM: Kernel2D
-  INITIALPARTICLESPACING: 1
+  INITIALPARTICLESPACING: <particle_spacing>
 PARTICLE DYNAMIC/PD:
   PD_DIMENSION: Peridynamic_2DPlaneStress
-  INTERACTION_HORIZON: 3
-  PERIDYNAMIC_GRID_SPACING: 1
-  PRE_CRACKS: "0.0 4.5 8 4.5"
-  IMPACTOR_VELOCITY: "0.0 10000 0.0"
+  INTERACTION_HORIZON: <horizon>
+  PERIDYNAMIC_GRID_SPACING: <grid_spacing>
+  PRE_CRACKS: "<pre_cracks>"
+  IMPACTOR_VELOCITY: "<impactor_velocity>"
 MATERIALS:
   - MAT: 1
     MAT_ParticlePD:
-      INITRADIUS: 0.5
-      INITDENSITY: 7.8e-09
-      YOUNG: 190000
-      CRITICAL_STRETCH: 0.010044
+      INITRADIUS: <plate_initradius>
+      INITDENSITY: <plate_initdensity>
+      YOUNG: <plate_young>
+      CRITICAL_STRETCH: <plate_critical_stretch>
+FUNCT1:
+  - COMPONENT: 0
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<pdphase_initial_velocity_x>"
+  - COMPONENT: 1
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<pdphase_initial_velocity_y>"
+  - COMPONENT: 2
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<pdphase_initial_velocity_z>"
 PARTICLES:
-  - "TYPE pdphase POS 0.5 0.5 0.0 PDBODYID 0 PDFIXED 1"
-  - "TYPE pdphase POS 0.5 1.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 0.5 2.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 0.5 3.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 0.5 4.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 0.5 5.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 0.5 6.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 0.5 7.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 0.5 8.5 0.0 PDBODYID 0 PDFIXED 2"
-  - "TYPE pdphase POS 1.5 0.5 0.0 PDBODYID 0 PDFIXED 1"
-  - "TYPE pdphase POS 1.5 1.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 1.5 2.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 1.5 3.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 1.5 4.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 1.5 5.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 1.5 6.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 1.5 7.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 1.5 8.5 0.0 PDBODYID 0 PDFIXED 2"
-  - "TYPE pdphase POS 2.5 0.5 0.0 PDBODYID 0 PDFIXED 1"
-  - "TYPE pdphase POS 2.5 1.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 2.5 2.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 2.5 3.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 2.5 4.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 2.5 5.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 2.5 6.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 2.5 7.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 2.5 8.5 0.0 PDBODYID 0 PDFIXED 2"
-  - "TYPE pdphase POS 3.5 0.5 0.0 PDBODYID 0 PDFIXED 1"
-  - "TYPE pdphase POS 3.5 1.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 3.5 2.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 3.5 3.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 3.5 4.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 3.5 5.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 3.5 6.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 3.5 7.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 3.5 8.5 0.0 PDBODYID 0 PDFIXED 2"
-  - "TYPE pdphase POS 4.5 0.5 0.0 PDBODYID 0 PDFIXED 1"
-  - "TYPE pdphase POS 4.5 1.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 4.5 2.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 4.5 3.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 4.5 4.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 4.5 5.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 4.5 6.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 4.5 7.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 4.5 8.5 0.0 PDBODYID 0 PDFIXED 2"
-  - "TYPE pdphase POS 5.5 0.5 0.0 PDBODYID 0 PDFIXED 1"
-  - "TYPE pdphase POS 5.5 1.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 5.5 2.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 5.5 3.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 5.5 4.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 5.5 5.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 5.5 6.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 5.5 7.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 5.5 8.5 0.0 PDBODYID 0 PDFIXED 2"
-  - "TYPE pdphase POS 6.5 0.5 0.0 PDBODYID 0 PDFIXED 1"
-  - "TYPE pdphase POS 6.5 1.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 6.5 2.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 6.5 3.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 6.5 4.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 6.5 5.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 6.5 6.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 6.5 7.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 6.5 8.5 0.0 PDBODYID 0 PDFIXED 2"
-  - "TYPE pdphase POS 7.5 0.5 0.0 PDBODYID 0 PDFIXED 1"
-  - "TYPE pdphase POS 7.5 1.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 7.5 2.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 7.5 3.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 7.5 4.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 7.5 5.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 7.5 6.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 7.5 7.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 7.5 8.5 0.0 PDBODYID 0 PDFIXED 2"
-  - "TYPE pdphase POS 8.5 0.5 0.0 PDBODYID 0 PDFIXED 1"
-  - "TYPE pdphase POS 8.5 1.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 8.5 2.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 8.5 3.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 8.5 4.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 8.5 5.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 8.5 6.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 8.5 7.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 8.5 8.5 0.0 PDBODYID 0 PDFIXED 2"
-  - "TYPE pdphase POS 9.5 0.5 0.0 PDBODYID 0 PDFIXED 1"
-  - "TYPE pdphase POS 9.5 1.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 9.5 2.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 9.5 3.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 9.5 4.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 9.5 5.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 9.5 6.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 9.5 7.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 9.5 8.5 0.0 PDBODYID 0 PDFIXED 2"
-  - "TYPE pdphase POS 10.5 0.5 0.0 PDBODYID 0 PDFIXED 1"
-  - "TYPE pdphase POS 10.5 1.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 10.5 2.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 10.5 3.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 10.5 4.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 10.5 5.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 10.5 6.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 10.5 7.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 10.5 8.5 0.0 PDBODYID 0 PDFIXED 2"
-  - "TYPE pdphase POS 11.5 0.5 0.0 PDBODYID 0 PDFIXED 1"
-  - "TYPE pdphase POS 11.5 1.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 11.5 2.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 11.5 3.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 11.5 4.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 11.5 5.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 11.5 6.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 11.5 7.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 11.5 8.5 0.0 PDBODYID 0 PDFIXED 2"
-  - "TYPE pdphase POS 12.5 0.5 0.0 PDBODYID 0 PDFIXED 1"
-  - "TYPE pdphase POS 12.5 1.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 12.5 2.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 12.5 3.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 12.5 4.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 12.5 5.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 12.5 6.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 12.5 7.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 12.5 8.5 0.0 PDBODYID 0 PDFIXED 2"
-  - "TYPE pdphase POS 13.5 0.5 0.0 PDBODYID 0 PDFIXED 1"
-  - "TYPE pdphase POS 13.5 1.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 13.5 2.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 13.5 3.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 13.5 4.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 13.5 5.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 13.5 6.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 13.5 7.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 13.5 8.5 0.0 PDBODYID 0 PDFIXED 2"
-  - "TYPE pdphase POS 14.5 0.5 0.0 PDBODYID 0 PDFIXED 1"
-  - "TYPE pdphase POS 14.5 1.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 14.5 2.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 14.5 3.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 14.5 4.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 14.5 5.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 14.5 6.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 14.5 7.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 14.5 8.5 0.0 PDBODYID 0 PDFIXED 2"
-  - "TYPE pdphase POS 15.5 0.5 0.0 PDBODYID 0 PDFIXED 1"
-  - "TYPE pdphase POS 15.5 1.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 15.5 2.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 15.5 3.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 15.5 4.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 15.5 5.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 15.5 6.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 15.5 7.5 0.0 PDBODYID 0"
-  - "TYPE pdphase POS 15.5 8.5 0.0 PDBODYID 0 PDFIXED 2"
+  # one line per particle, "TYPE pdphase POS x y z PDBODYID b" with an optional "PDFIXED f" (1: pinned, 2: moved with the impactor)
+  <particles>

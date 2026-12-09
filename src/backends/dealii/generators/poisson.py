@@ -3,23 +3,35 @@
 Based on deal.II tutorial steps 3, 5, 6.
 """
 
+from ..._placeholders import count, is_placeholder, setting, value as _v
+
+
+def _g(v):
+    """A value for a comment: a number in %g form (1.0 -> 1); a placeholder or an expression string as it is."""
+    return v if isinstance(v, str) else f"{v:g}"
+
 
 def _poisson_2d(params: dict) -> str:
     """FORMAT TEMPLATE: generates a compilable deal.II C++ program.
 
-    All parameter defaults are placeholders. The user/agent must set values
-    appropriate to the specific problem being solved.
+    Every problem value is a SET_<name> placeholder unless params give it;
+    determine each one for your specific problem.
     Based on deal.II step-3.
     """
-    degree = int(params.get("degree", params.get("order", 1)))
-    if degree < 1:
+    degree = _v(params, ("degree", "order"), count)
+    if not is_placeholder(degree) and degree < 1:
         raise ValueError(
             f"_poisson_2d: degree must be >= 1, got {degree!r}")
-    refinements = params.get("refinements", 5)
+    refinements = _v(params, "refinements")
+    source = _v(params, "source")                         # f in -laplacian(u) = f
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # the rectangle [0, lx] x [0, ly]
+    u_boundary = _v(params, "u_boundary")                # the Dirichlet value of u on the boundary
     return f'''\
-/* Poisson equation on unit square — based on deal.II step-3
- * -laplacian(u) = 1 on [0,1]^2, u = 0 on boundary
+/* Poisson equation on a rectangle — based on deal.II step-3
+ * -laplacian(u) = {_g(source)} on [0,{lx}] x [0,{ly}], u = {_g(u_boundary)} on boundary
  */
+#include <deal.II/base/logstream.h>
+#include <deal.II/base/revision.h>
 #include <deal.II/grid/tria.h>
 #include <deal.II/grid/grid_generator.h>
 #include <deal.II/dofs/dof_handler.h>
@@ -43,8 +55,13 @@ using namespace dealii;
 
 int main()
 {{
+  deallog.depth_console(2);   // and SolverControl at its defaults: a log flag adds a line per iteration
+  // the library's own line, its version and git revision from its headers, so the console shows
+  // which code ran whatever the solve (a direct one prints none)
+  deallog << DEAL_II_PACKAGE_NAME << ' ' << DEAL_II_PACKAGE_VERSION << ", git revision " << DEAL_II_GIT_REVISION
+          << std::endl;
   Triangulation<2> triangulation;
-  GridGenerator::hyper_cube(triangulation);
+  GridGenerator::hyper_rectangle(triangulation, Point<2>(0, 0), Point<2>({lx}, {ly}));
   triangulation.refine_global({refinements});
 
   FE_Q<2> fe({degree});
@@ -90,7 +107,7 @@ int main()
               cell_matrix(i, j) += fe_values.shape_grad(i, q) *
                                    fe_values.shape_grad(j, q) *
                                    fe_values.JxW(q);
-            cell_rhs(i) += fe_values.shape_value(i, q) * 1.0 *
+            cell_rhs(i) += fe_values.shape_value(i, q) * {source} *
                            fe_values.JxW(q);
           }}
 
@@ -109,7 +126,7 @@ int main()
   std::map<types::global_dof_index, double> boundary_values;
   VectorTools::interpolate_boundary_values(dof_handler,
                                            0,
-                                           Functions::ZeroFunction<2>(),
+                                           Functions::ConstantFunction<2>({u_boundary}),
                                            boundary_values);
   MatrixTools::apply_boundary_values(boundary_values,
                                      system_matrix,
@@ -145,19 +162,24 @@ int main()
 def _poisson_3d(params: dict) -> str:
     """FORMAT TEMPLATE: generates a compilable deal.II C++ program.
 
-    All parameter defaults are placeholders. The user/agent must set values
-    appropriate to the specific problem being solved.
+    Every problem value is a SET_<name> placeholder unless params give it;
+    determine each one for your specific problem.
     Based on deal.II step-3.
     """
-    degree = int(params.get("degree", params.get("order", 1)))
-    if degree < 1:
+    degree = _v(params, ("degree", "order"), count)
+    if not is_placeholder(degree) and degree < 1:
         raise ValueError(
             f"_poisson_3d: degree must be >= 1, got {degree!r}")
-    refinements = params.get("refinements", 3)
+    refinements = _v(params, "refinements")
+    source = _v(params, "source")                         # f in -laplacian(u) = f
+    lx, ly, lz = _v(params, "lx"), _v(params, "ly"), _v(params, "lz")   # the box [0, lx] x [0, ly] x [0, lz]
+    u_boundary = _v(params, "u_boundary")                # the Dirichlet value of u on the boundary
     return f'''\
-/* Poisson equation on unit cube — based on deal.II step-3
- * -laplacian(u) = 1 on [0,1]^3, u = 0 on boundary
+/* Poisson equation on a box — based on deal.II step-3
+ * -laplacian(u) = {_g(source)} on [0,{lx}] x [0,{ly}] x [0,{lz}], u = {_g(u_boundary)} on boundary
  */
+#include <deal.II/base/logstream.h>
+#include <deal.II/base/revision.h>
 #include <deal.II/grid/tria.h>
 #include <deal.II/grid/grid_generator.h>
 #include <deal.II/dofs/dof_handler.h>
@@ -181,8 +203,13 @@ using namespace dealii;
 
 int main()
 {{
+  deallog.depth_console(2);   // and SolverControl at its defaults: a log flag adds a line per iteration
+  // the library's own line, its version and git revision from its headers, so the console shows
+  // which code ran whatever the solve (a direct one prints none)
+  deallog << DEAL_II_PACKAGE_NAME << ' ' << DEAL_II_PACKAGE_VERSION << ", git revision " << DEAL_II_GIT_REVISION
+          << std::endl;
   Triangulation<3> triangulation;
-  GridGenerator::hyper_cube(triangulation);
+  GridGenerator::hyper_rectangle(triangulation, Point<3>(0, 0, 0), Point<3>({lx}, {ly}, {lz}));
   triangulation.refine_global({refinements});
 
   FE_Q<3> fe({degree});
@@ -228,7 +255,7 @@ int main()
               cell_matrix(i, j) += fe_values.shape_grad(i, q) *
                                    fe_values.shape_grad(j, q) *
                                    fe_values.JxW(q);
-            cell_rhs(i) += fe_values.shape_value(i, q) * 1.0 *
+            cell_rhs(i) += fe_values.shape_value(i, q) * {source} *
                            fe_values.JxW(q);
           }}
 
@@ -247,7 +274,7 @@ int main()
   std::map<types::global_dof_index, double> boundary_values;
   VectorTools::interpolate_boundary_values(dof_handler,
                                            0,
-                                           Functions::ZeroFunction<3>(),
+                                           Functions::ConstantFunction<3>({u_boundary}),
                                            boundary_values);
   MatrixTools::apply_boundary_values(boundary_values,
                                      system_matrix,
@@ -283,21 +310,27 @@ int main()
 def _poisson_l_domain(params: dict) -> str:
     """FORMAT TEMPLATE: generates a compilable deal.II C++ program.
 
-    All parameter defaults are placeholders. The user/agent must set values
-    appropriate to the specific problem being solved.
+    Every problem value is a SET_<name> placeholder unless params give it;
+    determine each one for your specific problem.
     Uses deal.II built-in GridGenerator::hyper_L.
     """
-    degree = int(params.get("degree", params.get("order", 1)))
-    if degree < 1:
+    degree = _v(params, ("degree", "order"), count)
+    if not is_placeholder(degree) and degree < 1:
         raise ValueError(
             f"_poisson_l_domain: degree must be >= 1, got {degree!r}")
-    refinements = params.get("refinements", 5)
+    refinements = _v(params, "refinements")
+    source = _v(params, "source")                         # f in -laplacian(u) = f
+    # hyper_L: the L-shaped domain [x_min, x_max]^2 minus its upper-right quarter
+    x_min, x_max = _v(params, "x_min"), _v(params, "x_max")
+    u_boundary = _v(params, "u_boundary")                # the Dirichlet value of u on the boundary
     return f'''\
 /* Poisson on L-shaped domain — deal.II
- * -laplacian(u) = 1, u = 0 on boundary
+ * -laplacian(u) = {_g(source)}, u = {_g(u_boundary)} on boundary
  * Non-trivial geometry with re-entrant corner singularity.
  * Uses built-in GridGenerator::hyper_L (no external mesher needed).
  */
+#include <deal.II/base/logstream.h>
+#include <deal.II/base/revision.h>
 #include <deal.II/grid/tria.h>
 #include <deal.II/grid/grid_generator.h>
 #include <deal.II/dofs/dof_handler.h>
@@ -321,8 +354,13 @@ using namespace dealii;
 
 int main()
 {{
+  deallog.depth_console(2);   // and SolverControl at its defaults: a log flag adds a line per iteration
+  // the library's own line, its version and git revision from its headers, so the console shows
+  // which code ran whatever the solve (a direct one prints none)
+  deallog << DEAL_II_PACKAGE_NAME << ' ' << DEAL_II_PACKAGE_VERSION << ", git revision " << DEAL_II_GIT_REVISION
+          << std::endl;
   Triangulation<2> triangulation;
-  GridGenerator::hyper_L(triangulation, -1, 1);
+  GridGenerator::hyper_L(triangulation, {x_min}, {x_max});
   triangulation.refine_global({refinements});
 
   FE_Q<2> fe({degree});
@@ -361,7 +399,7 @@ int main()
               cell_matrix(i, j) += fe_values.shape_grad(i, q) *
                                    fe_values.shape_grad(j, q) *
                                    fe_values.JxW(q);
-            cell_rhs(i) += fe_values.shape_value(i, q) * 1.0 * fe_values.JxW(q);
+            cell_rhs(i) += fe_values.shape_value(i, q) * {source} * fe_values.JxW(q);
           }}
       cell->get_dof_indices(local_dof_indices);
       for (unsigned int i = 0; i < dofs_per_cell; ++i)
@@ -374,7 +412,7 @@ int main()
 
   std::map<types::global_dof_index, double> boundary_values;
   VectorTools::interpolate_boundary_values(dof_handler, 0,
-    Functions::ZeroFunction<2>(), boundary_values);
+    Functions::ConstantFunction<2>({u_boundary}), boundary_values);
   MatrixTools::apply_boundary_values(boundary_values, system_matrix, solution, system_rhs);
 
   SolverControl solver_control(1000, 1e-12);
@@ -400,20 +438,28 @@ int main()
 def _poisson_rectangle(params: dict) -> str:
     """FORMAT TEMPLATE: generates a compilable deal.II C++ program.
 
-    All parameter defaults are placeholders. The user/agent must set values
-    appropriate to the specific problem being solved.
+    Every problem value is a SET_<name> placeholder unless params give it;
+    determine each one for your specific problem.
     """
-    degree = int(params.get("degree", params.get("order", 1)))
-    if degree < 1:
+    degree = _v(params, ("degree", "order"), count)
+    if not is_placeholder(degree) and degree < 1:
         raise ValueError(
             f"_poisson_rectangle: degree must be >= 1, got {degree!r}")
-    refinements = params.get("refinements", 5)
-    lx = params.get("lx", 2.0)
-    ly = params.get("ly", 1.0)
+    refinements = _v(params, "refinements")
+    lx = _v(params, "lx")                                 # domain [0, lx] x [0, ly]
+    ly = _v(params, "ly")
+    nx = _v(params, "nx", count)                            # cells along x and y before refine_global
+    ny = _v(params, "ny", count)
+    source = _v(params, "source")                         # f in -laplacian(u) = f
+    # "LXxLY" in the header: a space keeps two placeholders apart; given values render as before
+    size = (f"{lx} x {ly}" if is_placeholder(lx) or is_placeholder(ly) else f"{lx}x{ly}")
+    u_boundary = _v(params, "u_boundary")                # the Dirichlet value of u on the boundary
     return f'''\
-/* Poisson on [{lx}x{ly}] rectangle — deal.II
- * -laplacian(u) = 1, u = 0 on boundary
+/* Poisson on [{size}] rectangle — deal.II
+ * -laplacian(u) = {_g(source)}, u = {_g(u_boundary)} on boundary
  */
+#include <deal.II/base/logstream.h>
+#include <deal.II/base/revision.h>
 #include <deal.II/grid/tria.h>
 #include <deal.II/grid/grid_generator.h>
 #include <deal.II/dofs/dof_handler.h>
@@ -437,9 +483,14 @@ using namespace dealii;
 
 int main()
 {{
+  deallog.depth_console(2);   // and SolverControl at its defaults: a log flag adds a line per iteration
+  // the library's own line, its version and git revision from its headers, so the console shows
+  // which code ran whatever the solve (a direct one prints none)
+  deallog << DEAL_II_PACKAGE_NAME << ' ' << DEAL_II_PACKAGE_VERSION << ", git revision " << DEAL_II_GIT_REVISION
+          << std::endl;
   Triangulation<2> triangulation;
   GridGenerator::subdivided_hyper_rectangle(triangulation,
-    {{(unsigned int)({int(lx * 8)}), (unsigned int)({int(ly * 8)})}},
+    {{(unsigned int)({nx}), (unsigned int)({ny})}},
     Point<2>(0, 0), Point<2>({lx}, {ly}));
   triangulation.refine_global({refinements});
 
@@ -479,7 +530,7 @@ int main()
               cell_matrix(i, j) += fe_values.shape_grad(i, q) *
                                    fe_values.shape_grad(j, q) *
                                    fe_values.JxW(q);
-            cell_rhs(i) += fe_values.shape_value(i, q) * 1.0 * fe_values.JxW(q);
+            cell_rhs(i) += fe_values.shape_value(i, q) * {source} * fe_values.JxW(q);
           }}
       cell->get_dof_indices(local_dof_indices);
       for (unsigned int i = 0; i < dofs_per_cell; ++i)
@@ -492,7 +543,7 @@ int main()
 
   std::map<types::global_dof_index, double> boundary_values;
   VectorTools::interpolate_boundary_values(dof_handler, 0,
-    Functions::ZeroFunction<2>(), boundary_values);
+    Functions::ConstantFunction<2>({u_boundary}), boundary_values);
   MatrixTools::apply_boundary_values(boundary_values, system_matrix, solution, system_rhs);
 
   SolverControl solver_control(1000, 1e-12);
@@ -516,23 +567,31 @@ int main()
 def _poisson_adaptive_2d(params: dict) -> str:
     """FORMAT TEMPLATE: generates a compilable deal.II C++ program.
 
-    All parameter defaults are placeholders. The user/agent must set values
-    appropriate to the specific problem being solved.
+    Every problem value is a SET_<name> placeholder unless params give it;
+    determine each one for your specific problem.
     Based on deal.II step-6.
     """
-    cycles = params.get("cycles", 6)
-    order = params.get("order", 2)
+    # setting (not a problem value): the number of solve-estimate-refine cycles; it decides when the
+    # adaptive loop stops
+    cycles = setting(params, "cycles", 6)
+    order = _v(params, "order")
+    source = _v(params, "source")                         # f in -laplacian(u) = f
+    # hyper_L: the L-shaped domain [x_min, x_max]^2 minus its upper-right quarter
+    x_min, x_max = _v(params, "x_min"), _v(params, "x_max")
     # Pre-refinement before the adaptive loop. Must be >= 1: a
     # fixed-FRACTION refinement strategy flags floor(fraction *
     # n_active_cells) cells, which is zero on a 3-cell coarse mesh.
-    pre_refinements = int(params.get("pre_refinements", 2))
-    if pre_refinements < 1:
+    pre_refinements = _v(params, "pre_refinements", count)
+    if not is_placeholder(pre_refinements) and pre_refinements < 1:
         raise ValueError(
             "poisson_2d_adaptive: pre_refinements must be >= 1, "
             "otherwise refine_and_coarsen_fixed_number flags zero "
             f"cells on the 3-cell coarse mesh (got {pre_refinements!r})")
+    u_boundary = _v(params, "u_boundary")                # the Dirichlet value of u on the boundary
     return f'''\
 /* Poisson with AMR — step-6 based — deal.II */
+#include <deal.II/base/logstream.h>
+#include <deal.II/base/revision.h>
 #include <deal.II/grid/tria.h>
 #include <deal.II/grid/grid_generator.h>
 #include <deal.II/grid/grid_refinement.h>
@@ -557,9 +616,14 @@ def _poisson_adaptive_2d(params: dict) -> str:
 using namespace dealii;
 
 int main() {{
+  deallog.depth_console(2);   // and SolverControl at its defaults: a log flag adds a line per iteration
+  // the library's own line, its version and git revision from its headers, so the console shows
+  // which code ran whatever the solve (a direct one prints none)
+  deallog << DEAL_II_PACKAGE_NAME << ' ' << DEAL_II_PACKAGE_VERSION << ", git revision " << DEAL_II_GIT_REVISION
+          << std::endl;
   const int dim = 2;
   Triangulation<dim> tria;
-  GridGenerator::hyper_L(tria, -1, 1);
+  GridGenerator::hyper_L(tria, {x_min}, {x_max});
   // REQUIRED: refine at least once before the adaptive loop.
   // hyper_L gives 3 cells, and refine_and_coarsen_fixed_number(0.3, ...)
   // computes 0.3*3 = 0.9 -> floors to ZERO cells flagged, so
@@ -577,7 +641,7 @@ int main() {{
     AffineConstraints<double> constraints;
     DoFTools::make_hanging_node_constraints(dof_handler, constraints);
     VectorTools::interpolate_boundary_values(dof_handler, 0,
-      Functions::ZeroFunction<dim>(), constraints);
+      Functions::ConstantFunction<dim>({u_boundary}), constraints);
     constraints.close();
 
     DynamicSparsityPattern dsp(dof_handler.n_dofs());
@@ -609,7 +673,7 @@ int main() {{
           for (unsigned int j = 0; j < dpc; ++j)
             cell_matrix(i, j) += fe_values.shape_grad(i, q) * fe_values.shape_grad(j, q)
                                  * fe_values.JxW(q);
-          cell_rhs(i) += 1.0 * fe_values.shape_value(i, q) * fe_values.JxW(q);
+          cell_rhs(i) += {source} * fe_values.shape_value(i, q) * fe_values.JxW(q);
         }}
       cell->get_dof_indices(local_dof_indices);
       constraints.distribute_local_to_global(cell_matrix, cell_rhs, local_dof_indices,
@@ -642,9 +706,7 @@ int main() {{
     tria.execute_coarsening_and_refinement();
   }}
 
-  // Final output: the SOLUTION on the last solved mesh. The previous version
-  // refined once more after the last solve and then wrote a DataOut with no
-  // data vector attached -- a mesh-only file called solution.vtu, with no
+  // Final output: the SOLUTION on the last solved mesh. Refining once more after the last solve and then writing a DataOut with no data vector attached gives a mesh-only file called solution.vtu, with no
   // field in it. The solution is written inside the loop now, right after
   // each solve, so the file always holds the field of the mesh it was solved
   // on; this block only names the final mesh.
@@ -686,13 +748,14 @@ KNOWLEDGE = {
             "Hierarchical basis, so coarse-level modes survive a "
             "degree change — the usual choice for p-adaptive "
             "Poisson. WARNING, verified by execution: "
-            "has_support_points() is FALSE at EVERY degree, including "
-            "1 (the element has only generalized support points), and "
+            "has_support_points() is FALSE for degree >= 2, and "
             "VectorTools::interpolate_boundary_values then SEGFAULTS "
             "(exit 139 on Release; a Debug build aborts with 'You "
             "are trying to access the support points of a finite "
             "element that either has no support points at all...'). "
-            "Unlike FE_Q, even the first-order element is affected. "
+            "At degree 1 it coincides with FE_Q and the call is "
+            "fine, which is exactly why the bug hides in a "
+            "first-order test and appears when you raise the degree. "
             "Use VectorTools::project_boundary_values instead, or "
             "guard on fe.has_support_points().",
         "FE_Bernstein":
@@ -700,8 +763,8 @@ KNOWLEDGE = {
             "where mass-matrix conditioning matters (modal analysis, "
             "transient diffusion). SAME WARNING as "
             "FE_Q_Hierarchical, verified by execution: "
-            "has_support_points() is FALSE at every degree, including "
-            "1 (and it has no generalized support points either), so "
+            "has_support_points() is FALSE for degree >= 2 (and it "
+            "has no generalized support points either), so "
             "interpolate_boundary_values SEGFAULTS. Use "
             "project_boundary_values.",
         "FE_Q_iso_Q1":
@@ -719,9 +782,7 @@ KNOWLEDGE = {
             "it returns an EMPTY map — so Dirichlet data must be "
             "imposed weakly through the penalty term.",
         "FE_DGP":
-            "Complete-polynomial P_k DG space with an L2-orthonormal "
-            "Legendre basis (FE_DGPMonomial is the monomial variant); "
-            "alternative to FE_DGQ for higher-"
+            "Monomial DG basis; alternative to FE_DGQ for higher-"
             "order accurate Poisson on hyper-cube meshes.",
         "FE_SimplexP":
             "Lagrange on simplex (triangle / tet) cells — needed "
@@ -784,12 +845,8 @@ KNOWLEDGE = {
         "relative residual above 1)",
         "SparseILU / SparseMIC        — incomplete LU / modified incomplete "
         "Cholesky, both verified to work with SolverCG on Poisson; SparseMIC "
-        "is NOT PreconditionICC - that name is PETScWrappers::PreconditionICC, "
-        "a separate PETSc incomplete-Cholesky wrapper "
-        "(TrilinosWrappers::PreconditionIC is the Trilinos one)",
-        "PreconditionAMG / BoomerAMG  — parallel AMG: TrilinosWrappers::PreconditionAMG (Trilinos ML; "
-        "PreconditionAMGMueLu for MueLu) or PETScWrappers::PreconditionBoomerAMG (hypre via PETSc); "
-        "LA::MPI::PreconditionAMG (step-40) picks one per backend; scales to 10^7 DoFs",
+        "is the class the name 'PreconditionICC' refers to",
+        "PreconditionAMG / BoomerAMG  — parallel; via TrilinosWrappers, scales to 10^7 DoFs",
         "PreconditionChebyshev        — used inside multigrid as smoother, also as a standalone for matrix-free",
         "MGSmootherRelaxation         — geometric multigrid smoother (step-16, step-50)",
     ],
@@ -810,11 +867,10 @@ KNOWLEDGE = {
         "SolverControl::last_step() == 0 with last_value() == 0; and "
         "KellyErrorEstimator returns a vector of length "
         "n_active_cells(), i.e. 1. The solver log line, if you "
-        "enable it with log_history(true) + "
+        "enable it with log_result(true) + "
         "deallog.depth_console(2), reads literally "
         "'DEAL:cg::Convergence step 0 value 0.00000' — deal.II "
-        "prints that value in FIXED point, not the scientific "
-        "'X.XXe-16' this entry used to quote.",
+        "prints that value in FIXED point, not the scientific 'X.XXe-16'.",
         "[Syntax] Boundary IDs on hyper_cube: with the DEFAULT "
         "colorize=false ALL faces have boundary_id=0. The fix is NOT "
         "to re-tag faces by hand — pass colorize=true: "
@@ -826,10 +882,7 @@ KNOWLEDGE = {
         "different boundary_ids produces the same Dirichlet "
         "values across all faces of the cube. Measured on deal.II "
         "deal.II 9.x: colorize=false -> {0}; colorize=true "
-        "-> {0,1,2,3} in 2D and {0,1,2,3,4,5} in 3D. (This entry "
-        "used to prescribe manual re-tagging, contradicting the "
-        "poisson_mixed_bc catalog which already documented "
-        "colorize=true.)",
+        "-> {0,1,2,3} in 2D and {0,1,2,3,4,5} in 3D.",
         "[Syntax] hyper_rectangle and subdivided_hyper_rectangle do "
         "NOT auto-assign per-face ids: their colorize argument also "
         "defaults to false, so every face lands on boundary_id=0. "
@@ -842,9 +895,7 @@ KNOWLEDGE = {
         "silently become homogeneous Neumann. Measured on deal.II "
         "deal.II 9.x: hyper_rectangle<2> default -> {0}, "
         "colorize=true -> {0,1,2,3}; subdivided_hyper_rectangle<3> "
-        "colorize=true -> {0,...,5}. (This entry previously stated "
-        "the ids were auto-assigned and printed the OPPOSITE "
-        "signal.)",
+        "colorize=true -> {0,...,5}.",
                 "[Numerical] A fixed-FRACTION refinement strategy can flag "
         "ZERO cells on a coarse mesh, and the adaptive loop then runs "
         "to completion producing the identical answer every cycle with "
@@ -966,11 +1017,10 @@ KNOWLEDGE = {
         "(DoFHandler::distribute_dofs and most of source/*.cc), so "
         "the hp-index case still segfaults. Use it as a cheap triage "
         "step, not as a substitute for a Debug build. "
-        "(This slot previously held a claim that FE_Q<2>(2) plus "
-        "FE_Q<3>(1) in one translation unit produces 'undefined "
-        "reference to FE_Q<3>::FE_Q(unsigned int)'. It does not: "
-        "deal.II pre-instantiates FE_Q<1>, FE_Q<2> and FE_Q<3>, and "
-        "the two-dimension program compiled, linked and ran.)",
+        "FE_Q of two dimensions in one translation unit links: "
+        "deal.II's library holds FE_Q for each dimension (measured "
+        "on this install: FE_Q<2>(2) beside FE_Q<3>(1) in one "
+        "program compiled, linked and ran).",
     ],
 }
 
@@ -1038,9 +1088,7 @@ GENERAL_KNOWLEDGE = {
         "H(curl)": "FE_Nedelec(k), FE_NedelecSZ(k)",
         "H(curl)_advanced": (
             "FE_NedelecNodal(k) — Nédélec element with a nodal-interpolation "
-            "DoF setup, useful when coupling against nodal H(curl) data. "
-            "deal.II 9.8.0 and later only (not in 9.7.1); declared in "
-            "deal.II/fe/fe_nedelec.h."
+            "DoF setup, useful when coupling against nodal H(curl) data."
         ),
         "trace_and_face": (
             "FE_FaceQ(p) — Q-polynomial face element used for "
@@ -1268,25 +1316,22 @@ GENERAL_KNOWLEDGE = {
                 "DealiiAssert isn't firing. Fix: rebuild deal.II "
                 "with -DCMAKE_BUILD_TYPE=DebugRelease, or accept the "
                 "release build. "
-                "(4) Any argument other than DEBUG / RELEASE — "
-                "FATAL_ERROR 'The deal_ii_setup_target() macro was "
-                "called with an invalid argument. Valid arguments are "
-                "(none), DEBUG, or RELEASE. The argument given is "
-                "\"<arg>\".' Giving both DEBUG and RELEASE is a "
-                "separate FATAL_ERROR ('...the debug or release "
-                "configuration can only be specified once'). "
+                "(4) Second arg is anything besides empty / DEBUG / "
+                "RELEASE — FATAL_ERROR 'invalid second argument. "
+                "Valid arguments are (empty), DEBUG, or RELEASE'. "
                 "Common: passing 'Debug' (lowercase d, capitalized "
                 "rest) thinking the macro is case-insensitive — it "
                 "isn't (string MATCHES is case-sensitive). "
-                "(5) Target is an OBJECT_LIBRARY — only the deal.II "
-                "LINKER FLAGS (DEAL_II_LINKER_FLAGS*) are skipped "
-                "(gated on `_type != OBJECT_LIBRARY`); "
-                "target_link_libraries(<target> "
-                "${DEAL_II_TARGET_<build>}) is still applied, so the "
-                "object library carries the deal.II link interface. "
+                "(5) Target is an OBJECT_LIBRARY — the link-"
+                "interface block (TARGET_LINK_LIBRARIES) is SKIPPED "
+                "silently (gated on `_type != OBJECT_LIBRARY`). The "
+                "object library compiles fine but linking it into "
+                "the final executable without explicitly "
+                "TARGET_LINK_LIBRARIES(<exe> ${DEAL_II_TARGET_<build>}) "
+                "yields undefined-symbol errors at link time. "
                 "Plus: this is a CMake MACRO (not FUNCTION), so "
-                "internal vars _build and _type (and _arg when an "
-                "argument is given) LEAK into the caller scope and can "
+                "internal vars _build, _flags, _cuda_flags, "
+                "_cxx_flags LEAK into the caller scope and can "
                 "shadow user-set variables of the same names. "
                 "(File walk macro_deal_ii_setup_target.cmake "
                 ".)"),
@@ -1351,34 +1396,26 @@ GENERAL_KNOWLEDGE = {
             "env_vars": {
                 "TEST_PICKUP_REGEX": "regex filter on '<category>/<test>' names; empty = catchall (default)",
                 "TEST_TIME_LIMIT":   "wall clock limit per test in seconds (default 600)",
-                "DIFF_DIR":          "not read: the macro looks only for numdiff (there is no diff fallback)",
-                "NUMDIFF_DIR":       "hint path for the numdiff executable, the only comparison tool the macro looks for",
+                "DIFF_DIR":          "hint path for diff executable",
+                "NUMDIFF_DIR":       "hint path for numdiff executable (preferred over diff)",
                 "TEST_LIBRARIES":    "extra libs/targets to link against",
                 "TEST_LIBRARIES_DEBUG / _RELEASE":  "per-config link list",
                 "TEST_TARGET":       "test target name (or _DEBUG / _RELEASE pair)",
             },
             "Signal": (
-                "[Input] DEAL_II_PICKUP_TESTS stops with a FATAL_ERROR "
-                "when (1) it is called outside an external project "
-                "(DEAL_II_PROJECT_CONFIG_INCLUDED not set) — literal "
-                "'DEAL_II_PICKUP_TESTS can only be called in external "
-                "(test sub-) projects after the inclusion of "
-                "deal.IIConfig.cmake' — or when a test file name "
-                "compares a boolean feature value with an operator "
-                "other than '='. A missing or "
-                "broken numdiff is NOT fatal (measured on 9.7.1 and "
-                "9.8): only numdiff is looked for (NUMDIFF_DIR hint, no "
-                "diff fallback), and it is probed with 'numdiff -r "
-                "1.0e-8' on two nearly equal files. If numdiff is "
-                "missing or fails the probe (e.g. it is a symlink to "
-                "diff), the macro emits a WARNING 'Could not find or "
-                "execute numdiff, which is required for running most of "
-                "the tests within the testsuite; ...' and sets "
-                "NUMDIFF_EXECUTABLE empty (neither happens for the test "
-                "categories quick_tests and performance); DEAL_II_ADD_TEST "
-                "then runs every test without comparing its output, so a "
-                "test whose output does not match its .output file "
-                "reports PASSED. Workaround: install real numdiff from "
+                "[Input] DEAL_II_PICKUP_TESTS has three FATAL_ERROR traps: "
+                "(1) calling it outside an external project (DEAL_II_PROJECT_CONFIG_INCLUDED "
+                "not set) — literal 'DEAL_II_PICKUP_TESTS can only be called in "
+                "external (test sub-)projects after the inclusion of "
+                "deal.IIConfig.cmake'; "
+                "(2) neither diff nor numdiff on PATH — 'Could not find diff "
+                "or numdiff. One of those are required'; "
+                "(3) numdiff IS a symlink to diff (common on minimal installs) — "
+                "macro runs a relative-tolerance probe and dies with 'The "
+                "detected numdiff executable was not able to pass a simple "
+                "relative tolerance test. This usually means that either "
+                "numdiff was misconfigured or that it is a symbolic link to "
+                "diff.' Workaround: install real numdiff from "
                 "savannah.gnu.org/projects/numdiff or set NUMDIFF_DIR. "
                 "Additionally: an unknown `with_<feature>` in a test filename "
                 "(neither DEAL_II_WITH_<F> nor DEAL_II_<F> defined) silently "
@@ -1390,8 +1427,7 @@ GENERAL_KNOWLEDGE = {
         "DEAL_II_QUERY_GIT_INFORMATION": {
             "description": (
                 "Populate GIT_BRANCH / GIT_REVISION / GIT_SHORTREV / "
-                "GIT_TAG / GIT_TIMESTAMP / GIT_FANCY_TAG from the "
-                "source dir's .git metadata. The "
+                "GIT_TAG from the source dir's .git metadata. The "
                 "macro has an OPTIONAL positional PREFIX argument: "
                 "called as DEAL_II_QUERY_GIT_INFORMATION() variables "
                 "are unprefixed; called as "
@@ -1402,21 +1438,19 @@ GENERAL_KNOWLEDGE = {
                 "[Output] Four sharp edges users routinely hit with "
                 "DEAL_II_QUERY_GIT_INFORMATION: "
                 "(1) The default variables are UNPREFIXED — GIT_BRANCH, "
-                "GIT_REVISION, GIT_SHORTREV, GIT_TAG, GIT_TIMESTAMP, "
-                "GIT_FANCY_TAG. There is NO "
+                "GIT_REVISION, GIT_SHORTREV, GIT_TAG. There is NO "
                 "DEAL_II_GIT_* prefix unless the user explicitly "
                 "passes a prefix argument; the prefix is "
                 "${ARGN}_-style and lives in the macro body. "
                 "(2) The variable set is GIT_BRANCH / GIT_REVISION / "
-                "GIT_SHORTREV / GIT_TIMESTAMP (the commit date, e.g. "
-                "'2026-09-30 12:19:53+02:00') and, through the helper "
-                "scripts get_latest_tag.sh / get_fancy_tag.sh, GIT_TAG "
-                "/ GIT_FANCY_TAG; there is NO GIT_COMMIT_DATE. "
+                "GIT_SHORTREV / GIT_TAG — there is NO GIT_TIMESTAMP "
+                "and NO GIT_COMMIT_DATE; older documentation that "
+                "claims a _TIMESTAMP slot is wrong. "
                 "(3) If ${CMAKE_SOURCE_DIR}/.git/HEAD doesn't exist "
                 "(tarball install, shallow CI checkout without .git/, "
                 "or downstream app embedded in a non-git workspace) "
                 "the macro is a SILENT NO-OP — no warning, no error, "
-                "all six variables remain unset. Subsequent "
+                "all four variables remain unset. Subsequent "
                 "configure_file expansions on ${GIT_REVISION} produce "
                 "the empty string. "
                 "(4) GIT_TAG depends on the auxiliary shell script "

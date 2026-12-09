@@ -1,16 +1,26 @@
 """FEBio linear-elasticity generators and knowledge.
 
-FEBio Module type: 'solid'. Material: 'isotropic elastic' (small strain).
+FEBio Module type: 'solid'. Material: 'isotropic elastic', which FEBio's solid
+elements solve at FINITE strain (St. Venant-Kirchhoff); it agrees with linear
+elasticity only while the strains are small.
 """
+
+from ..._placeholders import MARKUP, derived, is_placeholder, markup_value as _v, setting
 
 
 def _elasticity_3d_cube(params: dict) -> str:
     """Unit cube with prescribed-displacement uniaxial compression.
 
-    Linear isotropic elastic material; STATIC analysis; FEBio v4.0 XML.
+    'isotropic elastic' material (St. Venant-Kirchhoff, finite strain); STATIC
+    analysis; FEBio v4.0 XML. Every problem value is a <name> placeholder unless
+    params give it.
     """
-    E = params.get("E", 1000.0)
-    nu = params.get("nu", 0.3)
+    E = _v(params, "E")
+    nu = _v(params, "nu")
+    density = _v(params, "density")
+    displacement = _v(params, "displacement")     # prescribed z-displacement of the top face
+    lx, ly, lz = _v(params, "lx"), _v(params, "ly"), _v(params, "lz")   # the box [0,lx] x [0,ly] x [0,lz]
+    u_bottom_x, u_bottom_y, u_bottom_z = _v(params, "u_bottom_x"), _v(params, "u_bottom_y"), _v(params, "u_bottom_z")   # the bottom face's displacement (its support)
     return f'''\
 <?xml version="1.0" encoding="ISO-8859-1"?>
 <febio_spec version="4.0">
@@ -33,7 +43,7 @@ def _elasticity_3d_cube(params: dict) -> str:
   </Globals>
   <Material>
     <material id="1" name="Material1" type="isotropic elastic">
-      <density>1.0</density>
+      <density>{density}</density>
       <E>{E}</E>
       <v>{nu}</v>
     </material>
@@ -41,13 +51,13 @@ def _elasticity_3d_cube(params: dict) -> str:
   <Mesh>
     <Nodes name="Object1">
       <node id="1">0,0,0</node>
-      <node id="2">1,0,0</node>
-      <node id="3">1,1,0</node>
-      <node id="4">0,1,0</node>
-      <node id="5">0,0,1</node>
-      <node id="6">1,0,1</node>
-      <node id="7">1,1,1</node>
-      <node id="8">0,1,1</node>
+      <node id="2">{lx},0,0</node>
+      <node id="3">{lx},{ly},0</node>
+      <node id="4">0,{ly},0</node>
+      <node id="5">0,0,{lz}</node>
+      <node id="6">{lx},0,{lz}</node>
+      <node id="7">{lx},{ly},{lz}</node>
+      <node id="8">0,{ly},{lz}</node>
     </Nodes>
     <Elements type="hex8" mat="1" name="Part1">
       <elem id="1">1,2,3,4,5,6,7,8</elem>
@@ -59,14 +69,21 @@ def _elasticity_3d_cube(params: dict) -> str:
     <SolidDomain name="Part1" mat="Material1"/>
   </MeshDomains>
   <Boundary>
-    <bc name="fix" type="zero displacement" node_set="fix_bottom">
-      <x_dof>1</x_dof>
-      <y_dof>1</y_dof>
-      <z_dof>1</z_dof>
+    <bc name="fix_x" type="prescribed displacement" node_set="fix_bottom">
+      <dof>x</dof>
+      <value>{u_bottom_x}</value>
+    </bc>
+    <bc name="fix_y" type="prescribed displacement" node_set="fix_bottom">
+      <dof>y</dof>
+      <value>{u_bottom_y}</value>
+    </bc>
+    <bc name="fix_z" type="prescribed displacement" node_set="fix_bottom">
+      <dof>z</dof>
+      <value>{u_bottom_z}</value>
     </bc>
     <bc name="load" type="prescribed displacement" node_set="load_top">
       <dof>z</dof>
-      <value lc="1">-0.1</value>
+      <value lc="1">{displacement}</value>
     </bc>
   </Boundary>
   <LoadData>
@@ -98,16 +115,18 @@ KNOWLEDGE = {
     "linear_elasticity": {
         "description": (
             "Linear elasticity with FEBio — 'isotropic elastic' material "
-            "under Module type='solid'. This is the entry point for every "
+            "under Module type='solid'. FEBio's solid elements solve at "
+            "finite strain (its isotropic elastic material is St. "
+            "Venant-Kirchhoff); declare \"kinematics\": \"finite_strain\" in "
+            "config.json so that openPASO's checks judge the model FEBio "
+            "solves. This is the entry point for every "
             "FEBio solid deck: the section order, the material-to-domain "
             "linking and the load-controller wiring described below are "
             "the same for hyperelasticity, contact, biphasic and every "
             "other solid physics."
         ),
         "input_format": "FEBio XML (.feb), version 4.0",
-        "solver": ("Quasi-Newton (BFGS by default) with a direct linear "
-                   "solver (default 'skyline' on a USE_MKL=OFF build; "
-                   "'pardiso' when FEBio is built with MKL)"),
+        "solver": "Newton-Raphson with direct linear solver (default 'skyline')",
         "required_section_order": (
             "Module, Control, [Globals], Material, Mesh, MeshDomains, "
             "Boundary, [Loads], [Rigid], [Contact], LoadData, Output. "
@@ -152,7 +171,7 @@ KNOWLEDGE = {
                 "substitute for <MeshDomains>. Which of the templates "
                 "shipped in this backend currently execute is tracked in "
                 "_general.deck_authoring. "
-                "(Executed 2026-08-03, FEBio 4.12.0.86045466d.)"
+                "(Executed on FEBio 4.12.0.86045466d.)"
             ),
             (
                 "[Syntax] <MeshDomains> is REQUIRED and must sit between "
@@ -170,7 +189,7 @@ KNOWLEDGE = {
                 "attribute \"node_set\"` with `Reading file ...FAILED!` "
                 "and exit 1 — the line number points at the <bc>, not at "
                 "the missing section. "
-                "(Executed 2026-08-03, FEBio 4.12.0.86045466d.)"
+                "(Executed on FEBio 4.12.0.86045466d.)"
             ),
             (
                 "[Syntax] <Control> is REQUIRED and must contain a nested "
@@ -188,7 +207,7 @@ KNOWLEDGE = {
                 "defined (line N)` at parse, `Reading file ...FAILED!`, "
                 "exit 1 — the empty quotes are not a bug, the FEAnalysis "
                 "object has no name. "
-                "(Executed 2026-08-03, FEBio 4.12.0.86045466d.)"
+                "(Executed on FEBio 4.12.0.86045466d.)"
             ),
             (
                 "[Input] Dropping <Control> ENTIRELY is the single most "
@@ -212,7 +231,7 @@ KNOWLEDGE = {
                 "`Number of time steps completed` with a value of 0, and "
                 "the banner is `E R R O R   T E R M I N A T I O N` with "
                 "exit 1. "
-                "(Executed 2026-08-03, FEBio 4.12.0.86045466d.)"
+                "(Executed on FEBio 4.12.0.86045466d.)"
             ),
             (
                 "[Syntax] Any BC value carrying an lc=N attribute needs a "
@@ -230,7 +249,7 @@ KNOWLEDGE = {
                 "Signal: `Reading file ...SUCCESS!` followed by "
                 "`Invalid load curve ID` and `Model initialization "
                 "failed`, exit 1. "
-                "(Executed 2026-08-03, FEBio 4.12.0.86045466d.)"
+                "(Executed on FEBio 4.12.0.86045466d.)"
             ),
             (
                 "[Syntax] Poisson's ratio is spelled with a lowercase "
@@ -246,7 +265,7 @@ KNOWLEDGE = {
                 "<E>1000.0</E><v>0.3</v></material>. "
                 "Signal: tag \"nu\" (line N) : `unrecognized tag` with "
                 "`Reading file ...FAILED!` and exit 1. "
-                "(Executed 2026-08-03, FEBio 4.12.0.86045466d.)"
+                "(Executed on FEBio 4.12.0.86045466d.)"
             ),
             (
                 "[Discretization] Node ids are 1-based, and a 0-based "
@@ -278,16 +297,12 @@ KNOWLEDGE = {
                 "the negative jacobian is. Still assert "
                 "min(connectivity) == min(node ids) before writing the "
                 "deck, and do not rely on the reader line: the deck "
-                "reads clean. THIS CORRECTS AN EARLIER VERSION OF THIS "
-                "ENTRY, which said a 0-based connectivity list reaches "
+                "reads clean. A 0-based connectivity list does not reach "
                 "`N O R M A L   T E R M I N A T I O N` with exit 0 and "
                 "silently wrong stresses. Re-executed on structured "
                 "hex8 unit cubes at four refinements with every "
                 "connectivity entry shifted down by one: normal "
-                "termination was reached on none of them. The warning "
-                "half of the old Signal was right; the silent-wrong "
-                "half was not. (Executed 2026-08-03, corrected and "
-                "re-executed 2026-08-06, FEBio 4.12.0.86045466d; "
+                "termination was reached on none of them. (Executed and re-executed on FEBio 4.12.0.86045466d; "
                 "fixture scripts/tier2_fixtures/febio/"
                 "zero_based_connectivity_rejected.)"
             ),
@@ -317,7 +332,7 @@ KNOWLEDGE = {
                 "meshes the collapsed node is still used by a neighbour, "
                 "so there is NO warning of any kind and nothing in the "
                 "log distinguishes the broken mesh from the good one. "
-                "(Executed 2026-08-03, FEBio 4.12.0.86045466d.)"
+                "(Executed on FEBio 4.12.0.86045466d.)"
             ),
             (
                 "[Syntax] Factory TYPE STRINGS are case-SENSITIVE; enum "
@@ -345,7 +360,7 @@ KNOWLEDGE = {
                 "quit into the febio4 binary with -nosplash; every line "
                 "reads module-dot-type followed by the super-class id in "
                 "brackets. "
-                "(Executed 2026-08-03, FEBio 4.12.0.86045466d.)"
+                "(Executed on FEBio 4.12.0.86045466d.)"
             ),
             (
                 "[Integration] FEBio's ERROR box wraps its text at 71 "
@@ -378,7 +393,7 @@ KNOWLEDGE = {
                 "including the plausible-looking unsymmetric, gives "
                 "tag \"symmetric_stiffness\" (line N) : invalid value: "
                 "unsymmetric. "
-                "(Executed 2026-08-03, FEBio 4.12.0.86045466d.)"
+                "(Executed on FEBio 4.12.0.86045466d.)"
             ),
         ],
     },

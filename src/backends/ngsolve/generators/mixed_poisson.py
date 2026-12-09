@@ -1,17 +1,27 @@
 """NGSolve mixed Poisson generators and knowledge."""
 
 
+from ..._placeholders import as_float, expression, is_placeholder, setting, value as _v
+
+
 def _mixed_poisson_2d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values for your specific problem.
+    """FORMAT TEMPLATE — every problem value is a SET_<name> placeholder unless params give it; determine each one for your specific problem.
 
     Mixed Poisson with H(div)/L2 (Raviart-Thomas + piecewise constants)."""
-    order = params.get("order", 1)
+    order = _v(params, "order")
+    maxh = _v(params, "maxh")
+    source = _v(params, "source")
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # the rectangle [0, lx] x [0, ly]
+    u_boundary = _v(params, "u_boundary")                # the Dirichlet value of u on the boundary
     return f'''\
 """Mixed Poisson: sigma = -grad(u), div(sigma) = f — HDiv/L2 — NGSolve"""
 from ngsolve import *
+from netgen.occ import WorkPlane, OCCGeometry
 import json
 
-mesh = Mesh(unit_square.GenerateMesh(maxh=0.05))
+shape = (WorkPlane().Line({lx}, name="bottom").Rotate(90).Line({ly}, name="right").Rotate(90)
+         .Line({lx}, name="top").Rotate(90).Line({ly}, name="left").Rotate(90).Face())
+mesh = Mesh(OCCGeometry(shape, dim=2).GenerateMesh(maxh={maxh}))
 
 # Raviart-Thomas for flux, L2 for scalar.
 # CRITICAL PAIRING (see pitfall #0): RT_k must be paired with
@@ -31,7 +41,9 @@ a += (sigma*tau + div(sigma)*v + div(tau)*u)*dx
 a.Assemble()
 
 f = LinearForm(X)
-f += -1*v*dx  # source f=1
+f += -{source}*v*dx  # source f={source}
+# Dirichlet value u = {u_boundary}: in the mixed form it is natural, the boundary term (u, tau.n)
+f += {u_boundary} * (tau.Trace() * n) * ds
 f.Assemble()
 
 gfu = GridFunction(X)
@@ -74,15 +86,12 @@ KNOWLEDGE = {
                 "answer that DOES NOT CONVERGE, while "
                 "HDiv(order=k, RT=False) * L2(order=k) is "
                 "exactly singular and raises. Measured on "
-                "unit_square for -Lap u = 1, u=0 (exact "
-                "mean(u) = 0.03514425): the RT_1 x L2(0) pairing "
-                "gives mean(u) = 0.0101944 / 0.0090554 / "
-                "0.0088825 / 0.0088152 at maxh = 0.2 / 0.1 / "
-                "0.05 / 0.025 — a 75% error that gets slightly "
+                "unit_square for -Lap u = 1, u=0: the RT_1 x L2(0) pairing "
+                "misses mean(u) at maxh = 0.2 / 0.1 / "
+                "0.05 / 0.025 by a 75% error that gets slightly "
                 "WORSE under refinement (MMS L2 rates -0.04, "
                 "-0.01 for both flux and u). The correct RT_1 x "
-                "L2(1) pairing gives 0.0351921 / 0.0351476 / "
-                "0.0351445 (errors 4.8e-05 / 3.3e-06 / 2.4e-07), "
+                "L2(1) pairing converges (errors 4.8e-05 / 3.3e-06 / 2.4e-07), "
                 "and BDM order 1 -- HDiv(order=1, RT=False) -- "
                 "x L2(0) gives the identical numbers. "
                 "MMS rates with correct pairings: RT_k x L2(k) -> "
@@ -96,14 +105,7 @@ KNOWLEDGE = {
                 "Signal: refine twice and watch a scalar "
                 "functional — a mis-paired mixed system is FLAT "
                 "or drifting, not converging. (Verified "
-                "empirically 2026-08-03 on NGSolve 6.2.2604 — "
-                "catalog-drift correction; the shipped template "
-                "used the broken RT_k x L2(k-1) pairing and has "
-                "been repaired in the same commit. The prior "
-                "claim 'if a user forgets RT=True the rate "
-                "matches BDM exactly' was WRONG: with the "
-                "documented L2(k-1) partner, forgetting RT=True "
-                "is what makes it CORRECT.)"
+                "empirically on NGSolve 6.2.2604 : the RT_k x L2(k-1) pairing is broken, and 'if a user forgets RT=True the rate matches BDM exactly' does not hold: with the documented L2(k-1) partner, forgetting RT=True is what makes it work.)"
             ),
             (
                 "[Numerical] Normal component continuous across "
@@ -112,16 +114,19 @@ KNOWLEDGE = {
                 "you do not get a zero number — you get an "
                 "exception: Integrate of "
                 "`(gfu*n - gfu.Other()*n)**2 * dx(skeleton=True)` "
-                "on an HDiv GridFunction raises "
-                "NgException('other mir not set, pls report to "
-                "developers') on NGSolve 6.2.2604, because "
+                "on an HDiv GridFunction raises NgException. On "
+                "NGSolve 6.2.2604 its text is 'other mir not set, pls "
+                "report to developers', because "
                 ".Other() is only wired up inside a BilinearForm "
                 "skeleton assembly, not inside a standalone "
-                "Integrate. Signal: that literal 'other mir not "
-                "set' text. Don't try to measure the jump; rely "
-                "on the conformity. (Verified empirically "
-                "2026-08-03 — signal-text correction; the prior "
-                "text said the integrand 'vanishes identically'.)"
+                "Integrate; on 6.2.2608 it is 'Integrate does not "
+                "support dx(skeleton=True) (integration over interior "
+                "facets)', raised for every skeleton integrand. "
+                "Signal: that NgException from Integrate, with either "
+                "text. Don't try to measure the jump; rely "
+                "on the conformity. (Verified empirically on 6.2.2604 and "
+                "6.2.2608: the Integrate raises; the integrand does not come "
+                "back as zero.)"
             ),
             (
                 "[Numerical] Saddle-point system — use a direct "
@@ -134,10 +139,8 @@ KNOWLEDGE = {
                 "NgException('UmfpackInverse: Numeric "
                 "factorization failed.'). NOTE: `KSPSolve: "
                 "DIVERGED_INDEFINITE_PC` is a PETSc message and "
-                "is NOT emitted anywhere in the NGSolve stack — "
-                "the prior catalog text imported it from the "
-                "wrong solver ecosystem. (Verified empirically "
-                "2026-08-03 — signal-text correction.)"
+                "is NOT emitted anywhere in the NGSolve stack. "
+                "(Verified empirically.)"
             ),
         ],
     },

@@ -1,3 +1,5 @@
+# Settings kept as written (not problem values; each decides how 4C solves, never the problem): PREDICT ConstAcc (the structure's predictor); GENALPHA BETA 0.5, GAMMA 1, ALPHA_M 0, ALPHA_F 0 and RHO_INF -1 (the structure's Newmark-family coefficients as given, RHO_INF -1 meaning they are used directly); THETA 1 (the fluid's One-Step-Theta with theta = 1: backward Euler; theta = 1/2 would be Crank-Nicolson, Crank & Nicolson 1947); NONLINITER Newton; CHARELELENGTH_PC (the stabilization's element length); COUPALGO iter_stagg_fixed_rel_param (the partitioned coupling scheme); RESTARTEVERY (restart files); SOLVER 1 UMFPACK (a direct solve); INTERVAL_STEPS 1 (output every step).
+# Structure, not problem values: the point Dirichlet VAL 1 with FUNCT 1 scales FUNCT1, the prescribed motion; INITIALFIELD/STARTFUNCNO 2, INITIALDISP/STARTFUNCNO and the Velocity INITIAL FIELD condition on DSURFACE 1 (every structure node) name the FUNCTs that hold the initial state (values).
 TITLE:
   - "Partitioned 2-D FSI: elastic block driving a channel flow (Dirichlet-Neumann)"
 PROBLEM SIZE:
@@ -7,6 +9,8 @@ PROBLEM TYPE:
 STRUCTURAL DYNAMIC:
   PREDICT: "ConstAcc"
   LINEAR_SOLVER: 1
+  INITIALDISP: "displacement_by_function"
+  STARTFUNCNO: 3
 STRUCTURAL DYNAMIC/GENALPHA:
   BETA: 0.5
   GAMMA: 1
@@ -20,15 +24,17 @@ FLUID DYNAMIC:
   LINEAR_SOLVER: 1
   NONLINITER: Newton
   THETA: 1
+  INITIALFIELD: "field_by_function"
+  STARTFUNCNO: 2
 FLUID DYNAMIC/RESIDUAL-BASED STABILIZATION:
   CHARELELENGTH_PC: "root_of_volume"
 ALE DYNAMIC:
   LINEAR_SOLVER: 1
 FSI DYNAMIC:
   COUPALGO: "iter_stagg_fixed_rel_param"
-  TIMESTEP: 0.1
-  NUMSTEP: 10
-  MAXTIME: 1
+  TIMESTEP: <timestep>
+  NUMSTEP: <number_of_steps>
+  MAXTIME: <end_time>
   RESTARTEVERY: 10
 SOLVER 1:
   SOLVER: "UMFPACK"
@@ -48,18 +54,18 @@ IO/RUNTIME VTK OUTPUT/FLUID:
 MATERIALS:
   - MAT: 1
     MAT_Struct_StVenantKirchhoff:
-      YOUNG: 10000
-      NUE: 0
-      DENS: 1000
+      YOUNG: <structure_young>
+      NUE: <structure_nue>
+      DENS: <structure_dens>
   - MAT: 2
     MAT_fluid:
-      DYNVISCOSITY: 1
-      DENSITY: 1
+      DYNVISCOSITY: <fluid_dynviscosity>
+      DENSITY: <fluid_density>
   - MAT: 3
     MAT_Struct_StVenantKirchhoff:
-      YOUNG: 1
-      NUE: 0
-      DENS: 0
+      YOUNG: <ale_young>
+      NUE: <ale_nue>
+      DENS: <ale_dens>
 CLONING MATERIAL MAP:
   - SRC_FIELD: "fluid"
     SRC_MAT: 2
@@ -67,94 +73,61 @@ CLONING MATERIAL MAP:
     TAR_MAT: 3
 FUNCT1:
   - COMPONENT: 0
-    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "0.05*(1.0-cos(pi*t))"
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<block_displacement_x>"
+FUNCT2:
+  - COMPONENT: 0
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_fluid_velocity_x>"
+  - COMPONENT: 1
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_fluid_velocity_y>"
+  - COMPONENT: 2
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_fluid_pressure>"
+FUNCT3:
+  - COMPONENT: 0
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_structure_displacement_x>"
+  - COMPONENT: 1
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_structure_displacement_y>"
+FUNCT4:
+  - COMPONENT: 0
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_structure_velocity_x>"
+  - COMPONENT: 1
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_structure_velocity_y>"
 DESIGN POINT DIRICH CONDITIONS:
   - E: 1
     NUMDOF: 2
     ONOFF: [1, 1]
-    VAL: [1, 0]
+    VAL: [1, <block_displacement_y>]
     FUNCT: [1, 0]
 DESIGN LINE ALE DIRICH CONDITIONS:
   - E: 3
     NUMDOF: 2
     ONOFF: [1, 1]
-    VAL: [0, 0]
+    VAL: [<ale_wall_displacement_x>, <ale_wall_displacement_y>]
     FUNCT: [0, 0]
 DESIGN FSI COUPLING LINE CONDITIONS:
   - E: 1
     coupling_id: 1
   - E: 2
     coupling_id: 1
+# the structure's initial velocity (FUNCT holds it, a value) on the set of every structure node
+DESIGN SURF INITIAL FIELD CONDITIONS:
+  - E: 1
+    FIELD: "Velocity"
+    FUNCT: 4
 DNODE-NODE TOPOLOGY:
-  - "NODE 1 DNODE 1"
-  - "NODE 2 DNODE 1"
-  - "NODE 5 DNODE 1"
+  # one line per node of each set, "NODE i DNODE k"
+  <dnode_topology>
 DLINE-NODE TOPOLOGY:
-  - "NODE 7 DLINE 1"
-  - "NODE 8 DLINE 1"
-  - "NODE 9 DLINE 1"
-  - "NODE 10 DLINE 2"
-  - "NODE 11 DLINE 2"
-  - "NODE 14 DLINE 2"
-  - "NODE 34 DLINE 3"
-  - "NODE 35 DLINE 3"
-  - "NODE 36 DLINE 3"
+  # one line per node of each set, "NODE i DLINE k"
+  <dline_topology>
+DSURF-NODE TOPOLOGY:
+  # one line per node of each set, "NODE i DSURFACE k"
+  <dsurf_topology>
 NODE COORDS:
-  - "NODE 1 COORD -1.0 -1.0 0.0"
-  - "NODE 2 COORD -1.0  0.0 0.0"
-  - "NODE 3 COORD  0.0  0.0 0.0"
-  - "NODE 4 COORD  0.0 -1.0 0.0"
-  - "NODE 5 COORD -1.0  1.0 0.0"
-  - "NODE 6 COORD  0.0  1.0 0.0"
-  - "NODE 7 COORD  1.0  0.0 0.0"
-  - "NODE 8 COORD  1.0 -1.0 0.0"
-  - "NODE 9 COORD  1.0  1.0 0.0"
-  - "NODE 10 COORD 1.0 -1.0 0.0"
-  - "NODE 11 COORD 1.0  0.0 0.0"
-  - "NODE 12 COORD 1.5 0.0 0.0"
-  - "NODE 13 COORD 1.5 -1.0 0.0"
-  - "NODE 14 COORD 1.0 1.0 0.0"
-  - "NODE 15 COORD 1.5 1.0 0.0"
-  - "NODE 16 COORD 2.0 0.0 0.0"
-  - "NODE 17 COORD 2.0 -1.0 0.0"
-  - "NODE 18 COORD 2.0 1.0 0.0"
-  - "NODE 19 COORD 2.5 0.0 0.0"
-  - "NODE 20 COORD 2.5 -1.0 0.0"
-  - "NODE 21 COORD 2.5 1.0 0.0"
-  - "NODE 22 COORD 3.0 0.0 0.0"
-  - "NODE 23 COORD 3.0 -1.0 0.0"
-  - "NODE 24 COORD 3.0 1.0 0.0"
-  - "NODE 25 COORD 3.5 0.0 0.0"
-  - "NODE 26 COORD 3.5 -1.0 0.0"
-  - "NODE 27 COORD 3.5 1.0 0.0"
-  - "NODE 28 COORD 4.0 0.0 0.0"
-  - "NODE 29 COORD 4.0 -1.0 0.0"
-  - "NODE 30 COORD 4.0 1.0 0.0"
-  - "NODE 31 COORD 4.5 0.0 0.0"
-  - "NODE 32 COORD 4.5 -1.0 0.0"
-  - "NODE 33 COORD 4.5 1.0 0.0"
-  - "NODE 34 COORD 5.0 0.0 0.0"
-  - "NODE 35 COORD 5.0 -1.0 0.0"
-  - "NODE 36 COORD 5.0 1.0 0.0"
+  # one line per node, "NODE i COORD x y z"
+  <node_coordinates>
 STRUCTURE ELEMENTS:
-  - "1 WALL QUAD4 3 2 1 4 MAT 1 KINEM nonlinear EAS none THICK 1.0 STRESS_STRAIN plane_strain GP 2 2"
-  - "2 WALL QUAD4 6 5 2 3 MAT 1 KINEM nonlinear EAS none THICK 1.0 STRESS_STRAIN plane_strain GP 2 2"
-  - "3 WALL QUAD4 7 3 4 8 MAT 1 KINEM nonlinear EAS none THICK 1.0 STRESS_STRAIN plane_strain GP 2 2"
-  - "4 WALL QUAD4 9 6 3 7 MAT 1 KINEM nonlinear EAS none THICK 1.0 STRESS_STRAIN plane_strain GP 2 2"
+  # one line per element, "e WALL QUAD4 n1 n2 n3 n4 MAT 1 KINEM nonlinear EAS none THICK t STRESS_STRAIN plane_strain GP 2 2"
+  <structure_elements>
 FLUID ELEMENTS:
-  - "5 FLUID QUAD4 12 11 10 13 MAT 2 NA ALE"
-  - "6 FLUID QUAD4 15 14 11 12 MAT 2 NA ALE"
-  - "7 FLUID QUAD4 16 12 13 17 MAT 2 NA ALE"
-  - "8 FLUID QUAD4 18 15 12 16 MAT 2 NA ALE"
-  - "9 FLUID QUAD4 19 16 17 20 MAT 2 NA ALE"
-  - "10 FLUID QUAD4 21 18 16 19 MAT 2 NA ALE"
-  - "11 FLUID QUAD4 22 19 20 23 MAT 2 NA ALE"
-  - "12 FLUID QUAD4 24 21 19 22 MAT 2 NA ALE"
-  - "13 FLUID QUAD4 25 22 23 26 MAT 2 NA ALE"
-  - "14 FLUID QUAD4 27 24 22 25 MAT 2 NA ALE"
-  - "15 FLUID QUAD4 28 25 26 29 MAT 2 NA ALE"
-  - "16 FLUID QUAD4 30 27 25 28 MAT 2 NA ALE"
-  - "17 FLUID QUAD4 31 28 29 32 MAT 2 NA ALE"
-  - "18 FLUID QUAD4 33 30 28 31 MAT 2 NA ALE"
-  - "19 FLUID QUAD4 34 31 32 35 MAT 2 NA ALE"
-  - "20 FLUID QUAD4 36 33 31 34 MAT 2 NA ALE"
+  # one line per element, "e FLUID QUAD4 n1 n2 n3 n4 MAT 2 NA ALE"
+  <fluid_elements>

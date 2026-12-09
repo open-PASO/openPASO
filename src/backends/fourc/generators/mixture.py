@@ -48,7 +48,7 @@ class MixtureGenerator(BaseGenerator):
                     "4C_mixture_rule_simple.cpp at "
                     "SimpleMixtureRule::setup(), exit 1, in "
                     "both the under- and over-sum direction. "
-                    "(Verified by execution 2026-08-06; no "
+                    "(Verified by execution; no "
                     "stress is ever evaluated, so the "
                     "predicted artefact of a total exceeding "
                     "the sum of the constituents cannot "
@@ -71,8 +71,7 @@ class MixtureGenerator(BaseGenerator):
                     "4C_mat_anisotropy_extension_default.cpp. "
                     "Supplying FIBER1 per element changes the "
                     "answer, which is the point on a curved "
-                    "geometry. (Verified by execution "
-                    "2026-08-06.)"
+                    "geometry. (Verified by execution.)"
                 ),
                 (
                     "[Numerical] Growth is a property of the "
@@ -93,8 +92,7 @@ class MixtureGenerator(BaseGenerator):
                     "so the rule that a steady solve cannot "
                     "grow is enforced by the input spec rather than "
                     "showing up as a quiet pure-elastic "
-                    "answer. (Verified by execution "
-                    "2026-08-06.)"
+                    "answer. (Verified by execution.)"
                 ),
                 (
                     "[Numerical] A near-incompressible mixture "
@@ -112,8 +110,7 @@ class MixtureGenerator(BaseGenerator):
                     "magnitude or more against the same mesh "
                     "with TECH fbar; compare the two before "
                     "trusting any near-incompressible mixture "
-                    "result. (Verified by execution "
-                    "2026-08-06.)"
+                    "result. (Verified by execution.)"
                 ),
             ],
         }
@@ -124,10 +121,6 @@ class MixtureGenerator(BaseGenerator):
     def get_template(self, variant: str = "mixture_3d") -> str:
         if variant not in ("mixture_3d", "default"):
             raise ValueError(f"Unknown variant {variant!r}")
-        from ..backend import _find_fourc_binary
-        from ..grammar_dialect import dialect_of
         from ..inline_mesh import matched_mixture_3d_input
-        return matched_mixture_3d_input(dialect=dialect_of(_find_fourc_binary()))
+        return matched_mixture_3d_input()
 
-    def validate_parameters(self, params: dict[str, Any]) -> list[str]:
-        return []

@@ -259,12 +259,11 @@ class EHLGenerator(BaseGenerator):
                     "condition outright still runs to "
                     "completion with the contact "
                     "displacement collapsing to ~1e-15. "
-                    "The quoted 'no matching lubrication "
-                    "interface' does not exist in 4C, and "
-                    "neither does the file it was attributed "
-                    "to, 4C_ehl_factory.cpp; check the "
-                    "condition pair by hand. (Corrected by "
-                    "execution 2026-08-06.)"
+                    "There is no message 'no matching "
+                    "lubrication interface' in 4C, and "
+                    "no file 4C_ehl_factory.cpp; check "
+                    "the "
+                    "condition pair by hand. (Verified by execution.)"
                 ),
                 (
                     "[Numerical] The minimum-film-height "
@@ -278,8 +277,7 @@ class EHLGenerator(BaseGenerator):
                     "pressure that are simply wrong. Set "
                     "GAP_OFFSET to a physical h_min and "
                     "compare the two runs; near-contact will "
-                    "not announce itself. (Corrected by "
-                    "execution 2026-08-06.)"
+                    "not announce itself. (Verified by execution.)"
                 ),
                 (
                     "[Numerical] EHL is HIGHLY nonlinear "
@@ -305,8 +303,7 @@ class EHLGenerator(BaseGenerator):
                     "DYNAMIC/COUPALGO is ehl_IterStagg, "
                     "while the default is ehl_Monolithic — "
                     "adding them to a monolithic run is "
-                    "accepted and inert. (Corrected by "
-                    "execution 2026-08-06.)"
+                    "accepted and inert. (Verified by execution.)"
                 ),
                 (
                     "[Numerical] Pressure-dependent "
@@ -324,8 +321,7 @@ class EHLGenerator(BaseGenerator):
                     "marker is the ABSENCE of a 'Checking "
                     "results of' line rather than any 'Newton "
                     "diverged' message. Bisect alpha on that "
-                    "marker. (Corrected by execution "
-                    "2026-08-06.)"
+                    "marker. (Verified by execution.)"
                 ),
                 (
                     "[Input] The structural load driving the "
@@ -342,8 +338,7 @@ class EHLGenerator(BaseGenerator):
                     "displacement collapses to exactly zero "
                     "and the contact-pressure profile is "
                     "wrong. Compare against Hertzian to "
-                    "verify face selection. (Corrected by "
-                    "execution 2026-08-06.)"
+                    "verify face selection. (Verified by execution.)"
                 ),
                 (
                     "[Numerical] For TRANSIENT EHL the "
@@ -361,8 +356,7 @@ class EHLGenerator(BaseGenerator):
                     "field is built. ADD_SQUEEZE_TERM needs "
                     "the height rate, so it requires the EHL "
                     "height field; a function-prescribed "
-                    "height cannot supply it. (Corrected by "
-                    "execution 2026-08-06.)"
+                    "height cannot supply it. (Verified by execution.)"
                 ),
                 (
                     "[Input] Units must be consistent: "
@@ -385,7 +379,7 @@ class EHLGenerator(BaseGenerator):
                     "Non-dimensionalising pressure by "
                     "p_Hertz and length by the contact "
                     "half-width is the real remedy. "
-                    "(Corrected by execution 2026-08-06.)"
+                    "(Verified by execution.)"
                 ),
                 (
                     "[Input] Do NOT put IO/RUNTIME VTK "
@@ -405,8 +399,7 @@ class EHLGenerator(BaseGenerator):
                     "the identical abort repeats. Drop the "
                     "IO/RUNTIME VTK OUTPUT/STRUCTURE section; "
                     "the plain IO/RUNTIME VTK OUTPUT section "
-                    "is fine. (Verified by execution "
-                    "2026-08-07.)"
+                    "is fine. (Verified by execution.)"
                 ),
             ],
             "typical_experiments": [
@@ -580,13 +573,13 @@ class EHLGenerator(BaseGenerator):
 
             # == Boundary Conditions ===========================================
 
-            # Structure: fixed bottom
+            # Structure: held bottom (its displacement prescribed)
             DESIGN SURF DIRICH CONDITIONS:
               - E: <structure_fixed_face_id>
                 ENTITY_TYPE: node_set_id
                 NUMDOF: 3
                 ONOFF: [1, 1, 1]
-                VAL: [0.0, 0.0, 0.0]
+                VAL: [<structure_fixed_displacement_x>, <structure_fixed_displacement_y>, <structure_fixed_displacement_z>]
                 FUNCT: [0, 0, 0]
 
             # Lubrication: pressure BCs.  There is no lubrication-specific
@@ -655,100 +648,3 @@ class EHLGenerator(BaseGenerator):
 
     # -- Validation --------------------------------------------------------
 
-    def validate_parameters(self, params: dict[str, Any]) -> list[str]:
-        issues: list[str] = []
-
-        # Check lubricant viscosity.  It belongs to the lubrication-law
-        # material (VISCOSITY / ABSViscosity), NOT to MAT_lubrication.
-        if params.get("DYNVISCOSITY") is not None:
-            issues.append(
-                "DYNVISCOSITY is not a lubrication parameter. Put the "
-                "viscosity on MAT_lubrication_law_constant as VISCOSITY "
-                "(or on MAT_lubrication_law_barus/_roeland as "
-                "ABSViscosity) and point MAT_lubrication/LUBRICATIONLAWID "
-                "at it."
-            )
-        for key in ("VISCOSITY", "ABSViscosity"):
-            viscosity = params.get(key)
-            if viscosity is not None:
-                try:
-                    mu = float(viscosity)
-                    if mu <= 0:
-                        issues.append(f"{key} must be > 0, got {mu}.")
-                except (TypeError, ValueError):
-                    issues.append(
-                        f"{key} must be a positive number, "
-                        f"got {viscosity!r}."
-                    )
-
-        # Check lubricant density
-        density = params.get("DENSITY") or params.get("lubricant_density")
-        if density is not None:
-            try:
-                rho = float(density)
-                if rho <= 0:
-                    issues.append(
-                        f"Lubricant DENSITY must be > 0, got {rho}."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"DENSITY must be a positive number, got {density!r}."
-                )
-
-        # Check Young's modulus
-        young = params.get("YOUNG")
-        if young is not None:
-            try:
-                e = float(young)
-                if e <= 0:
-                    issues.append(f"YOUNG must be > 0, got {e}.")
-            except (TypeError, ValueError):
-                issues.append(
-                    f"YOUNG must be a positive number, got {young!r}."
-                )
-
-        # Check Poisson's ratio
-        nue = params.get("NUE")
-        if nue is not None:
-            try:
-                nu = float(nue)
-                if nu < 0 or nu >= 0.5:
-                    issues.append(
-                        f"NUE must be in [0, 0.5), got {nu}."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"NUE must be a number in [0, 0.5), got {nue!r}."
-                )
-
-        # Keys that do not exist in LUBRICATION DYNAMIC
-        if params.get("SURFACE_VELOCITY") is not None:
-            issues.append(
-                "SURFACE_VELOCITY is not a LUBRICATION DYNAMIC key. In an "
-                "EHL run the sliding velocity comes from the mortar "
-                "coupling, not from an input key."
-            )
-        if params.get("SOLVERTYPE") is not None:
-            issues.append(
-                "SOLVERTYPE is not a LUBRICATION DYNAMIC key. The Reynolds "
-                "problem always uses the implicit Newton loop; tune it with "
-                "CONVTOL / ITEMAX."
-            )
-        if params.get("FILM_HEIGHT_FROM") is not None:
-            issues.append(
-                "FILM_HEIGHT_FROM does not exist. The EHL film height is "
-                "the mortar contact gap, declared with the Slave/Master "
-                "pair in DESIGN SURF EHL MORTAR COUPLING CONDITIONS 3D."
-            )
-
-        # Check coupling algorithm (case sensitive, exactly two values)
-        coupalgo = params.get("COUPALGO")
-        if coupalgo is not None and coupalgo not in (
-            "ehl_Monolithic", "ehl_IterStagg",
-        ):
-            issues.append(
-                f"EHL COUPALGO must be 'ehl_Monolithic' or "
-                f"'ehl_IterStagg' (case sensitive), got {coupalgo!r}."
-            )
-
-        return issues

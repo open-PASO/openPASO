@@ -3,21 +3,31 @@
 from ._common import output_idioms
 
 
+from ..._placeholders import as_float, is_placeholder, markup_value as _v, setting
+
+
 def _hypersonic_circle_2d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values for
-    your specific problem.
+    """FORMAT TEMPLATE — every problem value is a <name> placeholder unless
+    params give it; determine each one for your specific problem.
 
     Hypersonic argon over a 2d circle, with a diffuse wall, a surface
     energy-flux tally and Knudsen-driven grid adaptation.
     """
-    vstream = params.get("vstream", 2634.1)
-    t_free = params.get("t_free", 200.0)
-    t_wall = params.get("t_wall", 500.0)
-    nrho = params.get("nrho", 4.247e19)
-    fnum = params.get("fnum", 7.0e14)
-    dt = params.get("dt", 3.5e-7)
-    nsteps = params.get("nsteps", 600)
-    nevery = params.get("nevery", 200)
+    vstream = _v(params, "vstream")
+    t_free = _v(params, "t_free")
+    t_wall = _v(params, "t_wall")
+    nrho = _v(params, "nrho")
+    fnum = _v(params, "fnum")
+    dt = _v(params, "dt")
+    nsteps = _v(params, "nsteps")
+    # setting (not a problem value): the averaging, adaptation and output interval; the Kn thresholds 2.0 4.5
+    # of the adaptation in the text are settings too
+    nevery = setting(params, "nevery", 200)
+    xlo, xhi, ylo, yhi = _v(params, "xlo"), _v(params, "xhi"), _v(params, "ylo"), _v(params, "yhi")   # the box
+    nx, ny = _v(params, "nx"), _v(params, "ny")
+    acc = _v(params, "acc")                              # the wall accommodation
+    vstream_y = _v(params, "vstream_y")                  # the inflow's y velocity (z: the 2d plane reduction)
+    u_wall_x, u_wall_y = _v(params, "u_wall_x"), _v(params, "u_wall_y")   # the body wall's velocity (diffuse 'translate')
     return f"""\
 # Hypersonic argon over a 2d circle with Kn-driven grid adaptation - SPARTA
 seed             12345
@@ -26,14 +36,14 @@ global           nrho {nrho} fnum {fnum} gridcut 0.01
 timestep         {dt}
 # xlo/xhi outflow, ylo reflecting (symmetry line), yhi outflow, z periodic
 boundary         o ro p
-create_box       -0.2 0.65 0.0 0.4 -0.5 0.5
-create_grid      30 15 1 block * * *
+create_box       {xlo} {xhi} {ylo} {yhi} -0.5 0.5
+create_grid      {nx} {ny} 1 block * * *
 species          ar.species Ar
-mixture          all vstream {vstream} 0.0 0.0 temp {t_free}
+mixture          all vstream {vstream} {vstream_y} 0.0 temp {t_free}
 collide          vss all ar.vss
 collide_modify   vremax 1000 yes
 read_surf        circle.surf group 1
-surf_collide     wall diffuse {t_wall} 1.0
+surf_collide     wall diffuse {t_wall} {acc} translate {u_wall_x} {u_wall_y} 0.0
 surf_modify      1 collide wall
 fix              in emit/face all xlo
 create_particles all n 0
@@ -79,44 +89,30 @@ KNOWLEDGE = {
         "output_idioms": output_idioms("per-surf tally idiom", "per-grid tally idiom"),
         "pitfalls": [
             "[Setup] 'fix emit/face' cannot inject through a PERIODIC face. "
-            "The inflow face must not be declared periodic ('p') in the "
-            "'boundary' command ('o', 'r' and 's' faces are accepted), and "
-            "this is checked only when a run starts, not when the fix is "
+            "The inflow face must be declared 'o' (outflow) or a surface in "
+            "the 'boundary' command, and this is checked only when the fix is "
             "defined, so it fires late in a long deck. "
             "Signal: 'ERROR: Cannot use fix emit/face on periodic boundary "
-            "(../fix_emit_face.cpp:182)' (SPARTA 24Sep2025; 27Aug2026 raises "
-            "it from line 183).",
+            "(../fix_emit_face.cpp:182)'.",
 
-            "[Physics] Emitting on ONE face of a box whose other faces are "
-            "outflow need not hold the domain at the freestream density: "
-            "particles leave through the outflow faces while only one face "
-            "injects, and the particle count can settle below the seeded "
-            "count, silently — the flow you are sampling is then thinner "
-            "than the freestream you specified. How far below depends on the "
-            "case. A seeded 2d nitrogen channel at 300 K emitting on xlo "
-            "alone settles lower the slower the stream: about 53 % of the "
-            "seeded count at 300 m/s, about 87 % at 1000 m/s. This module's "
-            "own default deck holds its count (18416 particles at step 0, "
-            "18070 at step 400, 19462 at step 600). "
-            "Signal: NOT that the Np column keeps falling — an earlier "
-            "wording said it 'decreases monotonically over the run instead of "
-            "levelling off' and told you to drive the case to steady state and "
-            "check Np has flattened. Executed, it DOES flatten, so that check "
-            "passes on the broken deck. Compare instead against an otherwise "
-            "identical deck that emits on every inflow face: in the 300 m/s "
-            "channel that one holds about 92 % of the seeded count against "
-            "53 %, and this module's default deck emitting on xlo and yhi "
-            "reaches 19950 at step 600 against 19462. A plateau well below the "
-            "density you asked for is the symptom, not the absence of a "
-            "plateau.",
+            "[Physics] An emit face does NOT hold the domain at the freestream "
+            "density. In a box whose other faces are outflow, particles leave "
+            "faster than one face injects and the particle count falls, "
+            "silently, for the whole run — the flow you are sampling is "
+            "thinner than the freestream you specified. "
+            "Signal: NOT that the Np column keeps falling — it does not decrease monotonically over the run instead of levelling off, so driving the case to steady state and checking that Np has flattened does not find it. Executed, it DOES flatten, at a bit under "
+            "60 % of the seeded count, so that check passes on the broken "
+            "deck. Compare instead against an otherwise identical deck that "
+            "emits on every inflow face: that one holds the seeded count to "
+            "within a couple of percent. A plateau well below the density you "
+            "asked for is the symptom, not the absence of a plateau.",
 
             "[Physics] Surface heat flux and pressure need statistical steady "
             "state, which for a hypersonic case is several flow-through times. "
             "Sampling the first stats block gives a wrong number while the run "
             "looks entirely healthy — rc = 0, no error, no warning, for the "
             "whole transient. "
-            "How wrong: a QUARTER, not a factor of several. An earlier wording "
-            "said 'wrong by a large factor'; measured on a Mach-5 argon "
+            "How wrong: a QUARTER, not a factor of several. It is not 'wrong by a large factor': measured on a Mach-5 argon "
             "cylinder with 'compute surf all all etot' through a fix ave/surf, "
             "the first 200-step window came out 1.26 times the converged "
             "plateau, reproducibly on two seeds. Told to look for a large "
@@ -158,17 +154,14 @@ KNOWLEDGE = {
             "same Nevery of 30 driven by the per-grid COMPUTE instead runs to "
             "completion, which is the whole difference this entry is about. "
             "Signal: the adapt's OWN complaint is 'ERROR: Fix for adapt not "
-            "computed at compatible time (../adapt_grid.cpp:502)' — that is the "
-            "one this entry is about, and an earlier wording omitted it. The "
+            "computed at compatible time (../adapt_grid.cpp:502)' — that is the one this entry is about. The "
             "other two fire when something else reads the fix: 'ERROR: Fix used "
             "in compute reduce not computed at compatible time "
-            "(../compute_reduce.cpp:805)' (line 809 in 27Aug2026) and 'ERROR: Stats and fix not "
-            "computed at compatible times (../stats.cpp:203)' (line 209 in 27Aug2026), the latter only "
+            "(../compute_reduce.cpp:805)' and 'ERROR: Stats and fix not "
+            "computed at compatible times (../stats.cpp:203)', the latter only "
             "for a fix producing a global scalar such as fix ave/time; a "
             "per-grid fix in stats_style gives 'ERROR: Stats fix does not "
-            "compute scalar (../stats.cpp:705)' (line 814 in 27Aug2026) instead. An earlier wording "
-            "said all three abort 'mid-run, right after the step-0 stats "
-            "line'; only the compute reduce one does. The adapt's own abort "
+            "compute scalar (../stats.cpp:705)' instead. Not all three abort mid-run, right after the step-0 stats line; only the compute reduce one does. The adapt's own abort "
             "and the stats one happen at setup, before any stats row is "
             "printed.",
 
@@ -196,9 +189,9 @@ KNOWLEDGE = {
             "Signal: 'ERROR: Illegal compute boundary command "
             "(../compute_boundary.cpp:64)' when a group ID is passed, and "
             "'ERROR: Fix ave/time compute does not calculate a scalar "
-            "(../fix_ave_time.cpp:137)' (line 140 in 27Aug2026) when 'mode vector' is missing — the "
+            "(../fix_ave_time.cpp:137)' when 'mode vector' is missing — the "
             "same message a per-grid compute produces there, so it does not by "
-            "itself tell you which mistake you made. (Verified 2026-08-07)",
+            "itself tell you which mistake you made. (Verified)",
 
             "[Output] 'fix <F> ave/time Nevery Nrepeat Nfreq ...' enforces two "
             "constraints that a reader cannot tell apart from the message: "
@@ -211,8 +204,8 @@ KNOWLEDGE = {
             "averages five samples out of the final fifty steps of every "
             "thousand and ignores the other 950. "
             "Signal: 'ERROR: Illegal fix ave/time command "
-            "(../fix_ave_time.cpp:129)' (line 132 in 27Aug2026) for either violation. Widen the window "
-            "with Nrepeat, not with Nfreq. (Verified 2026-08-07)",
+            "(../fix_ave_time.cpp:129)' for either violation. Widen the window "
+            "with Nrepeat, not with Nfreq. (Verified)",
 
 "[Output] A fix's output can only be printed on steps where the "
             "fix has fresh data, and SPARTA checks this the STRICT way: "
@@ -224,15 +217,11 @@ KNOWLEDGE = {
             "at the start of the run, after setup has printed, so a deck can "
             "look healthy for several screens before it stops. "
             "Signal: 'ERROR: Stats and fix not computed at compatible times "
-            "(../stats.cpp:203)' (SPARTA 24Sep2025; line 209 in 27Aug2026), "
-            "and from the reduce path 'ERROR: Fix used in "
+            "(../stats.cpp:203)', and from the reduce path 'ERROR: Fix used in "
             "compute reduce not computed at compatible time', which "
             "compute_reduce.cpp raises from three different call sites (lines "
-            "778, 805 and 832 in SPARTA 24Sep2025; 782, 809 and 836 in "
-            "27Aug2026) for a per-particle, a per-grid and a per-surf "
-            "fix input (a global fix is refused earlier with 'Compute reduce "
-            "fix calculates global values') — "
-            "so match the text, not the line. (Verified 2026-08-07)",
+            "778, 805 and 832) for a global, a per-grid and a per-surf input — "
+            "so match the text, not the line. (Verified)",
 
 "[Output] The FIRST stats row of a run prints every f_<ID> of a "
             "fix ave/* as a literal 0, because no averaging window has closed "
@@ -244,7 +233,7 @@ KNOWLEDGE = {
             "jumps to a physical value on the first row at or after Nfreq. "
             "Discard the first row; if you need a time series on disk instead "
             "of in the table, add 'file <name>' to the fix ave/time line, "
-            "which writes one row per Nfreq step. (Verified 2026-08-07)",
+            "which writes one row per Nfreq step. (Verified)",
         ],
     },
 }

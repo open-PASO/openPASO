@@ -46,7 +46,7 @@ class ConstraintGenerator(BaseGenerator):
                     "'PROC 0 ERROR' line and no mention of rank or singularity anywhere in "
                     "the log. Check rank(C) = n_constraints before the run; there is nothing "
                     "to diagnose after it. The wording 'zero pivot in Schur complement' does "
-                    "not exist in 4C or in Trilinos. (Executed 2026-08-06.) "
+                    "not exist in 4C or in Trilinos. (Executed.) "
                 ),
                 (
                     "[Numerical] For a penalty-enforced coupling constraint the penalty "
@@ -61,7 +61,7 @@ class ConstraintGenerator(BaseGenerator):
                     "multiple of the stiffness diagonal as a safe default -- bracket it by "
                     "bisection from the value a working deck uses, or switch to "
                     "CONSTRAINT_ENFORCEMENT lagrange_multiplier for exact enforcement. "
-                    "(Executed 2026-08-06.) "
+                    "(Executed.) "
                 ),
                 (
                     "[Numerical] Mortar coupling needs its interface integration configured, "
@@ -73,8 +73,7 @@ class ConstraintGenerator(BaseGenerator):
                     "4C_contact_meshtying_strategy_factory.cpp. Switching INTTYPE to Segments "
                     "does not make the key inert -- it is reinterpreted as a triangle rule "
                     "and the run dies later with 'unknown tri gauss rule' from "
-                    "4C_mortar_integrator.cpp, so change the two together. (Executed "
-                    "2026-08-06.) "
+                    "4C_mortar_integrator.cpp, so change the two together. (Executed.) "
                 ),
                 (
                     "[Input] Periodic BCs: master and slave surfaces must MATCH "
@@ -89,7 +88,7 @@ class ConstraintGenerator(BaseGenerator):
                     "slave has its own limit: ANGLE on an xy pair gives 'Rotation of slave "
                     "plane only implemented for xz and yz planes'. Verify max|x_slave - "
                     "x_master + L*e_per| yourself; a clean pairing banner is not evidence "
-                    "that the surfaces match. (Executed 2026-08-06.) "
+                    "that the surfaces match. (Executed.) "
                 ),
             ],
         }
@@ -103,5 +102,3 @@ class ConstraintGenerator(BaseGenerator):
         from ..inline_mesh import matched_constraint_3d_input
         return matched_constraint_3d_input()
 
-    def validate_parameters(self, params: dict[str, Any]) -> list[str]:
-        return []

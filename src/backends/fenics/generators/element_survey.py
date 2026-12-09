@@ -37,19 +37,23 @@ WHAT THE RUN FOUND
     whole boundary and cannot represent a constant: 6.239e-01, and its total
     mass is 0.289 where a partition of unity would give the domain measure
     1.0 exactly. It is an enrichment, not a space.
-  * basix.ElementFamily.DPC must be created with discontinuous=True and,
-    for degree > 0, an explicit DPCVariant; with the defaults create_element
-    raises.
+  * basix.ElementFamily.DPC must be created with discontinuous=True and an
+    explicit DPCVariant; with the defaults create_element raises.
   * basix's embedded_subdegree does NOT answer "does this space contain the
     constants" -- measured directly against basix, it is -1 for Hermite,
     Regge and HHJ, all three of which reproduce a constant at roundoff, and
     also -1 for bubble, which genuinely cannot.
 """
 
+# The survey's PASS/FAIL bounds are derived (batch 10G item 4), no number of its own: an exact identity holds
+# within the rounding bound of the sums it compares, REL_FLOOR x the magnitudes they add (Higham 2002, eq. 3.5,
+# with openPASO's stated floating-point zero REL_FLOOR = tools/interface_stats.REL_FLOOR in place of gamma_n);
+# a value obtained by solving with a matrix carries its 2-norm condition number (Higham 2002, Thm 7.2); a
+# Cholesky pivot counts as positive above the rounding bound of the sum that computed it. Its probe meshes and
+# test problems are the survey's design, not a problem to copy.
 _SURVEY_PY = r'''"""basix element survey, run THROUGH dolfinx: every family this install declares.
 
-THIS SCRIPT CALLS FEniCSx. An earlier version built each mass matrix itself
-with numpy and never imported dolfinx, which made it a hand-rolled stand-in for
+THIS SCRIPT CALLS FEniCSx. A mass matrix built with numpy, never importing dolfinx, would be a hand-rolled stand-in for
 the code it claims to describe -- the exact pattern openPASO forbids. It now
 assembles through dolfinx.fem and interpolates through dolfinx.fem.Function, so
 what it reports is what FEniCSx does, not what a second implementation does.
@@ -94,6 +98,13 @@ from dolfinx import fem, mesh
 
 import math
 MUTATE = os.environ.get("BASIX_SURVEY_MUTATE", "") == "1"
+# THE BOUNDS ARE DERIVED. A value computed as a sum is exact within the rounding bound of that sum,
+# REL_FLOOR x the magnitudes it adds (Higham 2002, Accuracy and Stability of Numerical Algorithms, eq. 3.5,
+# with openPASO's stated floating-point zero REL_FLOOR in place of gamma_n); a field obtained by solving with a
+# mass matrix M (backward error REL_FLOOR) is off by at most REL_FLOOR x cond_2(M) times its L2 norm (the solve's
+# error in the M-norm, Higham 2002, sec. 7.1-7.2), so its identity holds within REL_FLOOR (cond_2(M) + 1) times
+# the magnitudes compared.
+REL_FLOOR = 1e-14
 
 tri = mesh.create_unit_square(MPI.COMM_WORLD, 3, 3, mesh.CellType.triangle)
 quad = mesh.create_unit_square(MPI.COMM_WORLD, 3, 3, mesh.CellType.quadrilateral)
@@ -133,13 +144,15 @@ ENTRIES = [
 
 def cholesky_min_pivot(A):
     """Succeeds iff A is SPD. A CHECK on the matrix dolfinx assembled; it
-    solves nothing and stands in for nothing."""
+    solves nothing and stands in for nothing. A pivot d = A_kk - sum_s L_ks^2
+    counts as positive only above the rounding bound of that sum,
+    REL_FLOOR x (A_kk + sum_s L_ks^2) (Higham 2002, eq. 3.5)."""
     A = np.array(A, dtype=float, copy=True)
     n = A.shape[0]
     mp = np.inf
     for k in range(n):
         d = A[k, k] - A[k, :k] @ A[k, :k]
-        if not np.isfinite(d) or d <= 0:
+        if not np.isfinite(d) or d <= REL_FLOOR * (abs(A[k, k]) + A[k, :k] @ A[k, :k]):
             return None, d
         mp = min(mp, d)
         A[k, k] = np.sqrt(d)
@@ -192,12 +205,21 @@ for label, fam, msh, cell, deg, lv, dv, disc, wants_const in ENTRIES:
             d = f - ufl.as_matrix([[target] * f.ufl_shape[1]] * f.ufl_shape[0])
             expr = ufl.inner(d, d) * ufl.dx
         err = float(np.sqrt(abs(fem.assemble_scalar(fem.form(expr)))))
+        # the magnitudes the error integral compares: ||Pi(c)||_L2 + ||c||_L2 (c the constant judged against)
+        if bs == 1:
+            tgt = target
+        elif c is not None:
+            tgt = ufl.as_vector([target] * bs)
+        else:
+            tgt = ufl.as_matrix([[target] * f.ufl_shape[1]] * f.ufl_shape[0])
+        scale = (math.sqrt(abs(fem.assemble_scalar(fem.form(ufl.inner(f, f) * ufl.dx))))
+                 + math.sqrt(abs(fem.assemble_scalar(fem.form(ufl.inner(tgt, tgt) * ufl.dx(domain=msh))))))
+        tol = REL_FLOOR * scale
 
-        # One VERDICT line per independent reference, in the coverage harness's
-        # grammar (scripts/coverage_harness/definitions.py).
+        # One VERDICT line per independent reference (VERDICT <code> <entry> <kind> ref=<v> got=<v> tol=<v> [tol_from=<source>] PASS|FAIL).
         if wants_const:
-            print("VERDICT fenics %s exact_identity ref=0.000000e+00 got=%.6e tol=1.000000e-10 %s"
-                  % (label, err, "PASS" if err <= 1e-10 else "FAIL"), flush=True)
+            print("VERDICT fenics %s exact_identity ref=0.000000e+00 got=%.6e tol=%.6e %s"
+                  % (label, err, tol, "PASS" if err <= tol else "FAIL"), flush=True)
         elif label == "bubble":
             # The interpolant sets the single bubble dof to 1, so the field is
             # b = 27 l1 l2 l3 on every cell and ||b - 1||^2 = sum_T (int b^2 - 2 int b)
@@ -205,9 +227,11 @@ for label, fam, msh, cell, deg, lv, dv, disc, wants_const in ENTRIES:
             # 27 * (2/5!) |T| by Dirichlet's formula, |Omega| = 1: a closed form the
             # run never saw. The mass-form quadrature is exact to degree 6.
             ref = math.sqrt(729.0 * 8.0 / 40320.0 * 2.0 - 2.0 * 27.0 * 2.0 / 120.0 + 1.0)
-            print("VERDICT fenics %s closed_form ref=%.6e got=%.6e tol=1.000000e-10 "
-                  "tol_from=Dirichlet_integral_of_27*l1*l2*l3_on_the_unit_square;quadrature_exact_to_degree_6 %s"
-                  % (label, ref, err, "PASS" if abs(err - ref) <= 1e-10 else "FAIL"), flush=True)
+            tol_cf = REL_FLOOR * (err + ref)      # the rounding bound of the two values compared
+            print("VERDICT fenics %s closed_form ref=%.6e got=%.6e tol=%.6e "
+                  "tol_from=Dirichlet_integral_of_27*l1*l2*l3_on_the_unit_square;quadrature_exact_to_degree_6;"
+                  "rounding_bound_REL_FLOOR*(got+ref) %s"
+                  % (label, ref, err, tol_cf, "PASS" if abs(err - ref) <= tol_cf else "FAIL"), flush=True)
         elif label == "Hermite":
             # Hermite must be PROJECTED, not interpolated: solve M c = (1, phi_i)
             # with the assembled mass matrix and measure the projection's error.
@@ -215,12 +239,16 @@ for label, fam, msh, cell, deg, lv, dv, disc, wants_const in ENTRIES:
             g = fem.Function(V)
             g.x.array[:] = np.linalg.solve(M, np.asarray(bvec.array))
             perr = float(np.sqrt(abs(fem.assemble_scalar(fem.form((g - target) ** 2 * ufl.dx)))))
-            print("VERDICT fenics %s exact_identity ref=0.000000e+00 got=%.6e tol=1.000000e-10 %s"
-                  % (label, perr, "PASS" if perr <= 1e-10 else "FAIL"), flush=True)
+            # a projection solved with M: the rounding bound of the compared fields, (cond_2(M) + 1) times
+            tol_p = REL_FLOOR * (float(np.linalg.cond(M)) + 1.0) * (
+                math.sqrt(abs(fem.assemble_scalar(fem.form(g * g * ufl.dx))))
+                + math.sqrt(abs(fem.assemble_scalar(fem.form(target * target * ufl.dx(domain=msh))))))
+            print("VERDICT fenics %s exact_identity ref=0.000000e+00 got=%.6e tol=%.6e %s"
+                  % (label, perr, tol_p, "PASS" if perr <= tol_p else "FAIL"), flush=True)
             print("     %-12s L2 projection of the constant: %.3e (interpolation gives %.3e)"
                   % (label, perr, err), flush=True)
 
-        got_const = err < 1e-10
+        got_const = err <= tol
         if got_const != wants_const:
             print("FAIL %-12s dofs=%-4d expected reproduce_constant=%s but "
                   "measured L2|Pi(1)-1| = %.3e"
@@ -289,12 +317,10 @@ PITFALLS = [
     "the boundary data. Add it to another element rather than using it alone.",
 
     "[api] basix.ElementFamily.DPC must be created with discontinuous=True "
-    "and, for degree > 0, an explicit DPCVariant. create_element(DPC, "
-    "quadrilateral, 1) with the defaults raises rather than returning a "
-    "discontinuous element. Signal: RuntimeError 'Cannot create a continuous "
-    "DPC element.' from create_element; with discontinuous=True but no "
-    "variant it is 'DPC elements of degree > 0 need to be given a variant.'. "
-    "Both come at element construction, not at solve time.",
+    "and an explicit DPCVariant. create_element(DPC, quadrilateral, 1) with "
+    "the default unset variant raises rather than returning a discontinuous "
+    "element. Signal: a RuntimeError from create_element naming the variant, "
+    "at element construction and not at solve time.",
 
     "[api] basix's embedded_subdegree does NOT tell you whether a space "
     "contains the constants. Measured on this install it is -1 for Hermite, "

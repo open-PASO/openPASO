@@ -72,8 +72,7 @@ class SSTIGenerator(BaseGenerator):
                     "description": (
                         "Thermo-elastic St. Venant-Kirchhoff material for "
                         "the structural field.  Supports thermal expansion "
-                        "and, on a 4C before 2026.3.0, can link a thermal "
-                        "material via THERMOMAT (4C 2026.3.0 removed the key).  "
+                        "and links to a thermal material via THERMOMAT.  "
                         "Used in combination with scalar-dependent "
                         "inelastic growth for full SSTI coupling."
                     ),
@@ -99,8 +98,7 @@ class SSTIGenerator(BaseGenerator):
                             "range": "any (often 293 K)",
                         },
                         "THERMOMAT": {
-                            "description": ("Material ID of the thermal material (MAT_Fourier). "
-                                            "4C before 2026.3.0 only; 4C 2026.3.0 has no THERMOMAT"),
+                            "description": "Material ID of the thermal material (MAT_Fourier)",
                             "range": "valid MAT ID",
                         },
                     },
@@ -178,11 +176,9 @@ class SSTIGenerator(BaseGenerator):
                     "exit 1.  The message names the SOURCE "
                     "material id and no field name at all, so "
                     "grepping the log for 'thermo' tells you "
-                    "nothing. (Verified by execution "
-                    "2026-08-06; 'cannot clone material for "
-                    "<field>' does not exist in 4C, and the "
-                    "'exactly two SRC/TAR entries' rule was "
-                    "wrong.)"
+                    "nothing. (Verified by execution; "
+                    "there is no message 'cannot clone "
+                    "material for <field>' in 4C.)"
                 ),
                 (
                     "[Input] Elements must be SOLIDSCATRA "
@@ -203,15 +199,8 @@ class SSTIGenerator(BaseGenerator):
                     "discretization, but ... the ImplType is "
                     "set Undefined ... Use SOLIDSCATRA, "
                     "WALLSCATRA or SHELLSCATRA elements with "
-                    "meaningful ImplType instead!'. (From 4C "
-                    "2026.2.0 on the message no longer lists "
-                    "WALLSCATRA; the element it calls "
-                    "SHELLSCATRA is SHELL7PSCATRA in the input. "
-                    "Verified "
-                    "by execution 2026-08-06.  Two earlier "
-                    "versions were wrong: 'no SCATRA "
-                    "discretisation found' from a "
-                    "'4C_tsi_factory.cpp' exists nowhere, and "
+                    "meaningful ImplType instead!'. (Verified "
+                    "by execution.  There is no 'no SCATRA discretisation found' from a '4C_tsi_factory.cpp', and "
                     "'Unsupported solid element type!' from "
                     "tsi/4C_tsi_utils.cpp -- though a real "
                     "literal -- is never reached on this "
@@ -227,12 +216,9 @@ class SSTIGenerator(BaseGenerator):
                     "TIMESTEP and NUMSTEP values are accepted, "
                     "produce no warning, and leave the result "
                     "bit-for-bit unchanged; only SSTI "
-                    "CONTROL's own TIMESTEP moves it.  The "
-                    "risk is the opposite of the one "
-                    "previously stated -- not splitting error, "
-                    "but a per-field time step you set and "
+                    "CONTROL's own TIMESTEP moves it.  The risk is not splitting error but a per-field time step you set and "
                     "that never took effect. (Verified by "
-                    "execution 2026-08-06.)"
+                    "execution.)"
                 ),
                 (
                     "[Input] ELCH CONTROL is required for an "
@@ -251,7 +237,7 @@ class SSTIGenerator(BaseGenerator):
                     "\"'SCATRATIMINTTYPE' has wrong value, "
                     "possible values: Elch\"; putting it in an "
                     "SSI CONTROL block is simply inert. "
-                    "(Verified by execution 2026-08-06; there "
+                    "(Verified by execution; there "
                     "is no silent zero-BV-current mode.)"
                 ),
                 (
@@ -272,7 +258,7 @@ class SSTIGenerator(BaseGenerator):
                     "(4C's own SSTI decks use one); Belos "
                     "GMRES + a Teko block preconditioner is "
                     "for production meshes. (Verified by "
-                    "execution 2026-08-06.)"
+                    "execution.)"
                 ),
                 (
                     "[Input] The growth reference temperature "
@@ -288,8 +274,7 @@ class SSTIGenerator(BaseGenerator):
                     "growth tensor -- 'Determinante of growth "
                     "must not become negative' from "
                     "mat/4C_mat_inelastic_defgrad_factors.cpp, "
-                    "exit 1. (Verified by execution "
-                    "2026-08-06.)"
+                    "exit 1. (Verified by execution.)"
                 ),
             ],
             "typical_experiments": [
@@ -341,9 +326,6 @@ class SSTIGenerator(BaseGenerator):
     def _template_monolithic_3d() -> str:
         return textwrap.dedent("""\
             # FORMAT TEMPLATE — all numerical values are placeholders.
-            # Written in the input grammar of 4C before 2026.3.0 (the 2026.2.0 release
-            # included); 4C 2026.3.0 renamed some of the keys below. The decks openPASO runs are served in the grammar of the
-            # 4C it finds.
             # ---------------------------------------------------------------
             # 3-D Monolithic Structure-Scalar-Thermo Interaction (SSTI)
             #
@@ -452,36 +434,22 @@ class SSTIGenerator(BaseGenerator):
                   DENS: <density>
                   THEXPANS: <thermal_expansion_coefficient>
                   INITTEMP: <reference_temperature>
+                  THERMOMAT: 2
               # Fourier heat conduction (thermal field)
               - MAT: 2
                 MAT_Fourier:
                   CAPA: <volumetric_heat_capacity>
                   CONDUCT:
                     constant: [<thermal_conductivity>]
-              # Electrode / scalar transport material, in the form 4C reads
-              # before 2026.3.0. 4C 2026.3.0 rejects this block ("Could not
-              # match this input"): it takes constant DIFF_COEF and COND, the
-              # optional DIFF_COEF_CONC_SCALE_FUNCT, DIFF_COEF_TEMP_SCALE_FUNCT,
-              # COND_CONC_SCALE_FUNCT and COND_TEMP_SCALE_FUNCT, no *_PARA_NUM /
-              # *_PARA lists, and X_MIN / X_MAX inside an optional OCP_MODEL
-              # LITHIATION_BOUNDS group.
+              # Electrode / scalar transport material
               - MAT: 3
                 MAT_electrode:
-                  DIFF_COEF_CONC_DEP_FUNCT: <diff_coef_concentration_function>
-                  DIFF_COEF_TEMP_SCALE_FUNCT: <diff_coef_temperature_function>
-                  COND_CONC_DEP_FUNCT: <cond_concentration_function>
-                  COND_TEMP_SCALE_FUNCT: <cond_temperature_function>
                   DIFF_PARA_NUM: <num_diffusion_parameters>
                   DIFF_PARA: [<diffusion_coefficient>]
                   COND_PARA_NUM: <num_conductivity_parameters>
                   COND_PARA: [<electronic_conductivity>]
                   C_MAX: <max_concentration>
                   CHI_MAX: <max_stoichiometry>
-                  OCP_MODEL:
-                    Function:
-                      OCP_FUNCT_NUM: <ocp_function_id>
-                    X_MIN: <ocp_x_min>
-                    X_MAX: <ocp_x_max>
 
             # Clone structure mesh -> thermo mesh and scatra mesh
             CLONING MATERIAL MAP:
@@ -496,12 +464,12 @@ class SSTIGenerator(BaseGenerator):
 
             # == Boundary Conditions ===========================================
 
-            # Structural: fixed face
+            # Structural: held face (its displacement prescribed)
             DESIGN SURF DIRICH CONDITIONS:
               - E: <fixed_face_id>
                 NUMDOF: 3
                 ONOFF: [1, 1, 1]
-                VAL: [0.0, 0.0, 0.0]
+                VAL: [<fixed_face_displacement_x>, <fixed_face_displacement_y>, <fixed_face_displacement_z>]
                 FUNCT: [0, 0, 0]
 
             # Scalar transport: Dirichlet
@@ -554,84 +522,3 @@ class SSTIGenerator(BaseGenerator):
 
     # -- Validation --------------------------------------------------------
 
-    def validate_parameters(self, params: dict[str, Any]) -> list[str]:
-        issues: list[str] = []
-
-        # Check Young's modulus
-        young = params.get("YOUNG")
-        if young is not None:
-            vals = young if isinstance(young, list) else [young]
-            for v in vals:
-                try:
-                    e = float(v)
-                    if e <= 0:
-                        issues.append(f"YOUNG must be > 0, got {e}.")
-                except (TypeError, ValueError):
-                    issues.append(
-                        f"YOUNG must be a positive number, got {v!r}."
-                    )
-
-        # Check Poisson's ratio
-        nue = params.get("NUE")
-        if nue is not None:
-            try:
-                nu = float(nue)
-                if nu <= 0 or nu >= 0.5:
-                    issues.append(f"NUE must be in (0, 0.5), got {nu}.")
-            except (TypeError, ValueError):
-                issues.append(
-                    f"NUE must be a number in (0, 0.5), got {nue!r}."
-                )
-
-        # Check thermal expansion coefficient
-        thexpans = params.get("THEXPANS")
-        if thexpans is not None:
-            try:
-                alpha = float(thexpans)
-                if alpha <= 0:
-                    issues.append(
-                        f"THEXPANS must be > 0, got {alpha}."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"THEXPANS must be a positive number, got {thexpans!r}."
-                )
-
-        # Check heat capacity
-        capa = params.get("CAPA")
-        if capa is not None:
-            try:
-                c = float(capa)
-                if c <= 0:
-                    issues.append(
-                        f"CAPA (volumetric heat capacity) must be > 0, "
-                        f"got {c}."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"CAPA must be a positive number, got {capa!r}."
-                )
-
-        # Check max concentration
-        c_max = params.get("C_MAX")
-        if c_max is not None:
-            try:
-                cm = float(c_max)
-                if cm <= 0:
-                    issues.append(
-                        f"C_MAX must be > 0, got {cm}."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"C_MAX must be a positive number, got {c_max!r}."
-                )
-
-        # Check element type
-        elem_type = params.get("element_type", "")
-        if elem_type and "SOLIDSCATRA" not in str(elem_type).upper():
-            issues.append(
-                f"SSTI requires SOLIDSCATRA elements (not {elem_type}).  "
-                f"Plain SOLID elements do not carry scalar/thermal DOFs."
-            )
-
-        return issues

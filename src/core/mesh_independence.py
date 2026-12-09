@@ -202,73 +202,37 @@ def field_magnitude(values) -> np.ndarray:
 
 
 def compute_global_l2(points, cells, values) -> tuple[float, str]:
-    """Global L2 norm ``‖u‖_L2(Ω) = sqrt(∫|u|² dΩ)`` of a nodal field,
-    computed with volume-weighted quadrature.
-
-    "Volume-weighted" refers to the QUADRATURE, not to a normalisation:
-    ``∫|u|² dΩ`` is approximated per cell as (cell measure) x (mean of
-    |u|² over the cell's corner vertices) — a first-order rule applied
-    identically at every refinement level, so the LIMIT the levels are
-    compared against is well defined. The result is the UNNORMALISED
-    norm: it is NOT divided by the domain measure, so a constant field
-    ``u = c`` yields ``c * sqrt(|Ω|)`` (equal to ``c`` only on a
-    unit-measure domain). This is deliberate — the mesh-independence
-    verdict consumes only RELATIVE changes between refinement levels,
-    which are invariant to any fixed normalisation, and the reported
-    absolute value stays a standard, citable L2 norm.
-
-    The highest-dimensional cell family present is used (surface/edge
-    blocks in a volume mesh are ignored). Falls back to the plain
-    point-wise RMS (flagged as ``"rms_point"``) when no supported cell
-    block exists.
+    """Global L2 norm ``||u||_L2(Omega) = sqrt(int |u|^2 dOmega)`` of a nodal field: the exact L2 norm of its
+    finite-element function on the file's own cells, sqrt(sum over components u^T M u) with M the consistent mass
+    matrix of its cells (the (k+2)-point Gauss rule of each cell's isoparametric map; tools.interface_stats.mass_matrix),
+    the highest-dimensional cells the file carries (core.declared_cells.from_meshio; surface/edge blocks in a volume
+    mesh are not the domain). The result is the UNNORMALISED norm (a constant field u = c gives c sqrt(|Omega|)).
 
     Args:
         points: (N, dim) node coordinates.
-        cells: iterable of (cell_type, connectivity) pairs or meshio
-            CellBlock objects.
+        cells: iterable of (cell_type, connectivity) pairs or meshio CellBlock objects.
         values: (N,) or (N, k) nodal field.
 
     Returns:
-        (norm, norm_type) with norm_type ``"volume_weighted_l2"`` (the
-        quadrature label described above) or ``"rms_point"``.
+        (norm, "exact_l2"). ValueError when the file carries no cells of a type read here (no norm is formed from
+        its points alone).
     """
-    pts = _pad3(points)
-    mag2 = field_magnitude(values) ** 2
-
-    _DIM = {"line": 1, "triangle": 2, "quad": 2,
-            "tetra": 3, "hexahedron": 3, "wedge": 3}
-    blocks = []  # (dim, family, conn)
-    for cb in cells:
-        if hasattr(cb, "type"):
-            ctype, conn = cb.type, cb.data
-        else:
-            ctype, conn = cb
-        fam = _cell_family(ctype)
-        if fam is None:
+    from core.declared_cells import from_meshio
+    from tools.interface_stats import mass_matrix
+    pts = np.asarray(points, float)
+    U = np.asarray(values, float).reshape(len(pts), -1)
+    blocks = [(cb.type, cb.data) if hasattr(cb, "type") else (cb[0], cb[1]) for cb in cells]
+    last = None
+    for dim in (3, 2):
+        try:
+            cl, deg = from_meshio(blocks, dim)
+        except ValueError as exc:
+            last = exc
             continue
-        conn = np.asarray(conn)
-        if conn.size == 0:
-            continue
-        blocks.append((_DIM[fam], fam, conn))
-
-    if not blocks:
-        rms = float(np.sqrt(np.mean(mag2))) if mag2.size else float("nan")
-        return rms, "rms_point"
-
-    top = max(d for d, _, _ in blocks)
-    integral = 0.0
-    measure = 0.0
-    for d, fam, conn in blocks:
-        if d != top:
-            continue
-        m = _cell_measures(fam, pts, conn)
-        cell_mean = mag2[conn[:, :_CORNERS[fam]]].mean(axis=1)
-        integral += float(np.sum(m * cell_mean))
-        measure += float(np.sum(m))
-    if measure <= _TINY:
-        rms = float(np.sqrt(np.mean(mag2))) if mag2.size else float("nan")
-        return rms, "rms_point"
-    return float(np.sqrt(integral)), "volume_weighted_l2"
+        X = pts[:, :dim] if pts.shape[1] >= dim else pts
+        M = mass_matrix(X, cl, deg)
+        return float(np.sqrt(max(float(np.sum(U * (M @ U))), 0.0))), "exact_l2"
+    raise ValueError(f"the file carries no cells of a type read here, so no L2 norm is formed ({last})")
 
 
 # ── probe points ──────────────────────────────────────────────────────────
@@ -342,36 +306,26 @@ def default_probe_points(points, values=None, n_extra: int = 2) -> list[list[flo
     return probes
 
 
-def probe_field(points, values, probe_points) -> list[float]:
-    """Interpolate the field magnitude at the probe locations.
-
-    Linear scattered-data interpolation (scipy griddata) over the mesh's
-    active axes, with nearest-neighbour fallback where the probe falls
-    outside the convex hull. 1-D meshes use np.interp. The interpolation
-    error converges with the field itself, so probe DIFFERENCES between
-    refinement levels remain a faithful local convergence signal.
-    """
-    pts = _pad3(points)
-    mag = field_magnitude(values)
-    probes = _pad3(np.asarray(probe_points, float))
-    axes = _active_axes(pts)
-
-    if not axes:  # degenerate single-point cloud
-        return [float(mag[0])] * len(probes)
-    if len(axes) == 1:
-        ax = axes[0]
-        order = np.argsort(pts[:, ax])
-        vals = np.interp(probes[:, ax], pts[order, ax], mag[order])
-        return [float(v) for v in vals]
-
-    from scipy.interpolate import griddata
-    src = pts[:, axes]
-    tgt = probes[:, axes]
-    vals = griddata(src, mag, tgt, method="linear")
-    bad = ~np.isfinite(vals)
-    if np.any(bad):
-        vals[bad] = griddata(src, mag, tgt[bad], method="nearest")
-    return [float(v) for v in vals]
+def probe_field(points, values, probe_points, cells=None) -> list[float]:
+    """The field magnitude at the probe locations, by the file's OWN cells (`cells`: (cell_type, connectivity) pairs
+    or meshio CellBlocks; core.declared_cells.Elements): each probe read by the shape functions of a cell that
+    contains it, NaN where none does (nothing is extrapolated or read from the nearest node). ValueError when no cells
+    of a type read here are given."""
+    from core.declared_cells import Elements, from_meshio
+    pts = np.asarray(points, float)
+    vals = np.asarray(values, float).reshape(len(pts), -1)
+    probes = np.asarray(probe_points, float)
+    blocks = [(cb.type, cb.data) if hasattr(cb, "type") else (cb[0], cb[1]) for cb in (cells or [])]
+    last = None
+    for dim in (3, 2):
+        try:
+            cl, deg = from_meshio(blocks, dim)
+        except ValueError as exc:
+            last = exc
+            continue
+        V = Elements(pts[:, :dim], cl, deg).evaluate(vals, probes[:, :dim])
+        return [float(np.linalg.norm(r)) if np.all(np.isfinite(r)) else float("nan") for r in V]
+    raise ValueError(f"no cells of a type read here are given, so the field is not read between its nodes ({last})")
 
 
 # ── QoI pickup from results_summary.json ─────────────────────────────────
@@ -494,13 +448,22 @@ def read_nodal_mesh(result_file) -> tuple[np.ndarray, list, dict]:
     meshio first (VTU/VTK/VTP it parses robustly), pyvista/VTK as the
     fallback for files meshio rejects. Raises ``ValueError`` when neither
     reader can parse the file — an unreadable result is not run evidence.
+
+    An XDMF file has no fallback (core.meshio_reader.vtk_may_read): VTK's XDMF reader ends the process with a
+    segmentation fault on the XDMF dolfinx writes, so one meshio cannot read (a mesh and a function in one file
+    are two grids) is unreadable here, with meshio's reason.
     """
+    from core.meshio_reader import read as meshio_read, vtk_may_read
     try:
-        import meshio
-        m = meshio.read(str(result_file))
+        m = meshio_read(result_file)
         return (np.asarray(m.points, float), list(m.cells),
                 dict(getattr(m, "point_data", {}) or {}))
     except BaseException as meshio_err:  # meshio can raise SystemExit
+        if not vtk_may_read(result_file):
+            raise ValueError(
+                f"{Path(result_file).name}: unreadable by meshio ({getattr(meshio_err, 'reason', meshio_err)}), "
+                "and an XDMF file is not handed to VTK's reader — the file cannot serve as run evidence for the "
+                "study.") from None
         try:
             return _read_with_pyvista(result_file)
         except BaseException as pv_err:
@@ -558,7 +521,7 @@ def extract_level_metrics(result_file, field: str = "",
 
     if probe_points is None:
         probe_points = default_probe_points(points, values)
-    probe_vals = probe_field(points, values, probe_points)
+    probe_vals = probe_field(points, values, probe_points, cell_blocks)
 
     n_cells = int(sum(len(np.asarray(cb.data if hasattr(cb, "data") else cb[1]))
                       for cb in cell_blocks))

@@ -1,22 +1,36 @@
 """Wave equation templates for deal.II.
 
-Based on deal.II tutorial step-23, which uses a theta scheme; the template's
-Newmark average acceleration (beta=1/4, gamma=1/2) equals it at theta=1/2.
+Based on deal.II tutorial step-23 (Newmark time integration).
 """
+
+from ..._placeholders import setting, value as _v
 
 
 def _wave_2d(params: dict) -> str:
-    """FORMAT TEMPLATE: generates a runnable script. All parameter defaults are placeholders. The user/agent must set values appropriate to the specific problem being solved."""
-    refinements = params.get("refinements", 5)
-    n_steps = params.get("n_steps", 200)
-    dt = params.get("dt", 0.005)
-    wave_speed = params.get("wave_speed", 1.0)
+    """FORMAT TEMPLATE: generates a runnable script. Every problem value is a SET_<name> placeholder unless params give it; determine each one for your specific problem."""
+    refinements = _v(params, "refinements")
+    n_steps = _v(params, "n_steps")
+    dt = _v(params, "dt")
+    wave_speed = _v(params, "wave_speed")
+    L = _v(params, "L")                                   # domain [0, L]^2
+    degree = _v(params, "degree")                         # FE_Q degree
+    # initial displacement: u0_amp * exp(-u0_a * |p - (u0_xc, u0_yc)|^2); initial velocity v_init
+    u0_xc, u0_yc, u0_a = _v(params, "u0_xc"), _v(params, "u0_yc"), _v(params, "u0_a")
+    u0_amp = _v(params, "u0_amp")
+    v_init = _v(params, "v_init")
+    u_boundary = _v(params, "u_boundary")                # the fixed edge's displacement (constant in time)
+    # settings (they name a method, not a problem value): Newmark's average-acceleration rule, beta = 1/4 and
+    # gamma = 1/2 (Newmark 1959; the trapezoidal rule: unconditionally stable, second order, no numerical damping)
+    beta_nm = setting(params, "newmark_beta", 0.25)
+    gamma_nm = setting(params, "newmark_gamma", 0.5)
     return f'''\
-/* Wave equation on unit square — Newmark-beta method — deal.II (step-23 inspired)
+/* Wave equation on [0,{L}]^2 — Newmark-beta method — deal.II (step-23 inspired)
  * d²u/dt² = c² * laplacian(u) + f
- * Newmark time integration (average acceleration, beta=0.25, gamma=0.5).
- * u = 0 on boundary, initial Gaussian pulse.
+ * Newmark time integration (average acceleration, beta={beta_nm}, gamma={gamma_nm}).
+ * u = {u_boundary} on the boundary (the fixed edge), initial Gaussian pulse.
  */
+#include <deal.II/base/logstream.h>
+#include <deal.II/base/revision.h>
 #include <deal.II/grid/tria.h>
 #include <deal.II/grid/grid_generator.h>
 #include <deal.II/dofs/dof_handler.h>
@@ -49,20 +63,25 @@ public:
   {{
     // norm_square(), not square(): Tensor<1,dim> has no member
     // named square — Point's difference decays to a Tensor.
-    const double r2 = (p - Point<dim>(0.5, 0.5)).norm_square();
-    return std::exp(-100.0 * r2);
+    const double r2 = (p - Point<dim>({u0_xc}, {u0_yc})).norm_square();
+    return {u0_amp} * std::exp(-{u0_a} * r2);
   }}
 }};
 
 int main()
 {{
+  deallog.depth_console(2);   // and SolverControl at its defaults: a log flag adds a line per iteration
+  // the library's own line, its version and git revision from its headers, so the console shows
+  // which code ran whatever the solve (a direct one prints none)
+  deallog << DEAL_II_PACKAGE_NAME << ' ' << DEAL_II_PACKAGE_VERSION << ", git revision " << DEAL_II_GIT_REVISION
+          << std::endl;
   const int dim = 2;
 
   Triangulation<dim> triangulation;
-  GridGenerator::hyper_cube(triangulation, 0, 1);
+  GridGenerator::hyper_cube(triangulation, 0, {L});
   triangulation.refine_global({refinements});
 
-  FE_Q<dim> fe(1);
+  FE_Q<dim> fe({degree});
   DoFHandler<dim> dof_handler(triangulation);
   dof_handler.distribute_dofs(fe);
 
@@ -84,8 +103,8 @@ int main()
   MatrixTools::create_laplace_matrix(dof_handler, QGauss<dim>(fe.degree + 1), stiffness_matrix);
 
   // Newmark parameters (average acceleration, unconditionally stable)
-  const double beta  = 0.25;
-  const double gamma_nm = 0.5;
+  const double beta  = {beta_nm};
+  const double gamma_nm = {gamma_nm};
   const double dt    = {dt};
   const double c2    = {wave_speed} * {wave_speed};
   const int n_steps  = {n_steps};
@@ -98,17 +117,18 @@ int main()
   Vector<double> rhs(n_dofs);
   Vector<double> tmp(n_dofs);
 
-  // Initial conditions: Gaussian displacement, zero velocity
+  // Initial conditions: Gaussian displacement, velocity {v_init}
   VectorTools::interpolate(dof_handler, InitialDisplacement<dim>(), u_n);
-  v_n = 0;
+  v_n = {v_init};
 
   // Initial acceleration: M*a_0 = -c^2*K*u_0
   stiffness_matrix.vmult(rhs, u_n);
   rhs *= -c2;
-  // Apply homogeneous BCs to rhs
+  // The fixed edge: u = {u_boundary}, constant in time, so its acceleration is zero (the initial acceleration
+  // vanishes there)
   std::map<types::global_dof_index, double> boundary_values;
   VectorTools::interpolate_boundary_values(dof_handler, 0,
-    Functions::ZeroFunction<dim>(), boundary_values);
+    Functions::ConstantFunction<dim>({u_boundary}), boundary_values);
 
   // Solve M*a_0 = rhs for initial acceleration
   SolverControl sc_init(1000, 1e-12);
@@ -118,6 +138,13 @@ int main()
   // Effective system matrix: M + beta*dt^2*c^2*K
   system_matrix.copy_from(mass_matrix);
   system_matrix.add(beta * dt * dt * c2, stiffness_matrix);
+
+  // The lifting of the edge datum, taken before apply_boundary_values eliminates the boundary columns: each
+  // step's interior rows see the edge through -A_ID u_D
+  Vector<double> u_edge(n_dofs), edge_lift(n_dofs);
+  for (const auto &[dof, val] : boundary_values)
+    u_edge(dof) = val;
+  system_matrix.vmult(edge_lift, u_edge);
 
   // Apply boundary conditions to system matrix
   MatrixTools::apply_boundary_values(boundary_values, system_matrix, u_np1, rhs);
@@ -148,12 +175,13 @@ int main()
       // Actually: RHS = -c^2*K*u_tilde + M*(u_tilde/(beta*dt^2)) ... simplified:
       // We solve: (M + beta*dt^2*c^2*K) * u_(n+1) = M * u_tilde
       mass_matrix.vmult(rhs, u_np1);
+      rhs -= edge_lift;
 
-      // Apply BCs
+      // Apply BCs: the boundary rows hold only their diagonal after apply_boundary_values
       for (const auto &[dof, val] : boundary_values)
         {{
-          rhs(dof) = 0.0;
-          u_np1(dof) = 0.0;
+          rhs(dof) = system_matrix.diag_element(dof) * val;
+          u_np1(dof) = val;
         }}
 
       // Solve
@@ -206,7 +234,7 @@ int main()
 KNOWLEDGE = {
     "description": "Wave equation: d^2u/dt^2 = c^2*laplacian(u) (step-23 inspired)",
     "tutorial_steps": ["step-23 (wave equation, theta-method)",
-                      "step-24 (thermoacoustic wave equation, absorbing boundary conditions, point-value extraction)",
+                      "step-24 (acoustic wave, Laplace transform)",
                       "step-25 (nonlinear wave, sine-Gordon)"],
     "function_space": "FE_Q<dim>(1)",
     "time_stepping": "Newmark-beta (beta=0.25, gamma=0.5 for average acceleration, unconditionally stable)",

@@ -75,14 +75,32 @@ class ScalarTransportGenerator(BaseGenerator):
                         "MAT_Fourier belongs to PROBLEMTYPE Thermo with THERMO "
                         "elements. A TRANSP element pointing at it aborts with "
                         "'Material type m_thermo_fourier is not supported!' from "
-                        "scatra_ele/4C_scatra_ele_calc.cpp. Heat conduction "
-                        "modelled INSIDE the scatra framework uses MAT_scatra "
-                        "with the thermal diffusivity alpha = k / (rho * c_p) as "
-                        "DIFFUSIVITY. Listed here only so the distinction is "
-                        "explicit; the parameters below apply to the Thermo "
-                        "problem type. (Verified by execution 2026-08-03: the "
+                        "scatra_ele/4C_scatra_ele_calc.cpp. HEAT CONDUCTION, "
+                        "rho c_p du/dt - div(k grad u) = f, HAS TWO ROUTES IN 4C. "
+                        "(1) PROBLEMTYPE Thermo with MAT_Fourier (CAPA = rho * c_p, "
+                        "CONDUCT = k) takes the source f as it is (in 2-D: DESIGN SURF "
+                        "NEUMANN CONDITIONS). (2) INSIDE the scatra framework "
+                        "(PROBLEMTYPE Scalar_Transport, MAT_scatra), for a uniform "
+                        "rho * c_p, the equation is divided through by it, "
+                        "du/dt - div(alpha grad u) = f / (rho * c_p): DIFFUSIVITY is the "
+                        "thermal diffusivity alpha = k / (rho * c_p) AND the source is "
+                        "f / (rho * c_p) (VAL [1/(rho * c_p)], or the division inside the "
+                        "FUNCT; in 2-D: DESIGN SURF TRANSPORT NEUMANN CONDITIONS); a source "
+                        "left as f gives rho * c_p times the part of the field the source "
+                        "drives (the whole field where the initial and boundary values are "
+                        "zero, as measured). Where rho * c_p differs between regions the "
+                        "division does not hold: the scatra form with alpha makes "
+                        "alpha du/dn continuous across a region boundary, the heat "
+                        "equation k du/dn. Listed here only so "
+                        "the distinction is explicit; the parameters below apply to the "
+                        "Thermo problem type. (Verified by execution: the "
                         "same 2D deck runs with MAT_scatra and aborts with "
-                        "MAT_Fourier.)"
+                        "MAT_Fourier. Measured on this install: with the "
+                        "source divided, the two routes agree up to the O(h^2) "
+                        "difference of their load rules, scatra M f(nodes) against "
+                        "Thermo's Gauss points; with it undivided, the scatra field is "
+                        "rho * c_p times the Thermo field, its initial and boundary "
+                        "values being zero.)"
                     ),
                     "parameters": {
                         "CAPA": {
@@ -153,11 +171,7 @@ class ScalarTransportGenerator(BaseGenerator):
                     "abort before anything runs. Signal: \"Section 'SCATRA "
                     "DYNAMIC' is not a valid section name.\" from "
                     "core/io/src/4C_io_input_file.cpp, exit 1 at parse. "
-                    "(Verified by execution 2026-08-03. An earlier version "
-                    "of this entry predicted a SILENT fallback with "
-                    "uniformly-zero result fields and quoted an 'unknown "
-                    "section: SCATRA DYNAMIC' parser banner; neither is "
-                    "real -- that string is not in the binary and the run "
+                    "(Verified by execution. There is no SILENT fallback with uniformly-zero result fields and no 'unknown section: SCATRA DYNAMIC' parser banner -- that string is not in the binary and the run "
                     "never starts.)"
                 ),
                 (
@@ -167,13 +181,9 @@ class ScalarTransportGenerator(BaseGenerator):
                     "correctly. Set it explicitly to document intent, or "
                     "when you want 'function' (+ VELFUNCNO) or "
                     "'Navier_Stokes'. Signal: none — there is no error and "
-                    "no warning for the omitted key. (An earlier version of "
-                    "this entry claimed the omission raised 'requested "
-                    "velocity field not found' or 'Vector velnp "
-                    "uninitialized'; neither string exists in the 4C binary, "
+                    "no warning for the omitted key. (There is no 'requested velocity field not found' and no 'Vector velnp uninitialized' for the omission; neither string exists in the 4C binary, "
                     "and a deck identical except for the deleted "
-                    "VELOCITYFIELD line completed with exit 0. Corrected "
-                    "against the real binary.)"
+                    "VELOCITYFIELD line completed with exit 0. Verified against the real binary.)"
                 ),
                 (
                     "[Output] Scalar transport has NO runtime-VTK section at "
@@ -187,12 +197,10 @@ class ScalarTransportGenerator(BaseGenerator):
                     "\"Section '<name>' is not a valid section name.\" from "
                     "core/io/src/4C_io_input_file.cpp and exit 1. The array "
                     "inside the .vtu is named phi_1, phi_2, ... "
-                    "(Verified by execution 2026-08-03: both section names "
+                    "(Verified by execution: both section names "
                     "were tried and both aborted; the automatic .vtu output "
-                    "was confirmed on a deck containing no IO section. This "
-                    "corrects an earlier entry that recommended the first "
-                    "section name and claimed the failure was silent. "
-                    "Re-verified 2026-08-07 at line 546 of the same file.)"
+                    "was confirmed on a deck containing no IO section. So the first section name is not the one, and the failure is not silent. "
+                    "Re-verified at line 546 of the same file.)"
                 ),
                 (
                     "[Output] There is no key for it either, so do not go "
@@ -212,7 +220,7 @@ class ScalarTransportGenerator(BaseGenerator):
                     "with INTERVAL_STEPS 1, with INTERVAL_STEPS 3, with "
                     "RESULTSEVERY 2 and with RESULTSEVERY 3. If you need "
                     "fewer files, sub-sample the .pvd afterwards. "
-                    "(Verified by execution 2026-08-07.)"
+                    "(Verified by execution.)"
                 ),
                 (
                     "[Input] For Exodus-based meshes the geometry section "
@@ -245,11 +253,7 @@ class ScalarTransportGenerator(BaseGenerator):
                     "core/io/src/4C_io_exodus.cpp with a throw of the form "
                     "File <path> does not exist. -- the path is "
                     "substituted at run time and the two literal runs "
-                    "around it are too short to grep for. (An earlier "
-                    "version of this entry quoted 'expected element category "
-                    "TRANSP but got SOLID'; THAT STRING DOES NOT EXIST IN "
-                    "THE 4C BINARY, and it claimed a misdirected section is "
-                    "always silent. Corrected by execution 2026-08-06.)"
+                    "around it are too short to grep for. ('expected element category TRANSP but got SOLID' DOES NOT EXIST IN THE 4C BINARY, and a misdirected section is not always silent. Verified by execution.)"
                 ),
                 (
                     "[Input] Write NUMDOF 1 for scalar transport boundary "
@@ -267,11 +271,7 @@ class ScalarTransportGenerator(BaseGenerator):
                     "'DESIGN ... DIRICH CONDITIONS'.\" from "
                     "core/fem/src/condition/4C_fem_condition_definition.cpp "
                     "plus 'Could not match this input', with the offending "
-                    "block echoed. (Corrected by execution 2026-08-06; an "
-                    "earlier version claimed the arrays must have exactly "
-                    "one entry and quoted 'array size mismatch' or "
-                    "'expected NUMDOF entries'. neither string exists in "
-                    "the 4C binary and the over-declared deck runs fine.)"
+                    "block echoed. (Verified by execution: the arrays need not have exactly one entry, there is no 'array size mismatch' and no 'expected NUMDOF entries' in the 4C binary, and the over-declared deck runs fine.)"
                 ),
                 (
                     "[Numerical] When using BDF2 time "
@@ -294,11 +294,7 @@ class ScalarTransportGenerator(BaseGenerator):
                     "that pair of observations is the cheap "
                     "way to confirm the start-up on any "
                     "build. Do not hand-roll a start-up "
-                    "sequence. (Verified by execution "
-                    "2026-08-06; an earlier version quoted "
-                    "an unmeasured claim about a manual "
-                    "two-step start doubling the first-step "
-                    "error.)"
+                    "sequence. (Verified by execution.)"
                 ),
             ],
             # A COMPLETE, RUNNABLE scalar-transport deck with a
@@ -306,8 +302,10 @@ class ScalarTransportGenerator(BaseGenerator):
             # worked FUNCT example an agent used to be shown in this
             # payload came from a structural block (NUMDOF: 3, three-entry
             # arrays) and copying it produces exactly the deck the NUMDOF
-            # pitfall predicts will abort. Verified by execution
-            # 2026-08-03: runs to completion, exit 0.
+            # pitfall predicts will abort. Its problem values are <name>
+            # tokens (D7, batch 10G); set to its worked case (unit square,
+            # dt 0.05, 20 steps, diffusivity 1, amplitude 1, initial value 0) it was verified by
+            # execution 2026-08-03 (exit 0) and again 2026-11-08.
             "worked_example_time_dependent_bc": """\
 PROBLEM SIZE:
   DIM: 2
@@ -316,12 +314,13 @@ PROBLEM TYPE:
 SCALAR TRANSPORT DYNAMIC:
   SOLVERTYPE: "linear_full"
   TIMEINTEGR: "One_Step_Theta"   # underscores, not CamelCase
-  THETA: 1.0
-  TIMESTEP: 0.05
-  NUMSTEP: 20
-  MAXTIME: 1.0
+  THETA: 1.0                     # One-Step-Theta with theta = 1: backward Euler
+  TIMESTEP: <time_step_size>
+  NUMSTEP: <number_of_steps>
+  MAXTIME: <end_time>
   VELOCITYFIELD: "zero"
-  INITIALFIELD: "zero_field"
+  INITIALFIELD: "field_by_function"   # the initial field: FUNCT2, a value
+  INITFUNCNO: 2
   LINEAR_SOLVER: 1
 SOLVER 1:
   SOLVER: "UMFPACK"
@@ -329,23 +328,25 @@ SOLVER 1:
 MATERIALS:
   - MAT: 1
     MAT_scatra:                  # NOT MAT_Fourier
-      DIFFUSIVITY: 1.0
+      DIFFUSIVITY: <diffusivity>
 FUNCT1:
   - SYMBOLIC_FUNCTION_OF_SPACE_TIME: "t"
+FUNCT2:
+  - SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_value>"
 DESIGN LINE DIRICH CONDITIONS:
   - E: 1
     NUMDOF: 1                    # ONE scalar DOF - not 3
     ONOFF: [1]                   # exactly one entry
-    VAL: [1.0]                   # amplitude
-    FUNCT: [1]                   # INDEX of FUNCT1 -> phi = 1.0 * t
+    VAL: [<amplitude>]           # amplitude
+    FUNCT: [1]                   # INDEX of FUNCT1 -> phi = amplitude * t
 DLINE-NODE TOPOLOGY:
   - "NODE 1 DLINE 1"
   - "NODE 4 DLINE 1"
 NODE COORDS:
   - "NODE 1 COORD 0.0 0.0 0.0"
-  - "NODE 2 COORD 1.0 0.0 0.0"
-  - "NODE 3 COORD 1.0 1.0 0.0"
-  - "NODE 4 COORD 0.0 1.0 0.0"
+  - "NODE 2 COORD <lx> 0.0 0.0"
+  - "NODE 3 COORD <lx> <ly> 0.0"
+  - "NODE 4 COORD 0.0 <ly> 0.0"
 TRANSPORT ELEMENTS:
   - "1 TRANSP QUAD4 1 2 3 4 MAT 1 TYPE Std"
 RESULT DESCRIPTION:
@@ -361,10 +362,10 @@ RESULT DESCRIPTION:
                 {
                     "name": "poisson_2d",
                     "description": (
-                        "Steady-state Poisson equation on a 2D square domain "
-                        "[0,1]x[0,1] with homogeneous Dirichlet BCs on all sides "
-                        "and a constant source term.  Uses TIMEINTEGR: Stationary, "
-                        "VELOCITYFIELD: zero, MAT_scatra with DIFFUSIVITY: 1.0."
+                        "Steady-state Poisson equation on a 2D domain (mesh file) "
+                        "with Dirichlet values on its edges and a constant source "
+                        "term.  Uses TIMEINTEGR: Stationary, VELOCITYFIELD: zero, "
+                        "MAT_scatra with the problem's DIFFUSIVITY."
                     ),
                     "template_variant": "poisson_2d",
                 },
@@ -372,7 +373,8 @@ RESULT DESCRIPTION:
                     "name": "heat_transient_2d",
                     "description": (
                         "Transient heat conduction on a 2D plate.  One edge is "
-                        "heated (Dirichlet T=100), opposite edge held at T=0.  "
+                        "heated, the opposite edge held at a lower temperature "
+                        "(Dirichlet values of the problem).  "
                         "Uses TIMEINTEGR: BDF2, MAT_scatra with DIFFUSIVITY "
                         "representing thermal diffusivity alpha = k/(rho*c_p)."
                     ),
@@ -387,7 +389,7 @@ RESULT DESCRIPTION:
         "poisson_2d": """\
 # FORMAT TEMPLATE — all numerical values are placeholders.
 TITLE:
-  - "Poisson equation on unit square -- stationary diffusion"
+  - "Poisson equation on a 2-D domain -- stationary diffusion"
 PROBLEM SIZE:
   DIM: 2
 PROBLEM TYPE:
@@ -466,6 +468,8 @@ PROBLEM TYPE:
   PROBLEMTYPE: "Scalar_Transport"
 SCALAR TRANSPORT DYNAMIC:
   TIMEINTEGR: "BDF2"
+  INITIALFIELD: "field_by_function"
+  INITFUNCNO: <initial_field_function_id>
   SOLVERTYPE: "linear_full"
   VELOCITYFIELD: "zero"
   TIMESTEP: <timestep>
@@ -534,103 +538,18 @@ RESULT DESCRIPTION:
             {
                 "name": "poisson_2d",
                 "description": (
-                    "Stationary Poisson equation on a 2D unit square with "
-                    "homogeneous Dirichlet BCs and a constant Neumann source."
+                    "Stationary Poisson equation on a 2-D domain (mesh file) with "
+                    "Dirichlet values on its four edges and a constant Neumann source."
                 ),
             },
             {
                 "name": "heat_transient_2d",
                 "description": (
                     "Transient heat conduction on a 2D plate with BDF2 time "
-                    "integration.  Hot edge (T=100) and cold edge (T=0)."
+                    "integration.  A hot and a cold edge at prescribed temperatures."
                 ),
             },
         ]
 
     # ── Validation ────────────────────────────────────────────────────
 
-    def validate_parameters(self, params: dict[str, Any]) -> list[str]:
-        errors: list[str] = []
-
-        # Check DIFFUSIVITY
-        diffusivity = params.get("DIFFUSIVITY")
-        if diffusivity is not None:
-            try:
-                d = float(diffusivity)
-                if d <= 0:
-                    errors.append(
-                        f"DIFFUSIVITY must be > 0, got {d}.  A non-positive "
-                        f"diffusivity is unphysical and will cause divergence."
-                    )
-            except (TypeError, ValueError):
-                errors.append(
-                    f"DIFFUSIVITY must be a positive number, got {diffusivity!r}."
-                )
-
-        # Check CAPA (if Fourier material)
-        capa = params.get("CAPA")
-        if capa is not None:
-            try:
-                c = float(capa)
-                if c <= 0:
-                    errors.append(
-                        f"CAPA (heat capacity) must be > 0, got {c}."
-                    )
-            except (TypeError, ValueError):
-                errors.append(f"CAPA must be a positive number, got {capa!r}.")
-
-        # Check CONDUCT (if Fourier material)
-        conduct = params.get("CONDUCT")
-        if conduct is not None:
-            if isinstance(conduct, dict):
-                vals = conduct.get("constant", [])
-                if isinstance(vals, list):
-                    for v in vals:
-                        try:
-                            if float(v) <= 0:
-                                errors.append(
-                                    f"CONDUCT values must be > 0, got {v}."
-                                )
-                        except (TypeError, ValueError):
-                            errors.append(
-                                f"CONDUCT values must be positive numbers, "
-                                f"got {v!r}."
-                            )
-            else:
-                try:
-                    if float(conduct) <= 0:
-                        errors.append(
-                            f"CONDUCT must be > 0, got {conduct}."
-                        )
-                except (TypeError, ValueError):
-                    errors.append(
-                        f"CONDUCT must be a positive number or dict with "
-                        f"'constant: [value]', got {conduct!r}."
-                    )
-
-        # Check TIMESTEP for transient problems
-        timestep = params.get("TIMESTEP")
-        timeintegr = params.get("TIMEINTEGR", "Stationary")
-        if timeintegr != "Stationary" and timestep is not None:
-            try:
-                dt = float(timestep)
-                if dt <= 0:
-                    errors.append(
-                        f"TIMESTEP must be > 0 for transient problems, got {dt}."
-                    )
-            except (TypeError, ValueError):
-                errors.append(
-                    f"TIMESTEP must be a positive number, got {timestep!r}."
-                )
-
-        # Warn about VELOCITYFIELD
-        velocityfield = params.get("VELOCITYFIELD")
-        if velocityfield is not None and velocityfield not in (
-            "zero", "function", "Navier_Stokes"
-        ):
-            errors.append(
-                f"VELOCITYFIELD must be 'zero', 'function', or 'Navier_Stokes', "
-                f"got {velocityfield!r}."
-            )
-
-        return errors

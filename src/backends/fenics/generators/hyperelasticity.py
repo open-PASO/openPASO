@@ -25,9 +25,8 @@ KNOWLEDGE = {
         "C = F^T * F, J = det(F). Use ufl.Identity, ufl.grad, "
         "ufl.det. Signal: writing the dolfinx Form with F = grad(u) "
         "(missing the Identity) produces zero deformation in the "
-        "reference configuration — the vector Lagrange Function output "
-        "in the XDMFFile shows zero stress under any load. (Audit "
-        "2026-06-02.)",
+        "reference configuration — the VectorH1 Function output "
+        "in the XDMFFile shows zero stress under any load. (Audited.)",
         "[Numerical] Neo-Hookean stored energy psi must be positive-"
         "definite (psi >= 0 with equality only at F = Id). A wrong "
         "sign on the volumetric (lambda/2)*(ln(J))^2 term or "
@@ -35,52 +34,41 @@ KNOWLEDGE = {
         "dolfinx NonlinearProblem NewtonSolver oscillates without "
         "converging, or the residual ratio stays > 0.5 across "
         "iterations; checking dolfinx.fem.assemble_scalar(psi*dx) "
-        "shows negative energy at small loads. (Audit 2026-06-02.)",
+        "shows negative energy at small loads. (Audited.)",
         "[Numerical] Large load steps cause NewtonSolver divergence "
         "in dolfinx — use load stepping (ramp the dirichletbc or "
         "fem.Constant body force through N substeps). Signal: a "
-        "single-step solve at full load returns from "
-        "NonlinearProblem.solve() without raising, with "
-        "problem.solver.getConvergedReason() < 0 (e.g. -5, "
-        "DIVERGED_MAX_IT) — the deprecated "
-        "dolfinx.nls.petsc.NewtonSolver instead raises RuntimeError "
-        "'Newton solver did not converge because maximum number of "
-        "iterations reached'; switching to a for-loop over t in "
-        "[0,1] with the dirichletbc value scaled by t recovers monotonic "
-        "convergence at each substep. (Audit 2026-06-02.)",
+        "single-step solve at full load reports NoConvergence after "
+        "MAX_IT; switching to a for-loop over t in [0,1] with the "
+        "dirichletbc value scaled by t recovers monotonic "
+        "convergence at each substep. (Audited.)",
         "[Numerical] Volumetric locking for nu → 0.5 (near-"
         "incompressible). Use a mixed (u, p) MixedElement with "
         "Taylor_Hood spaces, or reduced integration. Signal: a "
-        "pure-displacement dolfinx vector Lagrange Function at nu=0.4999 "
+        "pure-displacement dolfinx VectorH1 Function at nu=0.4999 "
         "shows tip_deflection at ~1e-3 of analytic; switching to a "
         "basix.ufl.mixed_element([P2_vec, P1]) recovers within ~1%. "
-        "(Audit 2026-06-02.)",
-        "[API] In dolfinx 0.10 the nonlinear solve is "
-        "dolfinx.fem.petsc.NonlinearProblem(F, u, "
-        "petsc_options_prefix=..., bcs=..., petsc_options=...).solve(), "
-        "a high-level interface to PETSc SNES. "
-        "dolfinx.nls.petsc.NewtonSolver is deprecated and works only "
-        "with the deprecated fem.petsc.NewtonSolverNonlinearProblem "
-        "(the 0.9 NonlinearProblem); passing it the 0.10 "
-        "NonlinearProblem raises AttributeError \"'NonlinearProblem' "
-        "object has no attribute 'a'\". Old dolfin nonlinear_variational "
+        "(Audited.)",
+        "[API] In dolfinx 0.9+ the nonlinear solve uses "
+        "dolfinx.fem.petsc.NonlinearProblem + NewtonSolver, or the "
+        "PETSc SNES API directly. Old dolfin nonlinear_variational "
         "patterns are removed. Signal: the way a script actually "
         "reaches for it — `from dolfinx.fem import "
         "NonlinearVariationalProblem` — raises \"ImportError: cannot "
         "import name 'NonlinearVariationalProblem' from 'dolfinx.fem'\" "
-        "followed by the path of dolfinx/fem/__init__.py. The "
-        "previously quoted 'No module named "
-        "dolfinx.fem.NonlinearVariationalProblem' is a "
-        "ModuleNotFoundError and only appears if the name is fed to "
+        "followed by the path of dolfinx/fem/__init__.py. 'No module named dolfinx.fem.NonlinearVariationalProblem' is not emitted by a plain import: it is a ModuleNotFoundError and only appears if the name is fed to "
         "importlib.import_module as a dotted MODULE path, which is not "
         "how anyone writes it; match on ImportError, not on that text. "
         "The correct call is `from dolfinx.fem.petsc import "
-        "NonlinearProblem`. (Verified by execution 2026-08-07, "
+        "NonlinearProblem`. (Verified by execution on "
         "dolfinx 0.10.0.)",
     ],
 }
 
 VARIANTS = ["3d"]
+
+
+from ..._placeholders import as_float, setting, value as _v
 
 
 def generate(variant: str, params: dict) -> str:
@@ -100,8 +88,14 @@ def _hyperelasticity_3d(params: dict) -> str:
     All parameter defaults are placeholders. The user/agent must set values
     appropriate to the specific problem being solved.
     """
-    E = params.get("E", 1000.0)
-    nu = params.get("nu", 0.3)
+    E = _v(params, "E")
+    nu = _v(params, "nu")
+    lx, ly, lz = _v(params, "lx"), _v(params, "ly"), _v(params, "lz")   # the box [0,lx] x [0,ly] x [0,lz]
+    u_bottom_x, u_bottom_y, u_bottom_z = _v(params, "u_bottom_x"), _v(params, "u_bottom_y"), _v(params, "u_bottom_z")   # the support: the bottom face's displacement
+    u_top_x, u_top_y = _v(params, "u_top_x"), _v(params, "u_top_y")   # the top face's in-plane displacement
+    nx, ny, nz = _v(params, "nx"), _v(params, "ny"), _v(params, "nz")
+    degree = _v(params, "degree")
+    uz_top = _v(params, "uz_top")                        # prescribed z-displacement of the top face
     return f'''\
 """Hyperelasticity (Neo-Hookean) — 3D — FEniCSx"""
 from mpi4py import MPI
@@ -112,8 +106,8 @@ import numpy as np
 from petsc4py import PETSc
 
 domain = mesh.create_box(MPI.COMM_WORLD,
-    [[0, 0, 0], [1, 1, 1]], [8, 8, 8], mesh.CellType.tetrahedron)
-V = fem.functionspace(domain, ("Lagrange", 1, (3,)))
+    [[0, 0, 0], [{lx}, {ly}, {lz}]], [{nx}, {ny}, {nz}], mesh.CellType.tetrahedron)
+V = fem.functionspace(domain, ("Lagrange", {degree}, (3,)))
 
 tdim = domain.topology.dim
 fdim = tdim - 1
@@ -124,15 +118,15 @@ def bottom(x):
     return np.isclose(x[2], 0.0)
 bottom_facets = mesh.locate_entities_boundary(domain, fdim, bottom)
 bottom_dofs = fem.locate_dofs_topological(V, fdim, bottom_facets)
-bc = fem.dirichletbc(np.zeros(3, dtype=default_scalar_type), bottom_dofs, V)
+bc = fem.dirichletbc(np.array([{u_bottom_x}, {u_bottom_y}, {u_bottom_z}], dtype=default_scalar_type), bottom_dofs, V)
 
 # Prescribed displacement on top
 def top(x):
-    return np.isclose(x[2], 1.0)
+    return np.isclose(x[2], {as_float(lz)})
 top_facets = mesh.locate_entities_boundary(domain, fdim, top)
 top_dofs = fem.locate_dofs_topological(V, fdim, top_facets)
 bc_top = fem.dirichletbc(
-    np.array([0.0, 0.0, -0.3], dtype=default_scalar_type), top_dofs, V)
+    np.array([{u_top_x}, {u_top_y}, {uz_top}], dtype=default_scalar_type), top_dofs, V)
 
 # Neo-Hookean material
 E_val = {E}

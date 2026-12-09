@@ -272,8 +272,7 @@ public:
 
     /* Interface temperature and outward normal flux density q = -(k grad T).n.
      *
-     * WHY NOT THE GRADIENT OF THE SOLUTION. That is what this file used to do:
-     * evaluate grad T at the FE support points of the interface faces and
+     * WHY NOT THE GRADIENT OF THE SOLUTION. That is: evaluate grad T at the FE support points of the interface faces and
      * average over the adjacent cells. The gradient of a P1/Q1 solution is only
      * O(h) accurate ON the boundary — the superconvergence points are interior
      * — and the boundary trace is exactly what preCICE ships to the partner.

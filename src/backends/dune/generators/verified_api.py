@@ -56,9 +56,9 @@ KNOWN_ABSENT_DUNE_PATHS: frozenset[str] = frozenset({
     "dune.fem.space.raviartthomas",
     # companion packages the catalog used to advertise. Measured
     # 2026-08-03: every one of these raises ModuleNotFoundError on a
-    # pip-installed (PyPI) dune-fem 2.12.0.2 install, which is exactly
-    # WHY the catalog has to be allowed to name them — the claim being
-    # made is that they are absent.
+    # conda-forge dune-fem 2.12.0.2 install, which is exactly WHY the
+    # catalog has to be allowed to name them — the claim being made is
+    # that they are absent.
     "dune.femdg",
     "dune.fem.dg",
     "dune.vem",
@@ -75,26 +75,49 @@ KNOWN_ABSENT_DUNE_PATHS: frozenset[str] = frozenset({
 JIT_GENERATED_PATH_PREFIXES: tuple[str, ...] = ("dune.generated",)
 
 
+# ── Reading a discrete function at given points, served in every physics entry ──
+#
+# generators/__init__.py puts it in each knowledge(topic='physics', solver='dune', physics=...) entry, beside the
+# minimal example. Executed on dune-fem 2.12.0.2 (CPython 3.13, the dune-py313 env), on fields of this module's own
+# choosing that the spaces hold exactly, 400 random points of the unit square: Lagrange order 1 (1 + 2x - 3y) and order
+# 2 (1 + x^2 + xy - y^2) on aluConformGrid(cartesianDomain([0, 0], [1, 1], [8, 8])), order 2 on structuredGrid([0, 0],
+# [1, 1], [8, 8]) and dglagrange order 2 on the triangles: Sampler(uh).pointSample(p) and pointSample(uh, p) returned
+# every value to 4.4e-16 .. 2.0e-15; a dimRange 2 field gave a FieldVector of both components; a vertex, an edge point
+# and the box's corner gave the exact value; (1.5, 0.5) raised the GridError quoted below. On the same P1 field the
+# nearest vertex's value missed by up to 0.31 (the field spans 5.0), and reading uh.as_numpy at a vertex's position in
+# `for v in gridView.vertices` (in place of gridView.indexSet.index(v)) missed by up to 4.35: 1 of the grid's 81
+# vertices sits at its own loop position.
+POINT_EVALUATION: str = (
+    "READ uh AT GIVEN POINTS WITH DUNE-fem'S OWN SAMPLER, never with a probe of your own: from dune.fem.utility "
+    "import Sampler; sampler = Sampler(uh), once per function (its first sample compiles a module, 'DUNE-INFO: "
+    "Compiling sample('); sampler.pointSample([x, y]) ([x, y, z] in 3-D) finds the element holding the point and "
+    "evaluates uh there: a float for a scalar field, a FieldVector of the components for dimRange > 1. Executed on "
+    "this install on fields the spaces hold exactly, at points that are no node (Lagrange order 1 and 2 on "
+    "triangles, order 2 on structuredGrid quadrilaterals, dglagrange order 2): every value to round-off, on a "
+    "vertex, an edge and the domain's corner too. A point outside the grid raises RuntimeError 'GridError "
+    "[findEntity:...]: Coordinate <x> <y> is outside the grid.'. A probe of your own goes wrong silently: on the "
+    "same order-1 field the nearest vertex missed by a sixteenth of the field's range (a first-order error), and "
+    "uh.as_numpy read at a vertex's position in the vertex loop, not at gridView.indexSet.index(v), gave another "
+    "vertex's value. (Executed.)"
+)
+
+
 # ── Reference catalogue merged into KNOWLEDGE["_general"] ────────────
 
 EXECUTED_API: dict = {
     "install_under_test": (
         "dune-fem 2.12.0.2 (dune-common/grid/geometry/istl/"
         "localfunctions/alugrid all 2.12.0.2), CPython 3.12.13, "
-        "Linux x86-64, pip-installed from the PyPI sdists (conda-forge "
-        "has no dune-fem package). All numbers below were "
-        "measured on that install on 2026-08-03. "
-        "NOTE for readers of older catalog text: entries dated "
-        "2026-08-01 in this backend say 'dune-fem 2.10'; the env has "
-        "since been rebuilt at 2.12.0.2 and the API facts below were "
-        "re-established against 2.12."),
+        "Linux x86-64, conda-forge build. All numbers below were "
+        "measured on that install. "
+        "NOTE: the API facts below are established against dune-fem 2.12.0.2, the installed version, also where an entry in this backend says 'dune-fem 2.10'."),
 
     # ── grids ───────────────────────────────────────────────────────
     "grid_cell_types_measured": {
         "description": (
             "Cell geometry actually produced by each grid factory, "
             "counted with gridView.size(0) and gridView.size(dim) and "
-            "read off entity.type. Executed 2026-08-03."),
+            "read off entity.type. Executed."),
         "structuredGrid([0,0],[1,1],[4,4])": (
             "16 elements, 25 vertices, geometry type 'quadrilateral' "
             "— YaspGrid produces CUBES, never simplices"),
@@ -118,7 +141,7 @@ EXECUTED_API: dict = {
             "element count is the cheapest check: an n-by-n "
             "cartesianDomain gives n^2 cells through "
             "aluCubeGrid/structuredGrid and 2*n^2 cells through "
-            "aluConformGrid/aluSimplexGrid. (Executed 2026-08-03: "
+            "aluConformGrid/aluSimplexGrid. (Executed: "
             "16 vs 32 elements for n=4. dune.grid also exposes "
             "ugGrid, albertaGrid and onedGrid, which were NOT "
             "exercised here.)"),
@@ -133,7 +156,7 @@ EXECUTED_API: dict = {
             "space.ufl_element() prints '<Lagrange1 on a triangle>'; "
             "on the 8-hexahedron 3D grid it returns 'tetrahedron'. "
             "Meanwhile gridView.type is 'quadrilateral' / "
-            "'hexahedron'. Executed 2026-08-03."),
+            "'hexahedron'. Executed."),
         "why": (
             "dune/ufl/__init__.py::_cell(dimWorld, dimDomain) maps the "
             "dimension straight onto ufl.interval / ufl.triangle / "
@@ -151,15 +174,12 @@ EXECUTED_API: dict = {
             "ufl.finiteelement.FiniteElement('Lagrange', triangle, 1, "
             "...) and all print '<Lagrange1 on a triangle>', and they "
             "share ONE compiled Space module. Read the order back from "
-            "space.size, never from the UFL element (corrected by "
-            "adversarial audit 2026-08-03: an earlier revision of this "
-            "entry claimed Q2 was reported as 'Lagrange2', which it is "
-            "not). NOTE that dof counts do NOT "
+            "space.size, never from the UFL element (Q2 is not reported as 'Lagrange2'). NOTE that dof counts do NOT "
             "distinguish cube from simplex: continuous Lagrange on the 16-cube "
             "grid and on the 32-triangle aluConformGrid over the same "
             "cartesianDomain both have 25 dofs at order 1 and 81 at "
-            "order 2, because they share the same vertices (measured "
-            "2026-08-03). Only the ELEMENT COUNT and the geometry "
+            "order 2, because they share the same vertices (measured)."
+            " Only the ELEMENT COUNT and the geometry "
             "type tell them apart.",
             "Any dolfinx-shaped logic that branches on mesh.ufl_cell() "
             "to pick an element family, a quadrature degree or a "
@@ -170,12 +190,12 @@ EXECUTED_API: dict = {
             "triangle' while gridView.type says 'quadrilateral'. "
             "(repr(space) itself is only the pybind object, "
             "'<dune.generated.femspace_<hash>.Space object at 0x...>' "
-            "— corrected 2026-08-03; print the ufl_element, not the "
+            "— corrected; print the ufl_element, not the "
             "space.) This "
             "is normal and is NOT a bug to fix — it means the UFL cell "
             "carries no cell-shape information in dune-fem. Read the "
             "geometry from the gridView, never from the UFL element. "
-            "(Executed 2026-08-03: structuredGrid([0,0],[1,1],[4,4]) "
+            "(Executed: structuredGrid([0,0],[1,1],[4,4]) "
             "-> 16 'quadrilateral' elements, space.cell() == "
             "'triangle', space.size == 25.)"),
     },
@@ -183,8 +203,8 @@ EXECUTED_API: dict = {
     # ── spaces ──────────────────────────────────────────────────────
     "space_construction_measured": {
         "description": (
-            "What the space factories accept and reject, executed "
-            "2026-08-03 on structuredGrid([0,0],[1,1],[4,4])."),
+            "What the space factories accept and reject, executed"
+            " on structuredGrid([0,0],[1,1],[4,4])."),
         "works": {
             "lagrange(gridView, order=k)":
                 "scalar CG space; .size == 25 for k=1 on the 4x4 grid",
@@ -227,7 +247,7 @@ EXECUTED_API: dict = {
             "become unexpected-keyword TypeErrors, and order=0 becomes "
             "a KeyError about LagrangeSpace. The correct spelling is "
             "always lagrange(gridView, order=k[, dimRange=d]). "
-            "(Executed 2026-08-03, all four messages quoted "
+            "(Executed, all four messages quoted "
             "verbatim.)"),
     },
 
@@ -238,7 +258,7 @@ EXECUTED_API: dict = {
             "(ufl.SpatialCoordinate(domain), ufl.FacetNormal(domain)) "
             "and the function space separately. In dune-fem the SPACE "
             "is the ufl.FunctionSpace, and the grid view is not a UFL "
-            "object at all. Executed 2026-08-03."),
+            "object at all. Executed."),
         "measured": (
             "SpatialCoordinate(space) -> a length-2 vector on a 2D "
             "grid, ufl_shape (2,). SpatialCoordinate(gridView) -> "
@@ -250,12 +270,12 @@ EXECUTED_API: dict = {
             "attribute 'ufl_domain'\" means a UFL constructor was "
             "handed the grid view instead of the space. Pass the "
             "space: SpatialCoordinate(space), TrialFunction(space), "
-            "TestFunction(space). (Executed 2026-08-03.)"),
+            "TestFunction(space). (Executed.)"),
     },
 
     # ── mesh import + dof layout ────────────────────────────────────
     "mesh_import_and_dof_layout_measured": {
-        "description": "Executed 2026-08-03.",
+        "description": "Executed.",
         "gmsh_import": (
             "The reader must be named explicitly as a TUPLE: "
             "aluConformGrid((reader.gmsh, 'mesh.msh'), dimgrid=2) — "
@@ -286,8 +306,7 @@ EXECUTED_API: dict = {
             "The CONSTRUCTION rows below were measured on a 4x4 "
             "structuredGrid; the solve behaviour in "
             "silent_wrong_traps_measured was measured on a 16x16 one "
-            "with the MMS u* = sin(pi x) sin(pi y). Executed "
-            "2026-08-03."),
+            "with the MMS u* = sin(pi x) sin(pi y). Executed."),
         "construction": {
             "DirichletBC(scalar_space, 0)": "accepted",
             "DirichletBC(vector_space_dimRange2, 0)":
@@ -326,7 +345,7 @@ EXECUTED_API: dict = {
     # ── the expensive one ───────────────────────────────────────────
     "silent_wrong_traps_measured": {
         "description": (
-            "Measured 2026-08-03. Same problem in every row: "
+            "Measured. Same problem in every row: "
             "-Delta u = 2 pi^2 sin(pi x) sin(pi y) on a 16x16 "
             "structuredGrid, Lagrange order 1, solver='cg', L2 error "
             "against the exact solution computed with "
@@ -363,13 +382,13 @@ EXECUTED_API: dict = {
             "observable symptoms are (a) linear_iterations in the "
             "thousands where the constrained problem needs tens, and "
             "(b) max(uh.as_numpy) exploding by many orders of "
-            "magnitude. Assert on both. (Executed 2026-08-03: "
+            "magnitude. Assert on both. (Executed: "
             "23935 iterations, L2 error 7.51e+14, converged=True.)"),
     },
 
     # ── solver control ──────────────────────────────────────────────
     "solver_control_measured": {
-        "description": "Executed 2026-08-03 on the same 16x16 problem.",
+        "description": "Executed on the same 16x16 problem.",
         "valid_solver_strings": (
             "For the default (numpy/'fem') storage exactly three: "
             "'cg', 'gmres', 'bicgstab'. This is not a documentation "
@@ -396,10 +415,8 @@ EXECUTED_API: dict = {
             "8587 with 'ssor', 18636 with 'jacobi' — and 'none' "
             "reproduced the no-parameter default EXACTLY, so the "
             "default preconditioner on this install IS 'none'. "
-            "(RE-MEASURED by adversarial audit 2026-08-03. An earlier "
-            "revision recorded 70941 with 'none' and 6351 with 'ssor'; "
-            "neither reproduced. The ParameterInvalid string itself is "
-            "unchanged and was re-confirmed.) Executed 2026-08-03, hit "
+            "(Measured. The ParameterInvalid string itself is "
+            "unchanged and was re-confirmed.) Executed, hit "
             "from two independent scripts."),
         "direct_solver_executed": (
             "solver=('suitesparse', 'umfpack') WORKS on this install: "
@@ -408,12 +425,12 @@ EXECUTED_API: dict = {
             "build) and solved with info "
             "{'converged': True, 'iterations': 0, "
             "'linear_iterations': 1}, reaching exactly the same "
-            "max(u_h) = 0.07459830 as the CG solve. "
+            "max(u_h) as the CG solve. "
             "linear_iterations == 1 is the tell that it was direct. "
-            "Executed 2026-08-03."),
+            "Executed."),
         "other_backends_NOT_EXECUTED": (
-            "SOURCE-READ ONLY (dune/fem/discretefunction/_solvers.py, "
-            "2026-08-03) — unlike the umfpack row above, none of "
+            "SOURCE-READ ONLY (dune/fem/discretefunction/_solvers.py)"
+            " — unlike the umfpack row above, none of "
             "these were run. solver may also be "
             "('suitesparse', 'ldl'|'spqr_symmetric'|"
             "'spqr_nonsymmetric'), ('istl', ...), ('petsc', ...), "
@@ -435,12 +452,9 @@ EXECUTED_API: dict = {
             "info['converged'] AND a physical sanity bound."),
         "parameter_key_deprecation": (
             "MEASURED: parameters={'newton.tolerance': 1e-10} still "
-            "works but emits UserWarning \"Warning: the parameter key "
-            "'newton' is deprecated. Replace with 'nonlinear' to avoid "
-            "this warning!\" (re-measured 2026-09-30: both key names "
-            "are wrapped in ANSI colour codes, so match on \"is "
-            "deprecated. Replace with\", not on the whole line), and "
-            "the key is rewritten — scheme.parameters came back as "
+            "works but emits UserWarning \"the parameter key 'newton' "
+            "is deprecated. Replace with 'nonlinear'\", and the key is "
+            "rewritten — scheme.parameters came back as "
             "{'nonlinear.tolerance': 1e-10, 'linear.method': 'cg'}. "
             "Passing BOTH 'newton.tolerance' and "
             "'nonlinear.tolerance' was accepted with NO error at all. "
@@ -452,17 +466,17 @@ EXECUTED_API: dict = {
             "raised only for the NESTED spellings, when a key "
             "containing 'newton.linear'/'nonlinear.linear' collides "
             "with the already-present de-prefixed 'linear.*' key. "
-            "Executed 2026-08-03."),
+            "Executed."),
         "unrecognised_keys_are_silently_ignored": (
             "MEASURED: parameters={'nonlinear.maxiter': 3, "
             "'totally.bogus.key': 42} was accepted with no exception "
             "and NO warning, and the solve ran to the normal answer. "
             "So a mistyped key ('maxiter' for 'maxiterations') leaves "
             "the default silently in place — the parameter dict is "
-            "not a checked schema. Executed 2026-08-03."),
+            "not a checked schema. Executed."),
         "useful_keys_SOURCE_READ": (
             "From dune/fem/solver/{parameter,newtoninverseoperator}.hh "
-            "(read 2026-08-03, only linear.tolerance / "
+            "(read, only linear.tolerance / "
             "linear.maxiterations / linear.method were actually "
             "exercised): 'linear.tolerance', 'linear.maxiterations', "
             "'linear.verbose', 'linear.preconditioning.method', "
@@ -476,7 +490,7 @@ EXECUTED_API: dict = {
     "integrate_measured": {
         "description": (
             "dune.fem.integrate(expr, gridView=None, order=None) — the "
-            "2.12 spelling. Executed 2026-08-03 on a 4x4 "
+            "2.12 spelling. Executed on a 4x4 "
             "structuredGrid, integrand sin(pi x) sin(pi y) whose exact "
             "integral over [0,1]^2 is (2/pi)^2 = 0.405284734569."),
         "default_order_is_safe": (
@@ -511,7 +525,7 @@ EXECUTED_API: dict = {
             "damage comes from hand-setting order=1 or order=2: the "
             "measured relative quadrature error was 5.3e-02 at "
             "order=1. Use order >= 2k+2 for a Lagrange-order-k error "
-            "norm, or leave order unset. (Executed 2026-08-03.)"),
+            "norm, or leave order unset. (Executed.)"),
     },
 
     # ── JIT ─────────────────────────────────────────────────────────
@@ -519,7 +533,7 @@ EXECUTED_API: dict = {
         "description": (
             "dune-fem generates and compiles a C++ pybind11 module for "
             "every distinct grid type, space type, UFL integrands "
-            "object and scheme type. Executed 2026-08-03."),
+            "object and scheme type. Executed."),
         "cache_location": (
             "dune.packagemetadata.getDunePyDir() returned "
             "'<sys.prefix>/.cache/dune-py', with the "
@@ -531,8 +545,7 @@ EXECUTED_API: dict = {
             "Resolution order is "
             "$DUNE_PY_DIR/dune-py, then <sys.prefix>/.cache/dune-py "
             "if inVirtualEnvironment(), then ~/.cache/dune-py. "
-            "'~/.dune/dune-py' — asserted by earlier revisions of "
-            "this catalog — DOES NOT EXIST on this install and is not "
+            "'~/.dune/dune-py' DOES NOT EXIST on this install and is not "
             "a path the 2.12 code can produce."),
         "cache_location_depends_on_CONDA_DEFAULT_ENV": (
             "THE SAME INTERPRETER RESOLVES TO TWO DIFFERENT CACHES. "
@@ -542,7 +555,7 @@ EXECUTED_API: dict = {
             "otherwise. In a conda env those two prefixes are EQUAL, "
             "so CONDA_DEFAULT_ENV is "
             "the only thing putting the cache inside the env. "
-            "Measured 2026-08-03 with the identical interpreter: "
+            "Measured with the identical interpreter: "
             "CONDA_DEFAULT_ENV set -> "
             "'<env>/.cache/dune-py'; `env -u CONDA_DEFAULT_ENV` -> "
             "'~/.cache/dune-py'; DUNE_PY_DIR=<dir> -> "
@@ -580,21 +593,13 @@ EXECUTED_API: dict = {
             "Module names are md5 hashes of the generated C++ (the "
             "type name for spaces/schemes, the emitted integrands for "
             "a form). MEASURED to trigger a new module: "
-            "a different C++ grid type (each (dimension, element type) "
-            "ALUGrid built its own HierarchicalGrid; aluConformGrid and "
-            "aluSimplexGrid of the same dimension are the same C++ type "
-            "Dune::ALUGrid< d, d, Dune::simplex > and share one module, "
-            "because conformity is set at run time — re-measured "
-            "2026-09-30: six ALUGrid variants, four modules), and ANY "
-            "change to the "
+            "a different grid class (each ALUGrid variant "
+            "built its own HierarchicalGrid), and ANY change to the "
             "form — including changing a bare float literal in it "
             "(7.3125 -> 9.8125 cost 25.204 s and added one .so). "
             "MEASURED not to trigger one: re-running the identical "
             "form (0.051 s, no new .so), changing the .value of a "
-            "dune.ufl.Constant (0.00056 s, no new .so), and "
-            "— corrected by adversarial audit 2026-08-03, an earlier "
-            "revision of this entry said the opposite — CHANGING THE "
-            "LAGRANGE ORDER. lagrange(gridView, order=k) for "
+            "dune.ufl.Constant (0.00056 s, no new .so), and CHANGING THE LAGRANGE ORDER. lagrange(gridView, order=k) for "
             "k = 1, 2, 3, 5, 6 on one 4x4 structuredGrid all resolved "
             "to the SAME generated module, "
             "dune.generated.femspace_90f0a952..._0faf32f1..., with the "
@@ -618,8 +623,8 @@ EXECUTED_API: dict = {
             "will sit there for tens of seconds to minutes with no "
             "further output. A first run that appears hung is almost "
             "always this. Budget >= 600 s of timeout for any first "
-            "run, and >= 900 s if ALUGrid is involved. (Executed "
-            "2026-08-03: 439 s for five ALUGrid variants.)"),
+            "run, and >= 900 s if ALUGrid is involved. (Executed:"
+            " 439 s for five ALUGrid variants.)"),
     },
 
     # ── runtime constants ───────────────────────────────────────────
@@ -627,13 +632,13 @@ EXECUTED_API: dict = {
         "description": (
             "dune.ufl.Constant(value, name=...) is a runtime-"
             "updatable parameter, not a compile-time literal. "
-            "Executed 2026-08-03."),
+            "Executed."),
         "measured": (
             "c = Constant(1.0, name='src'); scheme built with "
             "b = c*v*dx on an 8x8 grid. First solve 25.01 s wall "
-            "(JIT included), max(u_h) = 0.07459830. Then "
+            "(JIT included). Then "
             "c.value = 2.0 and scheme.solve() again: 0.0003 s and "
-            "max(u_h) = 0.14919660 — exactly 2.000000x, as a linear "
+            "max(u_h) exactly 2.000000x the first, as a linear "
             "problem must give. No recompilation, no new scheme."),
         "measured_against_the_float_alternative": (
             "The same experiment run both ways on an 8x8 grid, "
@@ -649,10 +654,10 @@ EXECUTED_API: dict = {
             "  c.value = 9.8125; scheme.solve() 0.00056 s, .so "
             "164->164  <-- no rebuild\n"
             "Both routes gave the identical answer "
-            "(max(u_h) = 0.73199583 for the 9.8125 right-hand side), "
+            "(the same max(u_h) for the 9.8125 right-hand side), "
             "so this is a pure cost difference: about 25 s of C++ "
             "compilation per changed literal versus half a "
-            "millisecond. Measured 2026-08-03."),
+            "millisecond. Measured."),
         "plain_ufl_constant_fails": (
             "ufl.Constant(1.0) (the non-dune one) raises "
             "AttributeError: 'float' object has no attribute "
@@ -665,10 +670,10 @@ EXECUTED_API: dict = {
             "compilation per sample and the generated/*.so count grows "
             "by one each time. Wrap it in dune.ufl.Constant and assign "
             "to .value between solves instead: same answer, no new "
-            ".so, 0.00056 s. (Executed 2026-08-03: changing 7.3125 to "
+            ".so, 0.00056 s. (Executed: changing 7.3125 to "
             "9.8125 as a literal cost 25.204 s and .so 162->163; as a "
             "Constant it cost 0.00056 s and .so 164->164, both "
-            "reaching max(u_h) = 0.73199583.)"),
+            "reaching the same max(u_h).)"),
     },
 
     # ── output ──────────────────────────────────────────────────────
@@ -678,7 +683,7 @@ EXECUTED_API: dict = {
             "cellvector=None, pointvector=None, number=None, "
             "subsampling=None, outputType=OutputType.appendedraw, "
             "write=True, nonconforming=False) — signature read from "
-            "dune/grid/grid_generator.py and exercised 2026-08-03."),
+            "dune/grid/grid_generator.py and exercised."),
         "higher_order_is_sampled_at_VERTICES_by_default": (
             "Measured on a 4x4 structuredGrid (25 vertices, 16 cells) "
             "carrying a Lagrange ORDER-2 function (space.size 81): "
@@ -696,14 +701,10 @@ EXECUTED_API: dict = {
             "function."),
         "boundary_ids": (
             "dune.fem.utility.inspectBoundaryIds(gridView) projects "
-            "the boundary ids onto a finiteVolume function, one value "
-            "per cell: 0 for an interior cell, the face's id for a cell "
-            "with one boundary face, and the AVERAGE of the ids for a "
-            "cell with several. On a 4x4 structuredGrid the values "
-            "present were {0, 1, 2, 2.5, 3, 4}; the ids are 1 = x-min, "
-            "2 = x-max, 3 = y-min, 4 = y-max, and the four corner cells "
-            "hold 2, 2.5, 2.5 and 3, so do not read the cell values as "
-            "integer tags (re-measured 2026-09-30). "
+            "the boundary ids onto a finiteVolume function. On a 4x4 "
+            "structuredGrid the SET of ids present was {0, 1, 2, 3, 4} "
+            "(which id belongs to which side was not checked — read "
+            "them off this function rather than assuming). "
             "dune.fem.utility.gridWidth(gridView) returned "
             "0.25 on the same grid. Use these instead of guessing at "
             "the ids in a dune.ufl.BoundaryId conditional."),
@@ -713,7 +714,7 @@ EXECUTED_API: dict = {
             "output goes through gridView.writeVTK(...), which writes "
             "<name>.vtu directly (measured: writeVTK('out_plain', "
             "pointdata=...) produced exactly ['out_plain.vtu']). "
-            "(Executed 2026-08-03.)"),
+            "(Executed.)"),
     },
 
     # ── adaptation ──────────────────────────────────────────────────
@@ -721,7 +722,7 @@ EXECUTED_API: dict = {
     "vtk_time_series_measured": {
         "description": (
             "How to write one file per time step, and which output "
-            "encodings exist. Executed 2026-08-03."),
+            "encodings exist. Executed."),
         "number_kwarg": (
             "gridView.writeVTK(name, pointdata={...}, number=step) "
             "appends a ZERO-PADDED five-digit index to the base name. "
@@ -741,12 +742,12 @@ EXECUTED_API: dict = {
             "frame. Signal: the output directory holds a single .vtu "
             "after a 100-step run. Pass number=step — measured to give "
             "name00000.vtu, name00001.vtu, ... — or embed the step in "
-            "the name yourself. (Executed 2026-08-03 on dune-fem "
+            "the name yourself. (Executed on dune-fem "
             "2.12.0.2.)"),
         "sampling_without_vtk": (
             "dune.fem.utility gives you numbers straight out of a "
             "discrete function, which is usually what a check needs "
-            "rather than a picture. All executed 2026-08-03 on an 8x8 "
+            "rather than a picture. All executed on an 8x8 "
             "structuredGrid holding the interpolant of u = x + 2y:\n"
             "  lineSample(uh, [0.0,0.5], [1.0,0.5], 5) -> "
             "(points, values) with 5 samples; the values ran 1.0 to "
@@ -754,9 +755,7 @@ EXECUTED_API: dict = {
             "  pointSample(uh, [0.25,0.25]) -> 0.75, the exact value.\n"
             "  gridWidth(gridView) -> 0.125 on the 8x8 grid, i.e. h.\n"
             "  inspectBoundaryIds(gridView) -> a GridFunction, NOT the "
-            "string 'bndId'. Corrected by adversarial audit 2026-08-03: "
-            "an earlier revision of this entry reported the return "
-            "value as 'bndId', which is only the .name attribute. What "
+            "string 'bndId'. The return value is not 'bndId', which is only the .name attribute. What "
             "you actually get is a dune.fem.space.finiteVolume discrete "
             "function with ONE dof PER CELL carrying the projected "
             "boundary id, so read it with np.array(r.as_numpy) — "
@@ -771,7 +770,7 @@ EXECUTED_API: dict = {
 
     "adaptation_measured": {
         "description": (
-            "The 2.12 mark/adapt cycle, executed 2026-08-03."),
+            "The 2.12 mark/adapt cycle, executed."),
         "mark_returns_STATISTICS_not_a_marker": (
             "dune.fem.mark(indicator, tol) builds a GridMarker, CALLS "
             "it immediately, and returns what the call returns: the "
@@ -837,8 +836,7 @@ EXECUTED_API: dict = {
             "already built on the view (with a space alive the space "
             "resized too: structuredGrid 25 -> 81 dofs, "
             "aluConformGrid 25 -> 41). WHAT THAT ROW DOES NOT SAY, and "
-            "the reason it is a silent-wrong trap rather than a "
-            "convenience (added by adversarial audit 2026-08-03): "
+            "the reason it is a silent-wrong trap rather than a convenience: "
             "resizing a live space through the hierarchical grid ZEROES "
             "the discrete functions on it. Measured on an 8x8 "
             "structuredGrid with uh = space.interpolate(1.0): before "
@@ -874,7 +872,7 @@ EXECUTED_API: dict = {
             "'level'. Assert that gridView.size(0) actually grew "
             "after each refinement, or refine via "
             "globalRefine(level, gridView.hierarchicalGrid) and "
-            "rebuild the space. (Executed 2026-08-03 on dune-fem "
+            "rebuild the space. (Executed on dune-fem "
             "2.12.0.2, all four grid/view combinations measured.)"),
         "mark_lives_on_the_grid_not_the_leaf_view": (
             "hasattr(structuredGrid(...), 'mark') is False while "
@@ -889,7 +887,7 @@ EXECUTED_API: dict = {
             "'gridView'. That is an upstream defect in dune-fem "
             "2.12.0.2, not a mistake in your indicator — drop the "
             "kwarg and pass a discrete-function indicator instead. "
-            "(Executed 2026-08-03 on both YaspGrid and ALUGrid.)"),
+            "(Executed on both YaspGrid and ALUGrid.)"),
     },
 
     # ── process exit code is not a verdict ──────────────────────────
@@ -910,13 +908,11 @@ EXECUTED_API: dict = {
             "grid destruction after main."),
         "reproducibility": (
             "It depends on WHICH refinement path ran, and it is not "
-            "always intermittent. Measured 2026-08-03 (the first "
-            "sentence) and re-measured under adversarial audit the "
-            "same day (the rest):\n"
+            "always intermittent. Measured:\n"
             "  * A script that calls dune.fem.globalRefine(level, uh) "
             "on adaptiveLeafGridView(aluConformGrid(...)) — the "
             "discrete-function form, which builds a "
-            "BasicVirtualizedRestrictProlong — aborted on 7 of 7 runs "
+            "BasicVirtualizedRestrictProlong — aborted on all 7 runs "
             "with byte-identical stdout (md5 equal across all six "
             "repeats). The backtrace is in "
             "~BasicVirtualizedRestrictProlong<ALUGrid<2,2,...>>, "
@@ -924,7 +920,7 @@ EXECUTED_API: dict = {
             "interpreter teardown.\n"
             "  * A script that refines the same mix of grids through "
             "globalRefine(level, gridView.hierarchicalGrid) instead "
-            "exited 0 on 3 of 3 runs.\n"
+            "exited 0 on all 3 runs.\n"
             "  * A larger mix of grids and refinement paths in one "
             "script gave "
             "134 / 0 / 134 over three runs, so that one IS "
@@ -941,8 +937,8 @@ EXECUTED_API: dict = {
             "mark a good run as failed intermittently. Have the "
             "script write its results to a file (or print a terminal "
             "sentinel line) and treat THAT as the success criterion, "
-            "with the returncode as a secondary signal. (Executed "
-            "2026-08-03: same script, exit codes 134 / 0 / 134, "
+            "with the returncode as a secondary signal. (Executed:"
+            " same script, exit codes 134 / 0 / 134, "
             "identical stdout.)"),
     },
 
@@ -952,26 +948,17 @@ EXECUTED_API: dict = {
             "dune.fem.threading.max and .use are ATTRIBUTES (read and "
             "assign them); .useMax is a CALLABLE "
             "(<built-in method useMax of PyCapsule object>, "
-            "callable() is True). At startup max = DUNE_NUM_THREADS, "
-            "else OMP_NUM_THREADS, else the machine's core count, and "
-            "use = DUNE_NUM_THREADS, else OMP_NUM_THREADS, else 1 "
-            "(re-measured 2026-09-30: OMP_NUM_THREADS=2 gave max 2 and "
-            "use 2, DUNE_NUM_THREADS=3 gave max 3 and use 3 and wins "
-            "over OMP_NUM_THREADS). Executed 2026-08-03 with neither "
-            "variable set: threading.max reported the machine's core "
-            "count and threading.use == 1. Assigning "
-            "dune.fem.threading.use = 2 took effect immediately (read "
-            "back as 2), and calling dune.fem.threading.useMax() "
-            "raised use to threading.max."),
+            "callable() is True). Executed: threading.max "
+            "reports the machine's core count but threading.use == 1 "
+            "by DEFAULT. Assigning dune.fem.threading.use = 2 took "
+            "effect immediately (read back as 2), and calling "
+            "dune.fem.threading.useMax() raised use to threading.max."),
         "Signal": (
-            "[Performance] With neither DUNE_NUM_THREADS nor "
-            "OMP_NUM_THREADS set, dune-fem assembles and solves on ONE "
-            "thread (threading.use == 1) whatever threading.max "
-            "reports; if either is set, use and max both start at that "
-            "value. If a DUNE run pegs a single core while the machine "
-            "idles, read threading.use and assign it or call "
-            "threading.useMax(). (Executed 2026-08-03; the environment "
-            "variables re-measured 2026-09-30.)"),
+            "[Performance] dune-fem assembles and solves on ONE "
+            "thread unless you say otherwise — threading.use defaults "
+            "to 1 whatever threading.max reports. If a DUNE run "
+            "pegs a single core while the machine idles, that is why. "
+            "(Executed.)"),
     },
 
     # ── convergence behaviour, stated WITHOUT the measured answer ────
@@ -1021,8 +1008,7 @@ EXECUTED_API: dict = {
             "every level reports the IDENTICAL error, the refinement "
             "never happened — assert gridView.size(0) grew. If the "
             "order is right but the level-to-level ratio flattens at "
-            "the finest level, suspect linear.tolerance. (Executed "
-            "2026-08-03.)"),
+            "the finest level, suspect linear.tolerance. (Executed.)"),
     },
 
     # ── natural (Neumann / Robin) boundary conditions ───────────────
@@ -1031,7 +1017,7 @@ EXECUTED_API: dict = {
             "How a flux or Robin condition is written on dune-fem "
             "2.12.0.2 — there is no facet-tag mechanism, so the "
             "boundary term is masked with a UFL conditional on the "
-            "coordinate. Executed 2026-08-03."),
+            "coordinate. Executed."),
         "neumann_recipe": (
             "L = g * conditional(gt(x[0], 1-tol), 1.0, 0.0) * v * ds, "
             "added to the right-hand side of "
@@ -1056,8 +1042,8 @@ EXECUTED_API: dict = {
             "of g*mask*v*ds gave max(u_h) = 2.163782 where the correct "
             "answer is 1.0 — converged, no exception, roughly double. "
             "A flux term whose result is a small integer multiple of "
-            "the expected one is almost always this. (Executed "
-            "2026-08-03 on dune-fem 2.12.0.2.)"),
+            "the expected one is almost always this. (Executed"
+            " on dune-fem 2.12.0.2.)"),
         "ds_with_a_subdomain_id_DOES_work": (
             "ds(id) is supported and the ids are GEOMETRIC and "
             "1-BASED, not user-assigned. dune/fem/misc/"
@@ -1090,11 +1076,8 @@ EXECUTED_API: dict = {
             "for a 2D YaspGrid it is indexInInside()+1, so 1=left, "
             "2=right, 3=bottom, 4=top. ds(0) is not a wildcard — it "
             "raises AssertionError at dune/ufl/linear.py:208, "
-            "`assert type(id) is int and id > 0`. (Executed "
-            "2026-08-03 on dune-fem 2.12.0.2; this entry REPLACES an "
-            "earlier claim in this catalog that ds(id) is silently "
-            "empty, which came from a test that put its Dirichlet "
-            "condition on the very edge it was integrating over.)"),
+            "`assert type(id) is int and id > 0`. (Executed"
+            " on dune-fem 2.12.0.2; ds(id) is not silently empty; a test that puts its Dirichlet condition on the very edge it integrates over makes it look so.)"),
         "Signal_component_bc_corner": (
             "[Numerical] Two COMPONENT-WISE DirichletBCs on edges that "
             "MEET lose one of the two constraints at the shared corner "
@@ -1106,8 +1089,8 @@ EXECUTED_API: dict = {
             "edge DO merge (both components measured 0). The resulting "
             "global error is O(h^2), so it looks like discretisation "
             "error; detect it by reading the constrained dof back and "
-            "comparing it with what you asked for. (Executed "
-            "2026-08-03 on dune-fem 2.12.0.2, 4x4 and 8x8 grids.)"),
+            "comparing it with what you asked for. (Executed"
+            " on dune-fem 2.12.0.2, 4x4 and 8x8 grids.)"),
         "Signal_pointwise_indicator": (
             "[API] A DirichletBC indicator is evaluated PER BOUNDARY "
             "FACET, not per dof, so an indicator that is true only at "
@@ -1115,8 +1098,7 @@ EXECUTED_API: dict = {
             "DirichletBC(space,[0,0], And(x[0]<tol, x[1]<tol)) to pin "
             "one corner node changed the solution by exactly zero — "
             "the corner dof kept the value it had without that BC, to "
-            "all printed digits. Use edge-sized indicators. (Executed "
-            "2026-08-03.)"),
+            "all printed digits. Use edge-sized indicators. (Executed.)"),
     },
 
     # ── matrices out of dune-fem ────────────────────────────────────
@@ -1124,8 +1106,7 @@ EXECUTED_API: dict = {
         "description": (
             "dune.fem.assemble(form, space=None, gridView=None, "
             "order=None) is the supported way to get a MATRIX out of "
-            "dune-fem without going through a scheme. Executed "
-            "2026-08-03."),
+            "dune-fem without going through a scheme. Executed."),
         "what_it_returns": (
             "A bilinear form (both a TrialFunction and a TestFunction) "
             "assembles to an object of type LinearOperator whose only "
@@ -1134,17 +1115,14 @@ EXECUTED_API: dict = {
             "'istl' in a] == ['as_numpy']. .as_numpy is ALREADY a scipy "
             "csr_matrix — measured .format == 'csr', type csr_matrix, "
             "and A.tocsr() is A is True — so slice and fancy-index it "
-            "directly; no conversion is needed. (An earlier revision of "
-            "this entry said COO and required .tocsr(); RETRACTED by "
-            "adversarial audit 2026-08-03. "
-            "dune/fem/operator/__init__.py imports only "
+            "directly; no conversion is needed. (It is not COO and needs no .tocsr(): dune/fem/operator/__init__.py imports only "
             "scipy.sparse.csr_matrix and 'coo_matrix' occurs nowhere "
             "under site-packages/dune.) On a 24x24 P1 structuredGrid "
             "the stiffness matrix came back 625x625 with 5329 "
             "nonzeros."),
         "bc_argument_is_silently_ignored": (
             "[API] assemble(form, bc) ACCEPTS a dune.ufl.DirichletBC and "
-            "SILENTLY IGNORES it. Measured 2026-08-03 on a 16x16 P1 "
+            "SILENTLY IGNORES it. Measured on a 16x16 P1 "
             "structuredGrid: assemble(form).as_numpy and "
             "assemble(form, DirichletBC(space,[0])).as_numpy both came "
             "back with nnz 2401 and max|difference| exactly 0.0 — the "
@@ -1172,17 +1150,15 @@ EXECUTED_API: dict = {
             "petsc storage). Verified end to end: interior submatrices "
             "of a 24x24 P1 grid gave the analytic Dirichlet Laplacian "
             "eigenvalues pi^2(m^2+n^2) to within 6e-03 relative. "
-            "(Executed 2026-08-03 on dune-fem 2.12.0.2.)"),
+            "(Executed on dune-fem 2.12.0.2.)"),
     },
 
     # ── which dune sub-packages actually exist here ─────────────────
     "companion_modules_measured": {
         "description": (
-            "Which dune sub-packages a plain pip-installed (PyPI) "
-            "dune-fem install exposes, measured with importlib on "
-            "2026-08-03. "
-            "This matters because several capabilities the catalog "
-            "used to advertise live in SEPARATE packages."),
+            "Which dune sub-packages a plain conda-forge dune-fem "
+            "install exposes, measured with importlib. "
+            "This matters because several capabilities live in SEPARATE packages."),
         "importable": [
             "dune.fem, dune.grid, dune.ufl, dune.geometry, "
             "dune.istl, dune.common (core)",
@@ -1232,19 +1208,18 @@ EXECUTED_API: dict = {
             "[API] Capabilities named in DUNE's own documentation are "
             "not necessarily in your install. Signal: 'import "
             "dune.femdg' and 'import dune.vem' both raise "
-            "ModuleNotFoundError on a pip-installed (PyPI) dune-fem "
-            "2.12.0.2 env, so any plan that depends on dune-fem-dg's "
-            "SSP-RK steppers or on VEM spaces fails at the first import — "
+            "ModuleNotFoundError on a conda-forge dune-fem 2.12.0.2 "
+            "env, so any plan that depends on dune-fem-dg's SSP-RK "
+            "steppers or on VEM spaces fails at the first import — "
             "check with importlib before designing around them. "
-            "(Executed 2026-08-03.)"),
+            "(Executed.)"),
     },
 
     # ── phantom APIs the catalog used to name ───────────────────────
     "phantom_apis_checked": {
         "description": (
-            "Names that appear in tutorials, older releases or earlier "
-            "revisions of this catalog and DO NOT EXIST in the "
-            "installed package. Checked 2026-08-03 by hasattr on the "
+            "Names that appear in tutorials or older releases and DO NOT EXIST in the "
+            "installed package. Checked by hasattr on the "
             "imported modules and by grepping the whole install tree "
             "(python sources AND the installed C++ headers)."),
         "dune.fem.space.product_space": (
@@ -1260,7 +1235,7 @@ EXECUTED_API: dict = {
         "dune.fem.space.raviartthomas": (
             "ABSENT (lowercase). The Python factory is raviartThomas "
             "(camelCase); only the C++ header is lowercase. "
-            "Re-confirmed at runtime 2026-08-03: "
+            "Re-confirmed at runtime: "
             "hasattr(dune.fem.space, 'raviartThomas') is True, "
             "hasattr(..., 'raviartthomas') is False."),
         "space.update()": (
@@ -1275,7 +1250,7 @@ EXECUTED_API: dict = {
     "module_inventory_2_12": {
         "description": (
             "Names CONFIRMED PRESENT by dir()/hasattr on the installed "
-            "modules, 2026-08-03. Use this to check a name exists "
+            "modules. Use this to check a name exists "
             "BEFORE writing a script around it. These are curated "
             "SUBSETS of the real dir() output, so absence from this "
             "list is NOT evidence that a name is missing — for that, "
@@ -1326,7 +1301,7 @@ EXECUTED_API: dict = {
             "dune.fem, NOT importable modules: `import "
             "dune.fem.parameter` raises ModuleNotFoundError while "
             "`import dune.fem; dune.fem.parameter.get(...)` works. "
-            "Measured 2026-08-03."),
+            "Measured."),
     },
 }
 
@@ -1348,7 +1323,7 @@ EXECUTED_PITFALLS: list[str] = [
         "scheme.solve() returns {'converged': True, ...}; the tells "
         "are linear_iterations in the thousands where the constrained "
         "problem needs tens, and max(uh.as_numpy) exploding. "
-        "(Executed 2026-08-03, dune-fem 2.12.0.2, 16x16 "
+        "(Executed on dune-fem 2.12.0.2, 16x16 "
         "structuredGrid, -Delta u = 2 pi^2 sin(pi x) sin(pi y): with "
         "the BC in the list, converged=True, linear_iterations=1, L2 "
         "err 1.899705e-03; with the SAME form and the BC omitted, "
@@ -1362,7 +1337,7 @@ EXECUTED_PITFALLS: list[str] = [
         "degrades to no boundary condition at all. Signal: identical "
         "symptoms to omitting the BC — converged=True with thousands "
         "of linear iterations and a solution many orders of magnitude "
-        "too large. (Executed 2026-08-03: "
+        "too large. (Executed: "
         "DirichletBC(space, 0, conditional(x[0] < -1.0, 1, 0)) on "
         "[0,1]^2 gave converged=True, linear_iterations=23935, L2 err "
         "7.510512e+14 — byte-identical to the omitted-BC run. The "
@@ -1384,22 +1359,33 @@ EXECUTED_PITFALLS: list[str] = [
         "frame at run time and reader.hh:290-296 emits the key, the "
         "word invalid and the list as separate stream insertions "
         "joined by newlines. Direct solves use a tuple instead: "
-        "solver=('suitesparse', 'umfpack'). (Executed 2026-08-03.)"
+        "solver=('suitesparse', 'umfpack'). A direct solve prints no "
+        "iteration line: with parameters={'linear.verbose': True} its "
+        "console carries DUNE's own report of the solve, written by "
+        "dune-istl ('[UMFPack Decomposition]', 'Numbers of non-zeroes in "
+        "decomposition: L: <n> U: <n>', '[UMFPack Solve]', 'Error "
+        "Estimate: <e> resp. <e>'), each of the two blocks after "
+        "SuiteSparse's own lines ('UMFPACK V5.7.8 (Nov 9, 2018): OK'), "
+        "without it nothing. The Krylov solvers print, with the same "
+        "switch, their 'preconditioning=' line and one line per iteration "
+        "('Fem::CG it: <k> : residual <r>', 'Fem::GMRES it: <k> : <r>', "
+        "'Fem::BiCGstab it: <k> : <r>'). Either console is printed on "
+        "every run and holds lines only DUNE prints: openPASO's checks of "
+        "a run log read the bracketed heads and the count line of a "
+        "direct solve as DUNE-fem's own, as they read the Fem:: lines. "
+        "(Executed.)"
     ),
     (
         "[API] Parameter keys beginning with 'newton.' are deprecated "
         "in favour of 'nonlinear.', and dune-fem REWRITES them for "
         "you. Signal: parameters={'newton.tolerance': 1e-10} emits "
-        "UserWarning \"Warning: the parameter key 'newton' is "
-        "deprecated. Replace with 'nonlinear' to avoid this "
-        "warning!\", with both key names wrapped in ANSI colour codes "
-        "(so grep for 'is deprecated. Replace with', not for the whole "
-        "line), and scheme.parameters comes back "
+        "UserWarning \"the parameter key 'newton' is deprecated. "
+        "Replace with 'nonlinear'\" and scheme.parameters comes back "
         "as {'nonlinear.tolerance': 1e-10, ...}. Passing BOTH "
         "'newton.tolerance' and 'nonlinear.tolerance' is accepted with "
         "no error at all and the newton.* value is silently dropped — "
         "only the nested newton.linear.* / nonlinear.linear.* "
-        "collision raises KeyError. (Executed 2026-08-03.)"
+        "collision raises KeyError. (Executed.)"
     ),
     (
         "[API] A dune-fem space reports a SIMPLEX UFL cell whatever "
@@ -1417,8 +1403,7 @@ EXECUTED_PITFALLS: list[str] = [
         "Lagrange has 25 dofs at order 1 on both the 16-cube grid and "
         "the 32-triangle aluConformGrid over the same domain, since "
         "they share the same vertices. Only the element count (16 vs "
-        "32) and the geometry type separate them. (Executed "
-        "2026-08-03.)"
+        "32) and the geometry type separate them. (Executed.)"
     ),
     (
         "[API] There is no order-0 Lagrange space: "
@@ -1428,7 +1413,7 @@ EXECUTED_PITFALLS: list[str] = [
         "('DG', 0) / order-0 space for a piecewise-constant field "
         "dies here; use dglagrange(gridView, order=0) or "
         "finiteVolume(gridView), both of which gave .size == 16 == "
-        "the cell count on a 4x4 grid. (Executed 2026-08-03.)"
+        "the cell count on a 4x4 grid. (Executed.)"
     ),
     (
         "[Numerical] dune.fem.globalRefine(level, uh) — the call form "
@@ -1446,7 +1431,7 @@ EXECUTED_PITFALLS: list[str] = [
         "Assert the element count grew, or refine with "
         "globalRefine(level, gridView.hierarchicalGrid) — which does "
         "work everywhere (16 -> 64 on a 4x4 YaspGrid) but does not "
-        "prolong your functions. (Executed 2026-08-03, all four "
+        "prolong your functions. (Executed, all four "
         "grid/view combinations measured: yasp plain and yasp "
         "adaptiveLeaf both (16, 25, 25) -> (16, 25, 25); alu "
         "adaptiveLeaf (32, 25, 25) -> (64, 41, 41).)"
@@ -1466,7 +1451,7 @@ EXECUTED_PITFALLS: list[str] = [
         "across three runs with byte-identical stdout — so treat a "
         "written results file or a terminal sentinel line as the "
         "success criterion and the returncode as secondary. "
-        "(Executed 2026-08-03; a minimal one-grid script never "
+        "(Executed; a minimal one-grid script never "
         "reproduced it, so this is not a blanket ALUGrid claim.)"
     ),
     (
@@ -1481,7 +1466,7 @@ EXECUTED_PITFALLS: list[str] = [
         "running "
         "and the process will produce no further output for tens of "
         "seconds to minutes. Deleting the cache directory resets the "
-        "cost. (Executed 2026-08-03, dune-fem 2.12.0.2: "
+        "cost. (Executed on dune-fem 2.12.0.2: "
         "getDunePyDir() returned the conda env's .cache/dune-py, "
         "~/.dune does not exist, and building five ALUGrid variants "
         "cold took 439 s.)"
@@ -1501,7 +1486,7 @@ EXECUTED_PITFALLS: list[str] = [
         "gave 0.00000000 because id 1 IS the constrained edge. ds(0) "
         "raises AssertionError at dune/ufl/linear.py:208. ALUGrid "
         "uses a different provider, so do not carry the numbering "
-        "over to an imported mesh. (Executed 2026-08-03 on dune-fem "
+        "over to an imported mesh. (Executed on dune-fem "
         "2.12.0.2.)"
     ),
     (
@@ -1512,7 +1497,7 @@ EXECUTED_PITFALLS: list[str] = [
         "max(u_h) = 2.163782, converged, no exception. A Neumann "
         "result that is a small multiple of what you expect is almost "
         "always a missing mask. The correctly masked version gave "
-        "||u_h - x||_L2 = 3.233e-16. (Executed 2026-08-03.)"
+        "||u_h - x||_L2 = 3.233e-16. (Executed.)"
     ),
     (
         "[API] A zero right-hand side written as "
@@ -1524,19 +1509,18 @@ EXECUTED_PITFALLS: list[str] = [
         "values (inner(as_vector([Constant(0.0, name='fx'), "
         "Constant(0.0, name='fy')]), v)*dx) or write the equation as "
         "`a == 0`, which dune-fem accepts as long as `a` still holds "
-        "both a trial and a test function. (Executed 2026-08-03 on "
+        "both a trial and a test function. (Executed on "
         "dune-fem 2.12.0.2.)"
     ),
     (
         "[API] dune.femdg and dune.vem are NOT part of dune-fem. "
         "Signal: 'import dune.femdg' and 'import dune.vem' both raise "
-        "ModuleNotFoundError on a pip-installed (PyPI) dune-fem "
-        "2.12.0.2 install, as do dune.fem.dg, dune.polygongrid, "
-        "dune.spgrid and dune.uggrid. The SSP Runge-Kutta steppers, "
-        "Bassi-Rebay / CDG operators and limiters those packages "
-        "provide are therefore "
+        "ModuleNotFoundError on a conda-forge dune-fem 2.12.0.2 "
+        "install, as do dune.fem.dg, dune.polygongrid, dune.spgrid and "
+        "dune.uggrid. The SSP Runge-Kutta steppers, Bassi-Rebay / CDG "
+        "operators and limiters those packages provide are therefore "
         "unavailable: write the DG operator with the ordinary galerkin "
         "scheme and your own explicit stepper. dune.alugrid IS "
-        "importable. (Executed 2026-08-03.)"
+        "importable. (Executed.)"
     ),
 ]

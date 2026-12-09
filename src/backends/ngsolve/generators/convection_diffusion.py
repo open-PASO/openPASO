@@ -1,19 +1,30 @@
 """NGSolve convection-diffusion generators and knowledge."""
 
 
+from ..._placeholders import as_float, expression, is_placeholder, setting, value as _v
+
+
 def _convdiff_dg_2d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values for your specific problem.
+    """FORMAT TEMPLATE — every problem value is a SET_<name> placeholder unless params give it; determine each one for your specific problem.
 
     Convection-diffusion with DG upwind."""
-    order = params.get("order", 4)
-    eps = params.get("diffusion", 0.01)
-    maxh = params.get("maxh", 0.05)
+    order = _v(params, "order")
+    eps = _v(params, "diffusion")
+    maxh = _v(params, "maxh")
+    bx, by = _v(params, "bx"), _v(params, "by")          # the convection velocity
+    penalty_factor = _v(params, "penalty_factor")        # interior penalty = penalty_factor * order^2 / h
+    source = _v(params, "source")
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # the rectangle [0, lx] x [0, ly]
+    u_boundary = _v(params, "u_boundary")                # the Dirichlet value, imposed weakly (SIPG)
     return f'''\
 """Convection-diffusion: DG upwind — NGSolve"""
 from ngsolve import *
+from netgen.occ import WorkPlane, OCCGeometry
 import json
 
-mesh = Mesh(unit_square.GenerateMesh(maxh={maxh}))
+shape = (WorkPlane().Line({lx}, name="bottom").Rotate(90).Line({ly}, name="right").Rotate(90)
+         .Line({lx}, name="top").Rotate(90).Line({ly}, name="left").Rotate(90).Face())
+mesh = Mesh(OCCGeometry(shape, dim=2).GenerateMesh(maxh={maxh}))
 fes = L2(mesh, order={order}, dgjumps=True)
 u, v = fes.TnT()
 n = specialcf.normal(2)
@@ -21,7 +32,7 @@ h = specialcf.mesh_size
 order = {order}
 eps = {eps}
 
-b = CoefficientFunction((20, 5))  # convection velocity — set for your problem
+b = CoefficientFunction(({bx}, {by}))  # convection velocity — set for your problem
 # Upwind flux
 uup = IfPos(b*n, u, u.Other())
 
@@ -30,16 +41,21 @@ a += eps*grad(u)*grad(v)*dx
 a += -b*u*grad(v)*dx
 # Interior facets: upwind + penalty
 a += b*n*uup*(v - v.Other())*dx(skeleton=True)
-a += 4*order**2/h*eps*(u-u.Other())*(v-v.Other())*dx(skeleton=True)
+a += {penalty_factor}*order**2/h*eps*(u-u.Other())*(v-v.Other())*dx(skeleton=True)
 a += (-eps*0.5*(grad(u)+grad(u.Other()))*n*(v-v.Other()))*dx(skeleton=True)
 a += (-eps*0.5*(grad(v)+grad(v.Other()))*n*(u-u.Other()))*dx(skeleton=True)
 # Boundary
 a += b*n*u*v*ds(skeleton=True)
-a += 4*order**2/h*eps*u*v*ds(skeleton=True)
+a += {penalty_factor}*order**2/h*eps*u*v*ds(skeleton=True)
 a += (-eps*grad(u)*n*v - eps*grad(v)*n*u)*ds(skeleton=True)
 a.Assemble()
 
-f = LinearForm(1*v*dx).Assemble()
+f = LinearForm(fes)
+f += {source}*v*dx
+# Dirichlet value u = {u_boundary}, imposed weakly by the data terms that match the
+# boundary penalty and symmetry terms of a
+f += {u_boundary}*({penalty_factor}*order**2/h*eps*v - eps*grad(v)*n)*ds(skeleton=True)
+f.Assemble()
 gfu = GridFunction(fes)
 gfu.vec.data = a.mat.Inverse() * f.vec
 
@@ -72,10 +88,8 @@ KNOWLEDGE = {
                 "`SparseMatrixDynamic: row not allocated` is not "
                 "emitted by NGSolve 6.2.2604, and "
                 "`Sparse matrix: entry at (i,j) does not exist` "
-                "is not emitted either — both prior "
-                "catalog signals were wrong, and the failure is "
-                "LOUD, not silent. (Verified empirically "
-                "2026-08-03 — signal-text correction.)"
+                "is not emitted either — the failure is LOUD, "
+                "not silent. (Verified empirically.)"
             ),
             (
                 "[API] u.Other() accesses neighboring element "
@@ -84,7 +98,7 @@ KNOWLEDGE = {
                 "everywhere — the jump term vanishes and the "
                 "DG scheme reduces to a discontinuous "
                 "polynomial fit per element with no inter-"
-                "element coupling. (Audit 2026-06-02.)"
+                "element coupling. (Audited.)"
             ),
             (
                 "[API] dx(skeleton=True) for interior facet "
@@ -99,15 +113,15 @@ KNOWLEDGE = {
                 "message names a SECOND accepted spelling and it "
                 "works: dx(element_boundary=True) assembles and "
                 "produces the same cross-element coupling as "
-                "dx(skeleton=True). The prior catalog signal "
-                "`SymbolicBFI: u.Other() outside skeleton "
-                "context` does not exist in NGSolve 6.2.2604, "
+                "dx(skeleton=True). `SymbolicBFI: u.Other() "
+                "outside skeleton context` does not exist in "
+                "NGSolve 6.2.2604, "
                 "and the alternative branch in which the jump "
                 "integrand is silently integrated against the "
                 "bulk dx does not happen either "
                 "— the form never reaches a usable state. "
-                "(Verified empirically 2026-08-03, failure point "
-                "corrected 2026-08-06 on NGSolve 6.2.2604.)"
+                "(Verified empirically, failure point "
+                "corrected on NGSolve 6.2.2604.)"
             ),
             (
                 "[Numerical] IfPos(b*n, u, u.Other()) for "
@@ -116,7 +130,7 @@ KNOWLEDGE = {
                 "DOWNWIND advection that is unconditionally "
                 "unstable; concentration field develops "
                 "oscillations growing geometrically in the "
-                "advection direction. (Audit 2026-06-02.)"
+                "advection direction. (Audited.)"
             ),
             (
                 "[Numerical] Penalty parameter: alpha*order^2/h "
@@ -126,7 +140,7 @@ KNOWLEDGE = {
                 "approach zero; alpha too large gives "
                 "cond(K)>1e14 and CG stalls. Rule of thumb: "
                 "alpha = 4 * order^2 for symmetric interior "
-                "penalty. (Audit 2026-06-02.)"
+                "penalty. (Audited.)"
             ),
         ],
     },

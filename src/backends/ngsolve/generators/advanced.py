@@ -1,7 +1,7 @@
 """NGSolve advanced physics generators and knowledge.
 
 Covers:
-  dg_methods             – DG for advection/diffusion (L2 spaces with dgjumps=True)
+  dg_methods             – DG for advection/diffusion (dglagrange / L2 spaces)
   contact                – Contact/obstacle using penalty method
   time_dependent_ns      – Transient Navier-Stokes with IMEX (full channel)
   mhd                    – Magnetohydrodynamics (coupled Maxwell + NS, 2.5-D)
@@ -12,24 +12,34 @@ Covers:
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 1. DG methods (advection-diffusion with L2 dgjumps spaces)
+# 1. DG methods (advection-diffusion with dglagrange spaces)
 # ─────────────────────────────────────────────────────────────────────────────
 
-def _dg_methods_2d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values for your specific problem.
+from ..._placeholders import as_float, expression, is_placeholder, setting, value as _v
 
-    Interior-penalty DG for general advection-diffusion on [0,1]²
-    using the L2(mesh, order=k, dgjumps=True) space."""
-    order = params.get("order", 3)
-    eps = params.get("diffusion", 0.005)
-    maxh = params.get("maxh", 0.06)
-    alpha = params.get("penalty", 4)   # penalty multiplier (alpha * order^2 / h)
+
+def _dg_methods_2d(params: dict) -> str:
+    """FORMAT TEMPLATE — every problem value is a SET_<name> placeholder unless params give it; determine each one for your specific problem.
+
+    Interior-penalty DG for general advection-diffusion on [0, lx] x [0, ly]
+    using the modern dglagrange space variant."""
+    order = _v(params, "order")
+    eps = _v(params, "diffusion")
+    maxh = _v(params, "maxh")
+    alpha = _v(params, "penalty")      # penalty multiplier (alpha * order^2 / h)
+    bx, by = _v(params, "bx"), _v(params, "by")          # the advection field
+    source = _v(params, "source")
+    u_boundary = _v(params, "u_boundary")                # the inflow Dirichlet value
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # the rectangle [0, lx] x [0, ly]
     return f'''\
 """DG advection-diffusion — interior penalty — NGSolve"""
 from ngsolve import *
+from netgen.occ import WorkPlane, OCCGeometry
 import json
 
-mesh = Mesh(unit_square.GenerateMesh(maxh={maxh}))
+shape = (WorkPlane().Line({lx}, name="bottom").Rotate(90).Line({ly}, name="right").Rotate(90)
+         .Line({lx}, name="top").Rotate(90).Line({ly}, name="left").Rotate(90).Face())
+mesh = Mesh(OCCGeometry(shape, dim=2).GenerateMesh(maxh={maxh}))
 
 # L2 with dgjumps=True is the standard DG space in NGSolve.
 # 'order' controls the local polynomial degree.
@@ -44,7 +54,7 @@ n = specialcf.normal(2)    # outward unit normal (mesh-orientation aware)
 h = specialcf.mesh_size    # element diameter
 
 # Advection field — set for your problem
-b = CoefficientFunction((2, 1))
+b = CoefficientFunction(({bx}, {by}))
 # Upwind numerical flux: take u from the upwind side
 uup = IfPos(b * n, u, u.Other())
 
@@ -65,8 +75,8 @@ a += b * n * u * v * ds(skeleton=True)
 a.Assemble()
 
 # Source and Dirichlet data — set for your problem
-f_coef = CoefficientFunction(1.0)
-g_dir  = CoefficientFunction(0.0)   # inflow Dirichlet value
+f_coef = CoefficientFunction({source})
+g_dir  = CoefficientFunction({u_boundary})   # inflow Dirichlet value
 f = LinearForm(fes)
 f += f_coef * v * dx
 # Dirichlet weakly via penalty on inflow boundary where b*n < 0
@@ -107,16 +117,22 @@ print("DG advection-diffusion solve complete.")
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _contact_2d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values for your specific problem.
+    """FORMAT TEMPLATE — every problem value is a SET_<name> placeholder unless params give it; determine each one for your specific problem.
 
     Obstacle / unilateral contact via penalty for a loaded elastic plate.
     Obstacle at y = obstacle_height, plate clamped on left."""
-    E = params.get("E", 1000.0)
-    nu = params.get("nu", 0.3)
-    penalty = params.get("penalty", 1e5)
-    obstacle = params.get("obstacle_height", 0.0)
-    load = params.get("load", -5.0)
-    maxh = params.get("maxh", 0.05)
+    E = _v(params, "E")
+    nu = _v(params, "nu")
+    penalty = _v(params, "penalty")                       # the contact penalty parameter
+    obstacle = _v(params, "obstacle_height")
+    load = _v(params, "load")
+    load_x = _v(params, "load_x")                        # the body force's x component (load is its y)
+    u_left_x, u_left_y = _v(params, "u_left_x"), _v(params, "u_left_y")   # the support: the left edge's displacement
+    maxh = _v(params, "maxh")
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # the bar [0,lx] x [0,ly]
+    degree = _v(params, "degree")
+    # Settings in the text below (not problem values): at most 30 active-set iterations, stopped when the
+    # update falls below 1e-8.
     mu = E / (2 * (1 + nu))
     lam = E * nu / ((1 + nu) * (1 - 2 * nu))
     return f'''\
@@ -127,7 +143,7 @@ import json
 
 # Geometry: rectangular bar that may contact a rigid obstacle
 geo = SplineGeometry()
-pts = [(0, 0), (1, 0), (1, 0.1), (0, 0.1)]
+pts = [(0, 0), ({lx}, 0), ({lx}, {ly}), (0, {ly})]
 p = [geo.AddPoint(*pt) for pt in pts]
 geo.Append(["line", p[0], p[1]], bc="bottom")
 geo.Append(["line", p[1], p[2]], bc="right")
@@ -139,7 +155,7 @@ mesh = Mesh(geo.GenerateMesh(maxh={maxh}))
 mu_val  = {mu}
 lam_val = {lam}
 
-fes = VectorH1(mesh, order=2, dirichlet="left")
+fes = VectorH1(mesh, order={degree}, dirichlet="left")
 u, v = fes.TnT()
 
 def Eps(w):
@@ -154,9 +170,9 @@ a_el = BilinearForm(fes, symmetric=True)
 a_el += InnerProduct(Sigma(u), Eps(v)) * dx
 a_el.Assemble()
 
-# External load (body force downward) and traction
+# External load: the body force ({load_x}, {load}); Parameters keep a zero force from collapsing symbolically
 f_vol = LinearForm(fes)
-f_vol += CoefficientFunction((0.0, {load})) * v * dx
+f_vol += CoefficientFunction((Parameter({load_x}), Parameter({load}))) * v * dx
 f_vol.Assemble()
 
 # Penalty method for contact (non-penetration below obstacle_height)
@@ -165,6 +181,7 @@ gamma   = {penalty}
 obs_y   = {obstacle}
 
 gfu = GridFunction(fes)
+gfu.Set(CoefficientFunction(({u_left_x}, {u_left_y})), definedon=mesh.Boundaries("left"))   # the support
 
 # Newton-like fixed-point loop: linearise penalty term each iteration
 for iteration in range(30):
@@ -190,7 +207,11 @@ for iteration in range(30):
     total_rhs.data = f_vol.vec + pen_lin.vec
 
     gfu_new = GridFunction(fes)
-    gfu_new.vec.data = total_mat.Inverse(fes.FreeDofs()) * total_rhs
+    # the support's displacement on its dofs, then the correction on the free dofs
+    gfu_new.Set(CoefficientFunction(({u_left_x}, {u_left_y})), definedon=mesh.Boundaries("left"))
+    r_new = total_rhs.CreateVector()
+    r_new.data = total_rhs - total_mat * gfu_new.vec
+    gfu_new.vec.data += total_mat.Inverse(fes.FreeDofs()) * r_new
 
     diff = (gfu_new.vec - gfu.vec).Norm()
     gfu.vec.data = gfu_new.vec
@@ -223,27 +244,36 @@ print("Contact / obstacle solve complete.")
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _time_dependent_ns_2d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values for your specific problem.
+    """FORMAT TEMPLATE — every problem value is a SET_<name> placeholder unless params give it; determine each one for your specific problem.
 
     Transient incompressible Navier-Stokes in a channel with IMEX splitting.
     Stokes part implicit (factorised once), convection explicit."""
-    Re = params.get("Re", 200)
-    dt = params.get("dt", 0.002)
-    T_end = params.get("T_end", 2.0)
-    maxh = params.get("maxh", 0.04)
+    Re = _v(params, "Re")
+    dt = _v(params, "dt")
+    T_end = _v(params, "T_end")
+    maxh = _v(params, "maxh")
     nu = 1.0 / Re
-    n_steps = int(T_end / dt)
-    vtk_every = params.get("vtk_every", max(1, n_steps // 20))
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # the channel [0,lx] x [0,ly]
+    degree_u, degree_p = _v(params, "degree_u"), _v(params, "degree_p")   # velocity and pressure degrees
+    U_max = _v(params, "U_max")                          # the centreline speed of the parabolic inflow
+    u_inlet_y = _v(params, "u_inlet_y")                  # the inflow's y velocity
+    u_wall_x, u_wall_y = _v(params, "u_wall_x"), _v(params, "u_wall_y")   # the wall velocity (bottom, top)
+    # setting (not a problem value): VTK output every vtk_every steps (output only); the script itself refuses a
+    # T_end that is not a whole number of steps of dt
+    vtk_every = setting(params, "vtk_every", max(1, round(T_end / dt) // 20)
+                        if not (is_placeholder(T_end) or is_placeholder(dt)) else
+                        expression(f"max(1, round({T_end} / {dt}) // 20)"))
+    u_init_x, u_init_y = _v(params, "u_init_x"), _v(params, "u_init_y")   # the initial velocity (t = 0) where no essential datum holds
     return f'''\
 """Transient Navier-Stokes — IMEX — channel flow — NGSolve"""
 from ngsolve import *
 from netgen.geom2d import SplineGeometry
 import json, math
 
-# ── Geometry: 2D channel [0, L] x [0, 1] ────────────────────────────────────
-L = 4.0   # channel length — set for your problem
+# ── Geometry: 2D channel [0, L] x [0, {ly}] ────────────────────────────────────
+L = {lx}   # channel length — set for your problem
 geo = SplineGeometry()
-pts = [(0, 0), (L, 0), (L, 1), (0, 1)]
+pts = [(0, 0), (L, 0), (L, {ly}), (0, {ly})]
 p = [geo.AddPoint(*pt) for pt in pts]
 geo.Append(["line", p[0], p[1]], bc="bottom")
 geo.Append(["line", p[1], p[2]], bc="outlet")
@@ -252,16 +282,17 @@ geo.Append(["line", p[3], p[0]], bc="inlet")
 mesh = Mesh(geo.GenerateMesh(maxh={maxh}))
 
 # ── FE spaces: Taylor-Hood P2/P1 ────────────────────────────────────────────
-V  = VectorH1(mesh, order=2, dirichlet="bottom|top|inlet")
-Q  = H1(mesh, order=1)
+V  = VectorH1(mesh, order={degree_u}, dirichlet="bottom|top|inlet")
+Q  = H1(mesh, order={degree_p})
 X  = V * Q
 (u, p), (v, q) = X.TnT()
 
 nu = {nu}   # kinematic viscosity = 1/Re
 dt = {dt}
 
-# ── Parabolic inlet profile u_x = 4*y*(1-y), u_y = 0 ───────────────────────
-inlet_vel = CoefficientFunction((4 * y * (1 - y), 0))
+# ── Parabolic inlet profile u_x = 4*{U_max}*y*({ly}-y)/{ly}^2, u_y = {u_inlet_y} ───────────────────────
+inlet_vel = CoefficientFunction((4 * {U_max} * y * ({ly} - y) / {ly}**2, {u_inlet_y}))
+wall_vel = CoefficientFunction(({u_wall_x}, {u_wall_y}))
 
 # ── Implicit Stokes operator (assembled once) ────────────────────────────────
 stokes = (nu * InnerProduct(Grad(u), Grad(v)) * dx
@@ -272,17 +303,36 @@ mass   = InnerProduct(u, v) * dx
 mstar = BilinearForm(X)
 mstar += mass + dt * stokes
 mstar.Assemble()
+a_stokes = BilinearForm(X)
+a_stokes += stokes
+a_stokes.Assemble()
 
 gfu = GridFunction(X)
 velocity = gfu.components[0]
-velocity.Set(inlet_vel, definedon=mesh.Boundaries("inlet"))
-# No-slip walls already zero from dirichlet
+# the essential data: each Set on its own GridFunction (Set() zeroes the vector first, and one Set over a
+# BoundaryCF would average two data where they meet); the inlet datum takes precedence on the shared dofs
+_g_rest = GridFunction(V)
+_g_rest.Set(wall_vel, definedon=mesh.Boundaries("bottom|top"))
+_g_drive = GridFunction(V)
+_g_drive.Set(inlet_vel, definedon=mesh.Boundaries("inlet"))
+_g_init = GridFunction(V)
+_g_init.Set(CoefficientFunction(({u_init_x}, {u_init_y})))   # the initial velocity (t = 0) on every other dof
+_on_drive = V.GetDofs(mesh.Boundaries("inlet"))
+_on_rest = V.GetDofs(mesh.Boundaries("bottom|top"))
+_target = velocity.vec
+for _i in range(V.ndof):
+    _target[_i] = (_g_drive.vec[_i] if _on_drive[_i] else _g_rest.vec[_i] if _on_rest[_i] else _g_init.vec[_i])
+# the increment form below keeps them on their dofs
 
 inv = mstar.mat.Inverse(X.FreeDofs(), inverse="umfpack")
 
 # ── Time loop ────────────────────────────────────────────────────────────────
 t = 0.0
-n_steps = {n_steps}
+# a whole number of steps of the given dt to the given T_end, or a refusal naming them (a given value is
+# never shortened or stretched silently); 1e-14 is REL_FLOOR, openPASO's floating-point zero
+n_steps = round({T_end} / dt)
+if n_steps < 1 or abs({T_end} / dt - n_steps) > 1e-14 * ({T_end} / dt):
+    raise SystemExit(f"T_end / dt = {{{T_end} / dt!r}} is not a whole number of steps: set T_end and dt so that it is")
 vtk_every = {vtk_every}
 
 vtk = VTKOutput(mesh,
@@ -298,11 +348,11 @@ for step in range(n_steps):
     conv += InnerProduct(Grad(velocity) * velocity, v) * dx
     conv.Assemble()
 
-    rhs = mstar.mat * gfu.vec - dt * conv.vec
-    gfu.vec.data = inv * rhs
-
-    # Re-impose inlet BC
-    velocity.Set(inlet_vel, definedon=mesh.Boundaries("inlet"))
+    # IMEX in increment form: (M + dt S) u^(n+1) = M u^n - dt C(u^n), written as
+    # u^(n+1) = u^n - dt (M + dt S)^-1 (S u^n + C(u^n)); the essential dofs do not change
+    res = conv.vec.CreateVector()
+    res.data = a_stokes.mat * gfu.vec + conv.vec
+    gfu.vec.data -= dt * inv * res
 
     t += dt
     if step % vtk_every == 0 or step == n_steps - 1:
@@ -334,7 +384,7 @@ print("Transient Navier-Stokes solve complete.")
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _mhd_2d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values for your specific problem.
+    """FORMAT TEMPLATE — every problem value is a SET_<name> placeholder unless params give it; determine each one for your specific problem.
 
     2.5-D MHD: in-plane NS coupled to out-of-plane magnetic field B_z via Lorentz force.
     Hartmann problem (conducting channel in transverse B field).
@@ -343,27 +393,33 @@ def _mhd_2d(params: dict) -> str:
       ∇²B_z = -Re_m * (u · ∇B_z)   (magnetic induction, low Rm limit)
       J = -∇ × B_z (= dB_z/dy, -dB_z/dx in 2D)
     Low-Rm approximation: B = B_0 e_z + b (induced), |b| << |B_0|."""
-    Re = params.get("Re", 100)
-    Ha = params.get("Ha", 10)         # Hartmann number
-    dt = params.get("dt", 0.005)
-    # T_end shrunk from 1.0 -> 0.05 and maxh widened from
-    # 0.05 -> 0.15 so the Layer F catalog smoke completes
-    # in ~10 steps within the 60s gate. Users who want a
-    # longer simulation override T_end/maxh via params.
-    T_end = params.get("T_end", 0.05)
-    maxh = params.get("maxh", 0.15)
+    Re = _v(params, "Re")
+    Ha = _v(params, "Ha")             # Hartmann number
+    dt = _v(params, "dt")
+    lx, h = _v(params, "lx"), _v(params, "h")            # the channel [0,lx] x [-h,h]
+    degree_u, degree_p, degree_B = _v(params, "degree_u"), _v(params, "degree_p"), _v(params, "degree_B")
+    B0 = _v(params, "B0")                                # the applied transverse field
+    bz_init = _v(params, "bz_init")                      # the initial induced field
+    bz_boundary = _v(params, "bz_boundary")              # the induced field on the walls (bottom, top)
+    U_max = _v(params, "U_max")                          # the centreline speed of the Poiseuille inflow
+    u_inlet_y = _v(params, "u_inlet_y")                  # the inflow's y velocity
+    u_wall_x, u_wall_y = _v(params, "u_wall_x"), _v(params, "u_wall_y")   # the wall velocity (bottom, top)
+    # T_end and maxh come from the params (no defaults, D7): a catalog smoke run
+    # within a 60 s gate needs about ten steps on a coarse mesh.
+    T_end = _v(params, "T_end")
+    maxh = _v(params, "maxh")
     nu = 1.0 / Re
     sigma_m = Ha * Ha / Re           # magnetic diffusivity (non-dim)
-    n_steps = int(T_end / dt)
+    u_init_x, u_init_y = _v(params, "u_init_x"), _v(params, "u_init_y")   # the initial velocity (t = 0) where no essential datum holds
     return f'''\
 """MHD Hartmann channel — 2.5-D low-Rm — NGSolve"""
 from ngsolve import *
 from netgen.geom2d import SplineGeometry
 import json, math
 
-# ── Geometry: channel [0, 4] x [-1, 1] ──────────────────────────────────────
+# ── Geometry: channel [0, {lx}] x [-{h}, {h}] ──────────────────────────────────────
 geo = SplineGeometry()
-pts = [(0, -1), (4, -1), (4, 1), (0, 1)]
+pts = [(0, -{h}), ({lx}, -{h}), ({lx}, {h}), (0, {h})]
 p = [geo.AddPoint(*pt) for pt in pts]
 geo.Append(["line", p[0], p[1]], bc="bottom")
 geo.Append(["line", p[1], p[2]], bc="outlet")
@@ -372,13 +428,13 @@ geo.Append(["line", p[3], p[0]], bc="inlet")
 mesh = Mesh(geo.GenerateMesh(maxh={maxh}))
 
 # ── Fluid variables (velocity + pressure): Taylor-Hood ──────────────────────
-Vf = VectorH1(mesh, order=2, dirichlet="bottom|top|inlet")
-Qf = H1(mesh, order=1)
+Vf = VectorH1(mesh, order={degree_u}, dirichlet="bottom|top|inlet")
+Qf = H1(mesh, order={degree_p})
 Xf = Vf * Qf
 (u, p), (v, q) = Xf.TnT()
 
 # ── Magnetic variable: scalar B_z (induced), H1 with Dirichlet walls ─────────
-Vm = H1(mesh, order=2, dirichlet="bottom|top")
+Vm = H1(mesh, order={degree_B}, dirichlet="bottom|top")
 bz, wz = Vm.TnT()
 
 # ── Physical parameters (non-dimensional) ────────────────────────────────────
@@ -387,7 +443,7 @@ Ha     = {Ha}
 nu     = {nu}          # = 1/Re
 sigma_m = {sigma_m}    # = Ha^2/Re (inverse magnetic Re)
 dt     = {dt}
-B0     = 1.0           # applied transverse B field (Hartmann direction = y)
+B0     = {B0}           # applied transverse B field (Hartmann direction = y)
 
 # ── Stokes + Lorentz force operator (assembled once per outer iteration) ──────
 def assemble_fluid(u_prev, bz_prev):
@@ -408,15 +464,17 @@ def assemble_rhs_fluid(u_prev, bz_prev, a):
     # Explicit convection
     f += -InnerProduct(Grad(u_prev) * u_prev, v) * dx
     # Lorentz force (low-Rm: J = curl(B0 e_z + bz) ≈ curl(bz e_z))
-    # f_L = sigma*(u x B) x B — in low-Rm: f_L = -Ha^2 * nu * u_y (for Hartmann in y)
-    # Note: the integrand on the y-component of the velocity test
+    # f_L = sigma (u x B) x B = sigma ((u.B) B - |B|^2 u); for the applied field B = B0 e_y this is
+    # -sigma B0^2 u_x e_x: it brakes the velocity component ACROSS the field (u_x), not the one along it;
+    # non-dimensionally -Ha^2/Re u_x = -Ha^2 * nu * u_x on the x momentum equation.
+    # Note: the integrand on the x-component of the velocity test
     # function is a scalar — multiplying by the unit vector
-    # CoefficientFunction((0, 1)) makes the whole expression
+    # CoefficientFunction((1, 0)) makes the whole expression
     # vector-valued and SymbolicLFI rejects it with NgException
     # 'SymbolicLFI needs scalar-valued CoefficientFunction'.
-    # v[1] already selects the y component of v; no extra
+    # v[0] already selects the x component of v; no extra
     # unit-vector factor is needed.
-    f += -Ha * Ha * nu * u_prev[1] * v[1] * dx
+    f += -Ha * Ha * nu * u_prev[0] * v[0] * dx
     f.Assemble()
     return f
 
@@ -439,25 +497,44 @@ def assemble_magnetic(u_prev):
 gfu  = GridFunction(Xf)
 gfbz = GridFunction(Vm)
 
-inlet_vel = CoefficientFunction((1 - y**2, 0))  # Poiseuille
-gfu.components[0].Set(inlet_vel, definedon=mesh.Boundaries("inlet"))
+inlet_vel = CoefficientFunction(({U_max} * (1 - y**2 / {h}**2), {u_inlet_y}))  # Poiseuille
+wall_vel = CoefficientFunction(({u_wall_x}, {u_wall_y}))
+# the essential data: each Set on its own GridFunction (Set() zeroes the vector first, and one Set over a
+# BoundaryCF would average two data where they meet); the inlet datum takes precedence on the shared dofs
+_g_rest = GridFunction(Vf)
+_g_rest.Set(wall_vel, definedon=mesh.Boundaries("bottom|top"))
+_g_drive = GridFunction(Vf)
+_g_drive.Set(inlet_vel, definedon=mesh.Boundaries("inlet"))
+_g_init = GridFunction(Vf)
+_g_init.Set(CoefficientFunction(({u_init_x}, {u_init_y})))   # the initial velocity (t = 0) on every other dof
+_on_drive = Vf.GetDofs(mesh.Boundaries("inlet"))
+_on_rest = Vf.GetDofs(mesh.Boundaries("bottom|top"))
+_target = gfu.components[0].vec
+for _i in range(Vf.ndof):
+    _target[_i] = (_g_drive.vec[_i] if _on_drive[_i] else _g_rest.vec[_i] if _on_rest[_i] else _g_init.vec[_i])
+# they stay on their dofs, and each fluid solve below is for the correction on the free dofs
 
 velocity = gfu.components[0]
 bz_prev_gf = GridFunction(Vm)
-bz_prev_gf.Set(0)
+bz_prev_gf.Set({bz_init})
 
 print(f"MHD setup: Re={{Re}}, Ha={{Ha}}, DOFs fluid={{Xf.ndof}}, mag={{Vm.ndof}}")
 
 # ── Time loop (operator-split: fluid then magnetic) ────────────────────────────
 t = 0.0
-n_steps = {n_steps}
+# a whole number of steps of the given dt to the given T_end, or a refusal naming them (a given value is
+# never shortened or stretched silently); 1e-14 is REL_FLOOR, openPASO's floating-point zero
+n_steps = round({T_end} / dt)
+if n_steps < 1 or abs({T_end} / dt - n_steps) > 1e-14 * ({T_end} / dt):
+    raise SystemExit(f"T_end / dt = {{{T_end} / dt!r}} is not a whole number of steps: set T_end and dt so that it is")
 
 for step in range(n_steps):
     # 1) Fluid solve (Stokes + implicit Lorentz correction)
     a_fl = assemble_fluid(velocity, bz_prev_gf)
     f_fl = assemble_rhs_fluid(velocity, bz_prev_gf, a_fl)
-    gfu.vec.data = a_fl.mat.Inverse(Xf.FreeDofs(), "umfpack") * f_fl.vec
-    velocity.Set(inlet_vel, definedon=mesh.Boundaries("inlet"))
+    r_fl = f_fl.vec.CreateVector()
+    r_fl.data = f_fl.vec - a_fl.mat * gfu.vec          # the essential data enter the solve (lifting)
+    gfu.vec.data += a_fl.mat.Inverse(Xf.FreeDofs(), "umfpack") * r_fl
 
     # 2) Magnetic solve (induction equation)
     a_mg = BilinearForm(Vm)
@@ -467,7 +544,12 @@ for step in range(n_steps):
     f_mg += 1.0/dt * bz_prev_gf * wz * dx
     f_mg += -B0 * velocity[0] * Grad(wz)[1] * dx  # u_x * dw/dy
     f_mg.Assemble()
-    gfbz.vec.data = a_mg.mat.Inverse(Vm.FreeDofs()) * f_mg.vec
+    # Wall value b_z = {bz_boundary} on the Dirichlet dofs (Set() zeroes the vector first),
+    # the correction on the free dofs
+    gfbz.Set({bz_boundary}, definedon=mesh.Boundaries("bottom|top"))
+    r_mg = f_mg.vec.CreateVector()
+    r_mg.data = f_mg.vec - a_mg.mat * gfbz.vec
+    gfbz.vec.data += a_mg.mat.Inverse(Vm.FreeDofs()) * r_mg
     bz_prev_gf.vec.data = gfbz.vec
 
     t += dt
@@ -503,39 +585,47 @@ print("MHD Hartmann solve complete.")
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _hdivdiv_2d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values for your specific problem.
+    """FORMAT TEMPLATE — every problem value is a SET_<name> placeholder unless params give it; determine each one for your specific problem.
 
     Kirchhoff plate bending via Hellan-Herrmann-Johnson (HHJ) mixed formulation
     using HDivDiv space for bending moments and H1 for deflection.
     Strong form: Δ²w = q  (biharmonic).
     Mixed: find (σ, w) s.t. A(σ,τ) + B(τ,w) = 0 and B(σ,v) = (q,v)
     where σ is the moment tensor (HDivDiv), w the deflection (H1/L2)."""
-    t_plate = params.get("thickness", 0.01)   # plate thickness (for normalisation)
-    E = params.get("E", 1.0)
-    nu = params.get("nu", 0.3)
-    q_load = params.get("load", 1.0)
-    order = params.get("order", 2)
-    maxh = params.get("maxh", 0.08)
+    t_plate = _v(params, "thickness")         # plate thickness (for normalisation)
+    E = _v(params, "E")
+    nu = _v(params, "nu")
+    q_load = _v(params, "load")
+    order = _v(params, "order")
+    maxh = _v(params, "maxh")
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # the plate [0, lx] x [0, ly]
+    w_boundary = _v(params, "w_boundary")                # the deflection on the simply supported edges
+    M_nn_boundary = _v(params, "M_nn_boundary")          # the normal-normal moment on the simply supported edges
     # Non-dimensionalised: D = E*t^3 / (12*(1-nu^2))
     D = E * t_plate**3 / (12 * (1 - nu**2))
     return f'''\
 """Kirchhoff plate — HHJ mixed (HDivDiv + H1) — NGSolve"""
 from ngsolve import *
+from netgen.occ import WorkPlane, OCCGeometry
 import json
 
-mesh = Mesh(unit_square.GenerateMesh(maxh={maxh}))
+shape = (WorkPlane().Line({lx}, name="bottom").Rotate(90).Line({ly}, name="right").Rotate(90)
+         .Line({lx}, name="top").Rotate(90).Line({ly}, name="left").Rotate(90).Face())
+mesh = Mesh(OCCGeometry(shape, dim=2).GenerateMesh(maxh={maxh}))
 
 # Bending rigidity
 E_mod = {E}
 nu_val = {nu}
 D = {D}   # = E*t^3 / (12*(1-nu^2))
-q = {q_load}    # transverse distributed load
+q = {q_load}    # transverse distributed load (w is positive along q)
 order = {order}
 
 # ── Hellan-Herrmann-Johnson spaces ───────────────────────────────────────────
 # Moment tensor σ in HDivDiv (H(div div) conforming, normal-normal continuous)
-# Deflection w in H1 (clamped: w=0 and dw/dn=0 on boundary)
-Vhdd = HDivDiv(mesh, order=order - 1)  # moments, order k-1
+# Deflection w in H1. SIMPLY SUPPORTED edges: w = {w_boundary} (essential in H1) and the normal-normal moment
+# M_nn = {M_nn_boundary} (essential in HDivDiv: dirichlet= on the moment space). Leaving M_nn free would CLAMP the
+# plate instead: the free boundary moment dofs act as the multiplier of dw/dn = 0.
+Vhdd = HDivDiv(mesh, order=order - 1, dirichlet="bottom|right|top|left")  # moments, order k-1
 Vh1  = H1(mesh, order=order, dirichlet="bottom|right|top|left")
 
 (sigma, tau) = Vhdd.TnT()
@@ -548,8 +638,9 @@ n = specialcf.normal(2)
 tang = specialcf.tangential(2)
 
 def Compliance(s):
-    """Inverse bending stiffness: 1/D * (s - nu/(1+nu) * Tr(s) * I)"""
-    return (1.0/D) * (s - nu_val/(1 + nu_val) * Trace(s) * Id(2))
+    """Inverse bending stiffness: kappa = 1/(D (1-nu)) * (s - nu/(1+nu) * Tr(s) * I), the inverse of
+    M = D ((1-nu) kappa + nu Tr(kappa) I)"""
+    return (1.0/(D * (1 - nu_val))) * (s - nu_val/(1 + nu_val) * Trace(s) * Id(2))
 
 # ── Bilinear form ─────────────────────────────────────────────────────────────
 # HHJ weak form: integrate the div(div(σ)) coupling
@@ -573,19 +664,24 @@ a.Assemble()
 
 # ── Load ─────────────────────────────────────────────────────────────────────
 f = LinearForm(X)
-f += q * vv * dx   # transverse load on deflection test function
+f += -q * vv * dx   # equilibrium (sigma, hess(v)) = -(q, v): with sigma = -D hess(w) this is D Δ²w = q
 f.Assemble()
 
 # ── Solve ─────────────────────────────────────────────────────────────────────
 gf = GridFunction(X)
-gf.vec.data = a.mat.Inverse(X.FreeDofs(), inverse="umfpack") * f.vec
-
 gf_sig, gf_w = gf.components
+# the essential edge data on their dofs, then the correction on the free dofs
+gf_w.Set({w_boundary}, BND)
+gf_sig.Set({M_nn_boundary} * OuterProduct(n, n), BND)   # its normal-normal component is M_nn
+r = f.vec.CreateVector()
+r.data = f.vec - a.mat * gf.vec
+gf.vec.data += a.mat.Inverse(X.FreeDofs(), inverse="umfpack") * r
 
-# abs() not defined on BaseVector — reduce via numpy view
-import numpy as _np
-max_deflection = float(_np.abs(gf_w.vec.FV().NumPy()).max())
-print(f"Max deflection: {{max_deflection:.8f}}")
+# point values, not coefficients: the H1 coefficients of order >= 2 are hierarchical, not nodal values
+centre_deflection = gf_w(mesh({lx} / 2, {ly} / 2))
+max_deflection = max(abs(gf_w(mesh(*_v.point))) for _v in mesh.vertices)
+print(f"Centre deflection: {{centre_deflection:.8f}}")
+print(f"Max |deflection| over the mesh vertices: {{max_deflection:.8f}}")
 print(f"DOFs: {{X.ndof}} (moments {{Vhdd.ndof}}, deflection {{Vh1.ndof}})")
 
 vtk = VTKOutput(mesh,
@@ -595,9 +691,10 @@ vtk = VTKOutput(mesh,
 vtk.Do()
 
 # Analytical reference: Navier series for a SIMPLY-SUPPORTED
-# SQUARE plate under uniform load q on [0,L]^2 (L=1):
+# RECTANGULAR plate under uniform load q on [0,{lx}] x [0,{ly}],
+# deflection at the centre:
 #   w_max = (16 q / (pi^6 D)) * sum over odd m, n of
-#             sin(m pi/2) sin(n pi/2) / (m n (m^2 + n^2)^2)
+#             sin(m pi/2) sin(n pi/2) / (m n (m^2/{lx}^2 + n^2/{ly}^2)^2)
 # It is DERIVED below from this run's own q and D, so it is a
 # self-check and not a stored answer. Sum enough odd terms to
 # converge it, and confirm the value settles as you add more.
@@ -607,15 +704,24 @@ vtk.Do()
 import math as _math
 w_ref = (16.0 * q / (_math.pi ** 6 * D)) * sum(
     _math.sin(_m * _math.pi / 2) * _math.sin(_n * _math.pi / 2)
-    / (_m * _n * (_m ** 2 + _n ** 2) ** 2)
+    / (_m * _n * (_m ** 2 / {lx} ** 2 + _n ** 2 / {ly} ** 2) ** 2)
     for _m in range(1, 101, 2) for _n in range(1, 101, 2)
 )
-print(f"Analytical reference (SS square plate, Navier): {{w_ref:.8f}}")
-print(f"Relative error: {{abs(max_deflection - w_ref)/abs(w_ref):.4%}}")
+REL_FLOOR = 1e-14   # openPASO's stated floating-point zero
+navier_applies = {w_boundary} == 0 and {M_nn_boundary} == 0   # the series' own hypothesis: zero edge data
+if navier_applies:
+    print(f"Analytical reference (SS rectangular plate, Navier, centre): {{w_ref:.8f}}")
+    if abs(w_ref) <= REL_FLOOR * max(abs(centre_deflection), abs(w_ref)):
+        print("Relative error: undefined (the reference is zero to REL_FLOOR, e.g. no load)")
+    else:
+        print(f"Relative error (centre): {{abs(centre_deflection - w_ref)/abs(w_ref):.4%}}")
+else:
+    print("Analytical reference: none here (the Navier series holds for zero edge deflection and moment)")
 
 summary = {{
+    "centre_deflection": float(centre_deflection),
     "max_deflection": float(max_deflection),
-    "analytical_reference": float(w_ref),
+    "analytical_reference": float(w_ref) if navier_applies else None,
     "n_dofs": X.ndof,
     "n_elements": mesh.ne,
     "D_bending_rigidity": D,
@@ -632,28 +738,34 @@ print("Kirchhoff plate HDivDiv solve complete.")
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _nonlinear_elasticity_2d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values for your specific problem.
+    """FORMAT TEMPLATE — every problem value is a SET_<name> placeholder unless params give it; determine each one for your specific problem.
 
     Large-deformation Neo-Hookean elasticity via Variation() + Newton.
     Load stepping ensures convergence for large applied displacements."""
-    E = params.get("E", 200.0)
-    nu = params.get("nu", 0.3)
-    disp_mag = params.get("applied_displacement", 0.3)   # 0.5 inverted elements at ~0.35 on this mesh; measured 2026-09-23
-    n_steps = params.get("load_steps", 10)
-    # maxh=0.05 was too fine for Variation Newton without
-    # load stepping to converge from a cold start (UMFPACK
-    # singular at first iter); 0.1 gives ~1.5k DOFs which
-    # is enough for catalog smoke and stays factorisable.
-    maxh = params.get("maxh", 0.1)
-    order = params.get("order", 2)
+    E = _v(params, "E")
+    nu = _v(params, "nu")
+    disp_mag = _v(params, "applied_displacement")
+    # setting (not a problem value): the load increments of the hyperelastic continuation; it decides how the
+    # displacement is ramped, not the problem
+    n_steps = setting(params, "load_steps", 10)
+    # Lesson (audit 2026-06-02): without load stepping, Variation Newton from a cold start can find UMFPACK
+    # singular at its first iteration on a fine mesh; the load steps above ramp the displacement.
+    maxh = _v(params, "maxh")
+    order = _v(params, "order")
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # the rectangle [0, lx] x [0, ly]
+    u_bottom_x, u_bottom_y = _v(params, "u_bottom_x"), _v(params, "u_bottom_y")   # the support: the bottom edge's displacement
+    u_top_x = _v(params, "u_top_x")                      # the top edge's x displacement (its y one is the load)
     mu = E / (2 * (1 + nu))
     lam = E * nu / ((1 + nu) * (1 - 2 * nu))
     return f'''\
 """Large-deformation Neo-Hookean elasticity — load stepping + Newton — NGSolve"""
 from ngsolve import *
+from netgen.occ import WorkPlane, OCCGeometry
 import json
 
-mesh = Mesh(unit_square.GenerateMesh(maxh={maxh}))
+shape = (WorkPlane().Line({lx}, name="bottom").Rotate(90).Line({ly}, name="right").Rotate(90)
+         .Line({lx}, name="top").Rotate(90).Line({ly}, name="left").Rotate(90).Face())
+mesh = Mesh(OCCGeometry(shape, dim=2).GenerateMesh(maxh={maxh}))
 
 # Lamé constants
 mu_lam = {mu}
@@ -668,7 +780,7 @@ order = {order}
 # factorization failed' on the first iter.
 # Clamp the BOTTOM and pull the TOP. The served version clamped the left edge and
 # pulled the top, which gives their shared corner two incompatible values (0 and
-# disp) and inverts elements there at ~15% stretch. Measured 2026-09-23.
+# disp) and inverts elements there at ~15% stretch. Measured.
 fes = VectorH1(mesh, order=order, dirichlet="bottom|top")
 u = fes.TrialFunction()
 
@@ -697,8 +809,10 @@ for step in range(1, n_load_steps + 1):
     alpha = step / n_load_steps
     disp_now = alpha * disp_total
 
-    # Apply incremental Dirichlet displacement on top boundary
-    gfu.Set(CoefficientFunction((0.0, disp_now)), definedon=mesh.Boundaries("top"))
+    # Apply incremental Dirichlet displacement on top boundary, with the support's, in one Set
+    gfu.Set(mesh.BoundaryCF({{"top": CoefficientFunction(({u_top_x}, disp_now)),
+                             "bottom": CoefficientFunction(({u_bottom_x}, {u_bottom_y}))}}),
+            definedon=mesh.Boundaries("top|bottom"))
 
     try:
         # solvers.Newton returns (flag, iterations): flag 0 means converged.
@@ -769,40 +883,43 @@ print("Nonlinear elasticity solve complete.")
 
 
 def _nonlinear_elasticity_3d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values for your specific problem.
+    """FORMAT TEMPLATE — every problem value is a SET_<name> placeholder unless params give it; determine each one for your specific problem.
 
     3D large-deformation Neo-Hookean elasticity."""
-    E = params.get("E", 200.0)
-    nu = params.get("nu", 0.3)
-    # Defaults trimmed 2026-06-02 audit: previously
-    # disp=0.3 / 8 steps / maxh=0.12 → ~3.75% strain per
-    # step + a fine mesh, which made the Neo-Hookean
-    # tangent stiffness so ill-conditioned that UmfpackInverse
-    # aborted with "Numeric factorization failed" inside the
-    # 3rd-or-4th step Newton update. Smaller per-step
-    # increment + a coarser mesh keeps the full template
-    # convergent. The user can override via params for
-    # bigger studies.
-    disp_mag = params.get("applied_displacement", 0.1)
-    n_steps = params.get("load_steps", 4)
-    maxh = params.get("maxh", 0.25)
+    E = _v(params, "E")
+    nu = _v(params, "nu")
+    # Lesson (audit 2026-06-02): a large strain increment per load step on a fine mesh can make the
+    # Neo-Hookean tangent so ill-conditioned that UmfpackInverse aborts with "Numeric factorization failed"
+    # inside a later step's Newton update; a smaller increment per step keeps the continuation convergent.
+    disp_mag = _v(params, "applied_displacement")
+    u_bottom_x, u_bottom_y, u_bottom_z = _v(params, "u_bottom_x"), _v(params, "u_bottom_y"), _v(params, "u_bottom_z")   # the support: the bottom face's displacement
+    u_top_x, u_top_y = _v(params, "u_top_x"), _v(params, "u_top_y")   # the top face's in-plane displacement
+    # setting (not a problem value): the load increments of the hyperelastic continuation
+    n_steps = setting(params, "load_steps", 4)
+    maxh = _v(params, "maxh")
+    degree = _v(params, "degree")
+    lx, ly, lz = _v(params, "lx"), _v(params, "ly"), _v(params, "lz")   # the box [0, lx] x [0, ly] x [0, lz]
     mu = E / (2 * (1 + nu))
     lam = E * nu / ((1 + nu) * (1 - 2 * nu))
     return f'''\
 """3D Large-deformation Neo-Hookean elasticity — load stepping — NGSolve"""
 from ngsolve import *
-from netgen.csg import unit_cube
+from netgen.csg import CSGeometry, Plane, Pnt, Vec
 import json
 
-mesh = Mesh(unit_cube.GenerateMesh(maxh={maxh}))
+# The box as six planes, with the face names back/front/left/right/bottom/top
+geo = CSGeometry()
+geo.Add(Plane(Pnt(0, 0, 0), Vec(-1, 0, 0)).bc("back") * Plane(Pnt({lx}, {ly}, {lz}), Vec(1, 0, 0)).bc("front")
+        * Plane(Pnt(0, 0, 0), Vec(0, -1, 0)).bc("left") * Plane(Pnt({lx}, {ly}, {lz}), Vec(0, 1, 0)).bc("right")
+        * Plane(Pnt(0, 0, 0), Vec(0, 0, -1)).bc("bottom") * Plane(Pnt({lx}, {ly}, {lz}), Vec(0, 0, 1)).bc("top"))
+mesh = Mesh(geo.GenerateMesh(maxh={maxh}))
 
 mu_lam  = {mu}
 lam_val = {lam}
 
 # dirichlet MUST list every boundary that will receive a
 # prescribed displacement via gfu.Set(..., definedon=
-# mesh.Boundaries(...)). Audit 2026-06-02: previous version
-# set dirichlet="left" only, then later wrote
+# mesh.Boundaries(...)). If a script sets dirichlet="left" only and later writes
 #   gfu.Set(CF((0,0,disp_now)), definedon=mesh.Boundaries("top"))
 # but with "top" NOT in the dirichlet spec those DOFs are
 # free, so the prescribed displacement is overwritten by the
@@ -812,7 +929,7 @@ lam_val = {lam}
 # Fix: pin both clamped (left) and loaded (top) faces.
 # Clamp the BOTTOM face and pull the TOP: clamping the left face and pulling the
 # top gives their shared edge two incompatible values (measured on the 2d variant).
-fes = VectorH1(mesh, order=2, dirichlet="bottom|top")
+fes = VectorH1(mesh, order={degree}, dirichlet="bottom|top")
 u = fes.TrialFunction()
 
 d = 3
@@ -833,7 +950,9 @@ disp_total   = {disp_mag}
 for step in range(1, n_load_steps + 1):
     alpha = step / n_load_steps
     disp_now = alpha * disp_total
-    gfu.Set(CoefficientFunction((0.0, 0.0, disp_now)), definedon=mesh.Boundaries("top"))
+    gfu.Set(mesh.BoundaryCF({{"top": CoefficientFunction(({u_top_x}, {u_top_y}, disp_now)),
+                             "bottom": CoefficientFunction(({u_bottom_x}, {u_bottom_y}, {u_bottom_z}))}}),
+            definedon=mesh.Boundaries("top|bottom"))
     # solvers.Newton returns (flag, iterations), flag 0 = converged; the served
     # version unpacked them the other way and printed "iters=0" for every step.
     (newton_flag, iters) = solvers.Newton(a, gfu, maxit=25, dampfactor=1.0,
@@ -867,26 +986,34 @@ print("3D Nonlinear elasticity solve complete.")
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _phase_field_2d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values for your specific problem.
+    """FORMAT TEMPLATE — every problem value is a SET_<name> placeholder unless params give it; determine each one for your specific problem.
 
     Allen-Cahn / phase-field evolution for fracture or interface motion.
     Model: dc/dt = M * (ε²Δc - W'(c))
     where W(c) = c²(1-c)² (double-well), M = mobility, ε = interface width.
     For phase-field fracture the same equation drives crack-phase variable d ∈ [0,1]."""
-    eps = params.get("epsilon", 0.02)       # interface width
-    M = params.get("mobility", 1.0)         # mobility
-    dt = params.get("dt", 0.001)
-    T_end = params.get("T_end", 0.5)
-    maxh = params.get("maxh", 0.03)
-    order = params.get("order", 2)
-    n_steps = int(T_end / dt)
-    vtk_every = params.get("vtk_every", max(1, n_steps // 20))
+    eps = _v(params, "epsilon")             # interface width
+    M = _v(params, "mobility")              # mobility
+    dt = _v(params, "dt")
+    T_end = _v(params, "T_end")
+    maxh = _v(params, "maxh")
+    order = _v(params, "order")
+    x_interface = _v(params, "x_interface")              # the initial interface position
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # the rectangle [0, lx] x [0, ly]
+    # setting (not a problem value): VTK output every vtk_every steps (output only); the script itself refuses a
+    # T_end that is not a whole number of steps of dt
+    vtk_every = setting(params, "vtk_every", max(1, round(T_end / dt) // 20)
+                        if not (is_placeholder(T_end) or is_placeholder(dt)) else
+                        expression(f"max(1, round({T_end} / {dt}) // 20)"))
     return f'''\
 """Phase-field (Allen-Cahn) — implicit Euler — NGSolve"""
 from ngsolve import *
+from netgen.occ import WorkPlane, OCCGeometry
 import json, math
 
-mesh = Mesh(unit_square.GenerateMesh(maxh={maxh}))
+shape = (WorkPlane().Line({lx}, name="bottom").Rotate(90).Line({ly}, name="right").Rotate(90)
+         .Line({lx}, name="top").Rotate(90).Line({ly}, name="left").Rotate(90).Face())
+mesh = Mesh(OCCGeometry(shape, dim=2).GenerateMesh(maxh={maxh}))
 
 eps = {eps}    # interface width parameter
 M_mob = {M}    # mobility
@@ -912,7 +1039,7 @@ stiff.Assemble()
 lhs = mass.mat.CreateMatrix()
 lhs.AsVector().data = mass.mat.AsVector() + stiff.mat.AsVector()
 
-# ── Initial condition: tanh profile around x=0.5 ──
+# ── Initial condition: tanh profile around x={x_interface} ──
 # NGSolve's CoefficientFunction namespace exposes sin,
 # cos, exp, log, tan, atan, atan2 but NOT tanh/sinh/cosh.
 # Build the hyperbolic tangent manually via:
@@ -920,14 +1047,18 @@ lhs.AsVector().data = mass.mat.AsVector() + stiff.mat.AsVector()
 # Using the bare 'tanh' name raises NameError at module
 # import time.
 gfc = GridFunction(fes)
-_arg = (x - 0.5) / (2 * eps)
+_arg = (x - {x_interface}) / (2 * eps)
 _e   = exp(2 * _arg)
 _tanh = (_e - 1) / (_e + 1)
 gfc.Set(0.5 + 0.5 * _tanh)
 
 print(f"Phase-field setup: eps={{eps}}, dt={{dt}}, DOFs={{fes.ndof}}")
 
-n_steps = {n_steps}
+# a whole number of steps of the given dt to the given T_end, or a refusal naming them (a given value is
+# never shortened or stretched silently); 1e-14 is REL_FLOOR, openPASO's floating-point zero
+n_steps = round({T_end} / dt)
+if n_steps < 1 or abs({T_end} / dt - n_steps) > 1e-14 * ({T_end} / dt):
+    raise SystemExit(f"T_end / dt = {{{T_end} / dt!r}} is not a whole number of steps: set T_end and dt so that it is")
 vtk_every = {vtk_every}
 
 vtk = VTKOutput(mesh, coefs=[gfc], names=["phase"], filename="result", subdivision=1)
@@ -985,36 +1116,43 @@ print("Phase-field solve complete.")
 
 
 def _phase_field_fracture_2d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values for your specific problem.
+    """FORMAT TEMPLATE — every problem value is a SET_<name> placeholder unless params give it; determine each one for your specific problem.
 
     Phase-field fracture (Bourdin-Francfort-Marigo) coupled to linear elasticity.
     Two-field problem: displacement u and crack phase d.
     Alternate minimization (staggered scheme):
       1) Elastic step: min_{u} E(u, d^k)  (linear, with degraded stiffness)
       2) Crack step:   min_{d} E(u^{k+1}, d) subject to d >= d_prev  (irreversibility)"""
-    E = params.get("E", 1.0)
-    nu = params.get("nu", 0.3)
-    Gc = params.get("Gc", 1e-3)     # critical energy release rate
-    l0 = params.get("l0", 0.02)     # length scale
-    # 1e-4 x 5 steps reached d_max = 1e-4: a phase-field FRACTURE template whose default
-    # never fractured. 5e-3 x 10 cracks through; measured 2026-09-23.
-    disp_inc = params.get("disp_increment", 5e-3)
-    # Layer F gate runs each template within 60s; the
-    # original defaults (50 staggered load steps on a
-    # maxh=0.01 mesh ~ 60k DOFs) exceed that easily. Trim
-    # to 5 steps on a maxh=0.05 mesh — enough to exercise
-    # the alternate-minimisation loop without saturating.
-    n_steps = params.get("load_steps", 10)
-    maxh = params.get("maxh", 0.05)
-    order = params.get("order", 1)
+    E = _v(params, "E")
+    nu = _v(params, "nu")
+    Gc = _v(params, "Gc")           # critical energy release rate
+    l0 = _v(params, "l0")           # length scale
+    k_res = _v(params, "k_res")                          # residual stiffness of g(d) = (1 - d)^2 + k_res (a value)
+    # Settings in the text below (not problem values): at most 50 staggered iterations, stopped when both updates fall below
+    # 1e-8; the run reports full fracture at d_max > 0.99 (a printed stop, never a verdict).
+    # Measured 2026-09-23: a loading history too small never fractures (d_max stayed at
+    # the order of the increment); one large enough cracks through.
+    disp_inc = _v(params, "disp_increment")     # the displacement added per load step (the loading history)
+    u_top_x, u_bottom_x = _v(params, "u_top_x"), _v(params, "u_bottom_x")   # the x displacements of the top and bottom edges
+    # Layer F gate runs each template within 60s: many staggered load
+    # steps on a fine mesh (tens of thousands of DOFs) exceed that easily;
+    # a few steps on a coarse mesh exercise the alternate-minimisation loop.
+    n_steps = _v(params, "load_steps")          # the number of load steps (with disp_increment, the history)
+    maxh = _v(params, "maxh")
+    order = _v(params, "order")
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # the rectangle [0, lx] x [0, ly]
+    fx, fy = _v(params, "fx"), _v(params, "fy")          # the body force
     mu = E / (2 * (1 + nu))
     lam = E * nu / ((1 + nu) * (1 - 2 * nu))
     return f'''\
 """Phase-field fracture — staggered scheme — NGSolve"""
 from ngsolve import *
+from netgen.occ import WorkPlane, OCCGeometry
 import json
 
-mesh = Mesh(unit_square.GenerateMesh(maxh={maxh}))
+shape = (WorkPlane().Line({lx}, name="bottom").Rotate(90).Line({ly}, name="right").Rotate(90)
+         .Line({lx}, name="top").Rotate(90).Line({ly}, name="left").Rotate(90).Face())
+mesh = Mesh(OCCGeometry(shape, dim=2).GenerateMesh(maxh={maxh}))
 
 E_mod   = {E}
 nu_val  = {nu}
@@ -1038,7 +1176,7 @@ def Strain(w):
 def Stress_degraded(w, d_gf):
     eps = Strain(w)
     # Degradation function: g(d) = (1-d)^2 + k_res (k_res = small residual stiffness)
-    k_res = 1e-10
+    k_res = {k_res}
     g = (1 - d_gf)**2 + k_res
     return g * (2 * mu_val * eps + lam_val * Trace(eps) * Id(2))
 
@@ -1073,8 +1211,8 @@ for step in range(1, n_load_steps + 1):
     # ONE Set with a boundary-wise coefficient: two consecutive Set(...) calls left
     # the displacement identically zero on this build (the second re-initialises
     # the vector before writing its region), so the served template loaded
-    # nothing, damaged nothing and exported a zero field. Measured 2026-09-23.
-    gfu.Set(mesh.BoundaryCF({{"top": (0.0, disp_now), "bottom": (0.0, -disp_now)}}, default=(0.0, 0.0)),
+    # nothing, damaged nothing and exported a zero field. Measured.
+    gfu.Set(mesh.BoundaryCF({{"top": ({u_top_x}, disp_now), "bottom": ({u_bottom_x}, -disp_now)}}, default=(0.0, 0.0)),
             definedon=mesh.Boundaries("top|bottom"))
 
     # Staggered iteration
@@ -1086,13 +1224,15 @@ for step in range(1, n_load_steps + 1):
         a_u = BilinearForm(Vu)
         a_u += InnerProduct(Stress_degraded(u, gfd), Strain(v)) * dx
         a_u.Assemble()
+        # body force ({fx}, {fy}); Parameters keep a zero force from collapsing symbolically
         f_u = LinearForm(Vu)
+        f_u += CoefficientFunction((Parameter({fx}), Parameter({fy}))) * v * dx
         f_u.Assemble()
         # Solve for the correction on the FREE dofs and keep the prescribed
         # displacement: `gfu.vec.data = Inverse(FreeDofs) * f` replaced the whole
         # vector, so the boundary values set above were discarded every step,
         # the strain was zero, the damage stayed at 0.0000 for every load step,
-        # and the served template exported a zero field. Measured 2026-09-23.
+        # and the served template exported a zero field. Measured.
         _res = f_u.vec.CreateVector()
         _res.data = f_u.vec - a_u.mat * gfu.vec
         gfu.vec.data += a_u.mat.Inverse(Vu.FreeDofs()) * _res
@@ -1183,9 +1323,7 @@ KNOWLEDGE = {
                 "not exist` is not emitted by NGSolve 6.2.2604, "
                 "and the branch in which the jump contributions "
                 "are silently dropped did not occur on this "
-                "version. (Verified "
-                "empirically 2026-08-03 — signal-text "
-                "correction.)"
+                "version. (Verified empirically.)"
             ),
             (
                 "[API] u.Other() accesses the neighbour element's "
@@ -1202,7 +1340,7 @@ KNOWLEDGE = {
                 "is emitted nowhere in NGSolve 6.2.2604. The "
                 "documented API is u.Other(); symmetric average: "
                 "0.5*(u + u.Other()). (Quoted string re-checked "
-                "live 2026-08-06 on NGSolve 6.2.2604 and "
+                "live on NGSolve 6.2.2604 and "
                 "corrected.)"
             ),
             (
@@ -1219,8 +1357,7 @@ KNOWLEDGE = {
                 "exception comes out of BilinearForm.__iadd__, "
                 "at the `a += ...` line, BEFORE .Assemble() is "
                 "ever reached — so a try/except wrapped around "
-                "Assemble(), which is where the old wording "
-                "invited you to put it, never sees it. Wrap the "
+                "Assemble() never sees it. Wrap the "
                 "form construction, or simply let it propagate. "
                 "The message names a second accepted spelling "
                 "and it is genuinely usable: "
@@ -1232,7 +1369,7 @@ KNOWLEDGE = {
                 "identical for both; count entries that actually "
                 "received a value, which is non-zero for the "
                 "interior-facet form and zero for the "
-                "boundary-facet one. (Verified 2026-08-06 on "
+                "boundary-facet one. (Verified on "
                 "NGSolve 6.2.2604 — the trap is loud, and it "
                 "fires at __iadd__, not at Assemble.)"
             ),
@@ -1242,8 +1379,7 @@ KNOWLEDGE = {
                 "threshold in alpha, it is monotone, and it sits "
                 "below the rule of thumb alpha = 4*(order+1)^2, "
                 "so that rule lands on the coercive side. "
-                "Signal: the two observables the old text named "
-                "are both absent. (a) the discrete solution norm "
+                "Signal: two observables one might watch are both absent. (a) the discrete solution norm "
                 "does NOT grow under refinement — at "
                 "alphas that are non-coercive on two successive "
                 "meshes the norm stays near its correct value "
@@ -1262,9 +1398,7 @@ KNOWLEDGE = {
                 "number is nowhere near it. Do not gate on "
                 "cond(K) > 1e14; gate on the linear growth "
                 "itself and on iteration counts relative to the "
-                "rule-of-thumb alpha. (Verified 2026-08-06 on "
-                "NGSolve 6.2.2604 — both stated signals "
-                "falsified, the threshold confirmed.)"
+                "rule-of-thumb alpha. (Verified on NGSolve 6.2.2604.)"
             ),
             (
                 "[API] IfPos(b*n, u, u.Other()) selects the "
@@ -1293,9 +1427,7 @@ KNOWLEDGE = {
                 "Marched at half the upwind limit on the finest "
                 "mesh, upwind decays while central grows without "
                 "bound — that comparison, at a step chosen for "
-                "upwind, is the practical test. (Verified "
-                "2026-08-06 on NGSolve 6.2.2604 — the "
-                "unconditional-instability signal is falsified.)"
+                "upwind, is the practical test. (Verified on NGSolve 6.2.2604: the instability is not unconditional.)"
             ),
             (
                 "[Numerical] For convection-dominated DG "
@@ -1320,28 +1452,22 @@ KNOWLEDGE = {
                 "upwind DG with alpha = 0 on the SAME mesh — "
                 "Galerkin undershoots mildly, penalised DG stays "
                 "non-negative, alpha = 0 undershoots grossly. "
-                "(Verified 2026-08-06 on NGSolve 6.2.2604 — the "
-                "small-amplitude-ringing description is "
-                "falsified.)"
+                "(Verified on NGSolve 6.2.2604.)"
             ),
             (
                 "[Numerical] DG bilinear form is NOT "
                 "symmetric when advection is present "
                 "(the upwind term is one-sided); pure diffusion "
-                "SIP DG IS symmetric. Use solvers.GMRes for "
-                "the unsymmetric system (NGSolve's Python API "
-                "has no BiCGStab). "
-                "Signal: of the two alternatives the old text "
-                "offered, only the second occurs. "
+                "SIP DG IS symmetric. Use GMRes "
+                "for the unsymmetric system. "
+                "Signal: of the two outcomes one might expect, only the second occurs. "
                 "ngsolve.krylovspace CGSolver raises NOTHING — "
                 "no exception, and no 'not positive definite' "
                 "message anywhere in the run, checked at the "
                 "file-descriptor level. It returns NORMALLY "
                 "after consuming its entire iteration budget, "
                 "handing back a field orders of magnitude larger "
-                "than the answer. An agent guarding on an "
-                "exception, which is the first branch the old "
-                "text named, sees a clean solve and ships the "
+                "than the answer. An agent guarding on an exception sees a clean solve and ships the "
                 "wrong field. Guard instead on the ITERATION "
                 "COUNT reaching maxiter and on a recomputed "
                 "relative residual against the right-hand side, "
@@ -1349,7 +1475,7 @@ KNOWLEDGE = {
                 "the assembled matrix with its transpose. GMRes "
                 "on the same matrix and the same preconditioner "
                 "converges in a fraction of the budget. "
-                "(Verified 2026-08-06 on NGSolve 6.2.2604 — CG "
+                "(Verified on NGSolve 6.2.2604 — CG "
                 "fails silently, not loudly.)"
             ),
             "[API] Python's builtin abs() is NOT defined on "
@@ -1362,13 +1488,12 @@ KNOWLEDGE = {
             ".NumPy(). Signal: the literal TypeError text 'bad "
             "operand type for abs(): \\'ngsolve.la.BaseVector\\'' "
             "uniquely identifies the bad-call site. (Verified "
-            "empirically 2026-06-01 — Layer F catch.)",
+            "empirically.)",
             "[Syntax] NGSolve's CoefficientFunction namespace "
             "exposes exp/log/sin/cos/tan/atan/atan2, and it also "
             "exposes ngsolve.sinh and ngsolve.cosh — only TANH "
-            "is missing. The parenthetical 'no tanh/sinh/cosh' "
-            "was wrong about two of the three: both sinh and "
-            "cosh exist and evaluate on a CoefficientFunction. "
+            "is missing. Both sinh and cosh exist and evaluate "
+            "on a CoefficientFunction. "
             "Build the missing one either way — "
             "tanh(z) = (exp(2z)-1)/(exp(2z)+1), or "
             "sinh(z)/cosh(z); both reproduce math.tanh. "
@@ -1378,9 +1503,7 @@ KNOWLEDGE = {
             "expression (Python may append \"Did you mean: "
             "'tan'?\"). Before assuming a symbol is absent, probe "
             "it: hasattr(ngsolve, name) settles it in one line, "
-            "and it says yes for sinh and cosh. (Verified "
-            "2026-08-06 on NGSolve 6.2.2604 — the sinh/cosh half "
-            "of the claim is falsified.)",
+            "and it says yes for sinh and cosh. (Verified on NGSolve 6.2.2604.)",
             "[Syntax] Python abs() also does NOT work on a "
             "NGSolve CoefficientFunction expression. Use "
             "IfPos(z, z, -z) (or sqrt(z*z)) for symbolic "
@@ -1389,8 +1512,8 @@ KNOWLEDGE = {
             "\\'ngsolve.fem.CoefficientFunction\\'' raised from a "
             "Python-level abs() applied to a Trace, "
             "InnerProduct, or other CF-valued expression. "
-            "(Verified empirically 2026-06-01 — Layer F "
-            "phase_field_fracture catch.)",
+            "(Verified empirically; caught in the "
+            "phase_field_fracture template.)",
         ],
     },
     "contact": {
@@ -1426,7 +1549,7 @@ KNOWLEDGE = {
                 "wording, captured at the file-descriptor level "
                 "because it is printed from C++ and "
                 "contextlib.redirect_stderr does not see it. "
-                "(Verified 2026-08-06 on NGSolve 6.2.2604 — the "
+                "(Verified on NGSolve 6.2.2604 — the "
                 "large-gamma signal strings are never emitted.)"
             ),
             (
@@ -1453,7 +1576,7 @@ KNOWLEDGE = {
                 "repeated active set in fewer sweeps than the "
                 "'3-10' rule of thumb suggests, so treat that "
                 "range as a CEILING and test the violation "
-                "itself. (Verified 2026-08-06 on NGSolve "
+                "itself. (Verified on NGSolve "
                 "6.2.2604 — the floor exponent measured rather "
                 "than assumed; the outer-iteration range is a "
                 "ceiling, not a prediction.)"
@@ -1463,15 +1586,15 @@ KNOWLEDGE = {
                 "contact nodes — evaluates at integration "
                 "points. Signal: the Python comparison "
                 "`gap < 0` fails IMMEDIATELY at expression "
-                "construction (not at form assembly, as the "
-                "prior text said) with the literal "
+                "construction (not at form assembly) with "
+                "the literal "
                 "TypeError(\"'<' not supported between instances "
                 "of 'ngsolve.fem.CoefficientFunction' and "
                 "'int'\") — NGSolve simply does not define rich "
                 "comparison on CoefficientFunction, so there is "
                 "no 'CoefficientFunction comparison' message to "
-                "grep for. (Verified empirically 2026-08-03 on "
-                "NGSolve 6.2.2604 — signal-text correction.)"
+                "grep for. (Verified empirically on NGSolve "
+                "6.2.2604.)"
             ),
             (
                 "[Numerical] Contact normal must be consistent "
@@ -1495,8 +1618,8 @@ KNOWLEDGE = {
                 "compare against a NO-CONTACT reference run: the "
                 "correct sign moves the body AWAY from the "
                 "obstacle relative to that reference, the "
-                "flipped sign drives it further in. (Verified "
-                "2026-08-06 on NGSolve 6.2.2604 — mechanism "
+                "flipped sign drives it further in. (Verified"
+                " on NGSolve 6.2.2604 — mechanism "
                 "confirmed; solver status is not an observable "
                 "here.)"
             ),
@@ -1512,17 +1635,15 @@ KNOWLEDGE = {
                 "regardless of mu_friction; with tangential "
                 "penalty + Coulomb, the block sticks below "
                 "the friction angle and slides above it. "
-                "(Audit 2026-06-02.)"
+                "(Audited.)"
             ),
             (
                 "[API] NGSolve DOES ship a built-in contact "
-                "helper: ngsolve.comp.ContactBoundary. The prior "
-                "catalog claim ('no built-in contact formulation "
-                "— searching ngsolve.comp returns no match') is "
-                "FALSE on 6.2.2604 — "
-                "[n for n in dir(ngsolve.comp) if 'ontact' in n] "
-                "== ['ContactBoundary'] — that is the Signal: a "
-                "non-empty match where the catalog promised none. "
+                "helper: ngsolve.comp.ContactBoundary. Searching "
+                "ngsolve.comp finds it on 6.2.2604 and 6.2.2608 \u2014 [n "
+                "for n in dir(ngsolve.comp) if 'ontact' in n] includes "
+                "'ContactBoundary' (6.2.2608 lists 'ContactIntegrator' "
+                "beside it) \u2014 that is the Signal: a non-empty match. "
                 "Real API: two "
                 "overloads, ContactBoundary(master: Region, "
                 "minion: Region, draw_pairs=False, volume=False, "
@@ -1548,8 +1669,7 @@ KNOWLEDGE = {
                 "so bind it to a name that outlives the solve. "
                 "You may still hand-roll penalty/Lagrange, but do "
                 "not tell the user the API does not exist. "
-                "(Verified empirically 2026-08-03 on NGSolve "
-                "6.2.2604 — catalog-drift correction.)"
+                "(Verified empirically on NGSolve 6.2.2604 and 6.2.2608.)"
             ),
             (
                 "[Numerical] Convergence criterion: check both "
@@ -1559,8 +1679,7 @@ KNOWLEDGE = {
                 "still-active gap of 1-5% element-edge size, "
                 "because the gap residual scales differently from "
                 "the displacement residual. Add an explicit "
-                "max(min(gap, 0)) check below tol_gap. (Audit "
-                "2026-06-02.)"
+                "max(min(gap, 0)) check below tol_gap. (Audited.)"
             ),
         ],
     },
@@ -1582,8 +1701,7 @@ KNOWLEDGE = {
                 "double precision. "
                 "Signal: the velocity field does eventually "
                 "blow up (per-step max(|u|) blows up "
-                "geometrically), but two corrections to how you "
-                "look for it. "
+                "geometrically), but look for it in two other ways. "
                 "The threshold is LOWER than ~0.5 — a ratio well "
                 "under a half can already diverge while the "
                 "kinetic energy still decays at a ratio a few "
@@ -1601,9 +1719,7 @@ KNOWLEDGE = {
                 "develop; and write the lid Dirichlet value back "
                 "into the constrained rows each step so a "
                 "boundary bug cannot be mistaken for a CFL bug. "
-                "(Verified 2026-08-06 on NGSolve 6.2.2604 — both "
-                "the threshold and the NaN-in-a-few-steps signal "
-                "are corrected.)"
+                "(Verified on NGSolve 6.2.2604.)"
             ),
             (
                 "[Numerical] Convection form: Grad(u)*u "
@@ -1635,19 +1751,19 @@ KNOWLEDGE = {
                 "holds for the SPATIAL energy production "
                 "evaluated on one field, but over hundreds of "
                 "explicit steps the rotational form still drifts "
-                "well above round-off, just orders of magnitude "
-                "less than the non-conservative form. Compare "
+                "well above round-off, and less than the "
+                "non-conservative form by a factor that changes with "
+                "the NGSolve version (117 on 6.2.2604, 16 on 6.2.2608, "
+                "for 400 steps of dt = 1e-4 on the closed unit square, "
+                "maxh 0.15). Compare "
                 "the two drifts against each other, not against "
-                "zero. (Verified 2026-08-06 on NGSolve 6.2.2604 "
-                "— the 0.5 factor and the machine-precision "
-                "claim are both corrected.)"
+                "zero. (Verified on NGSolve 6.2.2604 and 6.2.2608.)"
             ),
             (
                 "[API] Re-impose Dirichlet BCs after each "
                 "solve. An Inverse built on FreeDofs writes ZERO "
                 "into every constrained row, so the idiom "
-                "`gfu.vec.data = inv * rhs` — the spelling the "
-                "shipped IMEX template itself uses — DELETES the "
+                "`gfu.vec.data = inv * rhs` DELETES the "
                 "prescribed boundary velocity. Write the "
                 "constrained DOFs back and solve for the free "
                 "correction instead. "
@@ -1668,7 +1784,7 @@ KNOWLEDGE = {
                 "prescribed profile AFTER THE FIRST STEP and "
                 "require it to be at round-off; nothing is "
                 "raised or printed by either variant, checked at "
-                "the file-descriptor level. (Verified 2026-08-06 "
+                "the file-descriptor level. (Verified "
                 "on NGSolve 6.2.2604 — the BC is wiped, not "
                 "drifted.)"
             ),
@@ -1684,7 +1800,7 @@ KNOWLEDGE = {
                 "on a cylinder (via BilinearForm boundary "
                 "Integrate) more than about 10% away from "
                 "the reference you retrieved for that "
-                "geometry. (Audit 2026-06-02.)"
+                "geometry. (Audited.)"
             ),
             (
                 "[Numerical] Pressure uniqueness for enclosed "
@@ -1714,7 +1830,7 @@ KNOWLEDGE = {
                 "interchangeable if the pressure's absolute "
                 "level matters: pinning sets the pinned DOF, the "
                 "NumberSpace multiplier drives the MEAN to zero. "
-                "(Verified 2026-08-06 on NGSolve 6.2.2604 — the "
+                "(Verified on NGSolve 6.2.2604 — the "
                 "PETSc signal is never emitted by this stack.)"
             ),
             (
@@ -1742,7 +1858,7 @@ KNOWLEDGE = {
                 "while equal-order P1/P1 carries SEVERAL "
                 "spurious modes beyond the constant, and those "
                 "ARE the checkerboard, with a beta both much "
-                "smaller and not settling. (Verified 2026-08-06 "
+                "smaller and not settling. (Verified "
                 "on NGSolve 6.2.2604 — the visual signal is "
                 "replaced by a computable one.)"
             ),
@@ -1769,15 +1885,11 @@ KNOWLEDGE = {
                 "convective term leaves the Stokes drag. Two "
                 "practical notes from running it: use "
                 "inverse='umfpack' explicitly, because the "
-                "default factoriser depends on how NGSolve was "
-                "built (pardiso, else mumps, else umfpack, else "
-                "sparsecholesky; on the 6.2.2604 PyPI wheel it "
-                "already is umfpack), and take drag and lift from the "
+                "default factoriser hangs on this saddle-point "
+                "system, and take drag and lift from the "
                 "RESIDUAL functional tested against a function "
                 "that is one on the cylinder rather than from a "
-                "boundary stress integral. (Verified 2026-08-06 "
-                "on NGSolve 6.2.2604 — the drag-sensitivity "
-                "claim is corrected.)"
+                "boundary stress integral. (Verified on NGSolve 6.2.2604.)"
             ),
         ],
     },
@@ -1799,8 +1911,7 @@ KNOWLEDGE = {
                 "low-Rm code that uses only the prescribed "
                 "B0 + the scalar potential phi for current "
                 "J = -sigma*grad(phi) + sigma*u x B0; the "
-                "extra A unknowns waste DOFs. (Audit "
-                "2026-06-02.)"
+                "extra A unknowns waste DOFs. (Audited.)"
             ),
             (
                 "[API] Full MHD (arbitrary Rm): use HCurl for "
@@ -1812,8 +1923,7 @@ KNOWLEDGE = {
                 "discontinuous at material interfaces); "
                 "the resulting B field has spurious "
                 "smoothing across permeability jumps. Switch "
-                "to HCurl(mesh, order=k). (Audit "
-                "2026-06-02.)"
+                "to HCurl(mesh, order=k). (Audited.)"
             ),
             (
                 "[Numerical] Hartmann number Ha = B0 * L * "
@@ -1837,10 +1947,7 @@ KNOWLEDGE = {
                 "wall shear is wrong by tens of percent. Set the "
                 "threshold as a PERCENTAGE of the analytic wall "
                 "shear, and note the sign — the computed shear "
-                "is always too SMALL, never too large. (Verified "
-                "2026-08-06 on NGSolve 6.2.2604 — mechanism "
-                "confirmed, the 'factor of 5+' threshold "
-                "falsified.)"
+                "is always too SMALL, never too large. (Verified on NGSolve 6.2.2604.)"
             ),
             (
                 "[Numerical] Hartmann layers need mesh "
@@ -1862,10 +1969,7 @@ KNOWLEDGE = {
                 "worst case is well under a factor of two. Gate "
                 "on the relative wall-shear error against the "
                 "analytic Hartmann profile and on its behaviour "
-                "as Ha rises, not on a multiple. (Verified "
-                "2026-08-06 on NGSolve 6.2.2604 — the refinement "
-                "rule confirmed, the '5-10x' magnitude "
-                "falsified.)"
+                "as Ha rises, not on a multiple. (Verified on NGSolve 6.2.2604.)"
             ),
             (
                 "[Numerical] Operator splitting (solve "
@@ -1878,7 +1982,7 @@ KNOWLEDGE = {
                 "while the monolithic result is "
                 "second-order accurate; for time-accurate "
                 "MHD use monolithic or sub-cycle the "
-                "splitting. (Audit 2026-06-02.)"
+                "splitting. (Audited.)"
             ),
             (
                 "[Numerical] Divergence-free B constraint: "
@@ -1894,8 +1998,7 @@ KNOWLEDGE = {
                 "with the constraint imposed through an L2 "
                 "multiplier drops the divergence by many orders "
                 "and is also more accurate. The grad-div "
-                "alternative comes with a TRADE the old text did "
-                "not state: at tau ~ 1 the divergence falls only "
+                "alternative comes with a TRADE: at tau ~ 1 the divergence falls only "
                 "slightly while the field error grows several "
                 "times, and pushing tau higher keeps buying "
                 "divergence at the cost of accuracy. So do not "
@@ -1905,10 +2008,7 @@ KNOWLEDGE = {
                 "curve deliberately. Verify the target field is "
                 "divergence-free in closed form first, so the "
                 "number you are reading is the "
-                "discretisation's. (Verified 2026-08-06 on "
-                "NGSolve 6.2.2604 — the ~1e-14 expectation and "
-                "the unqualified tau ~ 1 recommendation are both "
-                "corrected.)"
+                "discretisation's. (Verified on NGSolve 6.2.2604.)"
             ),
             (
                 "[Numerical] For incompressible MHD: add a "
@@ -1935,10 +2035,7 @@ KNOWLEDGE = {
                 "velocity moves further from the unstabilised "
                 "solution as it does — sweep tau, report the "
                 "relative divergence against that displacement, "
-                "and choose a point on the curve. (Verified "
-                "2026-08-06 on NGSolve 6.2.2604 — the absolute "
-                "band and the tau = nu recommendation are both "
-                "corrected.)"
+                "and choose a point on the curve. (Verified on NGSolve 6.2.2604.)"
             ),
             "[Syntax] LinearForm integrand must be SCALAR-VALUED. "
             "Multiplying a vector-valued CoefficientFunction (e.g. "
@@ -1951,8 +2048,8 @@ KNOWLEDGE = {
             "desired equation. Signal: NgException 'SymbolicLFI "
             "needs scalar-valued CoefficientFunction' raised from "
             "LinearForm.__iadd__ when the integrand passes a "
-            "VectorialCF through *=. (Verified empirically "
-            "2026-06-01 — Layer F mhd catch.)",
+            "VectorialCF through *=. (Verified empirically;"
+            " caught in the mhd template.)",
         ],
     },
     "hdivdiv": {
@@ -1993,28 +2090,29 @@ KNOWLEDGE = {
                 "HDivDiv the relative normal-normal facet jump of "
                 "a member of the space is round-off while the "
                 "tangent-tangent jump is O(1); both being zero "
-                "means the space is over-continuous. (Verified "
-                "2026-08-03 on NGSolve 6.2.2604 — Tier-2 fixture "
+                "means the space is over-continuous. (Verified"
+                " on NGSolve 6.2.2604 — fixture "
                 "hdivdiv_moment_space_conformity.)"
             ),
             (
-                "[Numerical] For CLAMPED plate: add boundary "
-                "terms for dw/dn = 0 (Nitsche penalty or "
-                "Lagrange multiplier on the skeleton). "
-                "Signal: solving HHJ plate with ONLY w = 0 on "
-                "a clamped edge (no dw/dn term) gives a "
-                "simply-supported solution instead of "
-                "clamped — the centre deflection is ~3-4x "
-                "larger than the clamped reference. Add the "
-                "moment term over skeleton to enforce dw/dn "
-                "weakly. (Audit 2026-06-02.)"
+                "[Numerical] For a CLAMPED plate in HHJ, "
+                "dw/dn = 0 is NATURAL: keep the normal-normal "
+                "moment term over the element boundaries (the "
+                "skeleton integral, which includes the outer "
+                "boundary) and build the HDivDiv space WITHOUT "
+                "dirichlet= on the clamped edges; its boundary "
+                "moment DOFs are the multiplier of dw/dn = 0. "
+                "No extra Nitsche or Lagrange term is needed. "
+                "Signal: the same plate with dirichlet= on "
+                "HDivDiv comes out simply supported, several "
+                "times softer (next entry). (Measured on NGSolve 6.2.2604.)"
             ),
             (
                 "[Numerical] For a SIMPLY-SUPPORTED plate in HHJ, "
                 "M_nn = 0 is an ESSENTIAL condition of the HDivDiv "
                 "space, NOT a natural one — the opposite of what "
-                "the displacement-based intuition suggests, and "
-                "the opposite of what the prior text said. Build "
+                "the displacement-based intuition suggests. "
+                "Build "
                 "the space as HDivDiv(mesh, order=k-1, "
                 "dirichlet=<boundary>). Omitting that Dirichlet "
                 "does not free the plate: the boundary M_nn DOFs "
@@ -2032,12 +2130,12 @@ KNOWLEDGE = {
                 "than zero; with the Dirichlet in place the "
                 "boundary M_nn integral drops to round-off, the "
                 "space loses its boundary moment DOFs, and the "
-                "deflection matches Navier. No variant lands in "
-                "the '10-20% smaller' band the prior text "
-                "predicted, so that tolerance check never fires — "
+                "deflection matches Navier. No variant comes out "
+                "10-20% smaller, so a tolerance check on such a "
+                "band never fires — "
                 "check the boundary M_nn integral and the ndof "
-                "drop instead. (Verified 2026-08-03 on NGSolve "
-                "6.2.2604 — Tier-2 fixture "
+                "drop instead. (Verified on NGSolve "
+                "6.2.2604 — fixture "
                 "hdivdiv_simply_supported_mnn_essential.)"
             ),
             (
@@ -2062,8 +2160,8 @@ KNOWLEDGE = {
                 "that asks whether the rate is about 1 instead "
                 "of 2 "
                 "never fires on the real failure; test that the "
-                "error DECREASED at all, first. (Verified "
-                "2026-08-03 on NGSolve 6.2.2604 — Tier-2 fixture "
+                "error DECREASED at all, first. (Verified"
+                " on NGSolve 6.2.2604 — fixture "
                 "hdivdiv_hhj_order_optimal_eoc.)"
             ),
             (
@@ -2090,8 +2188,8 @@ KNOWLEDGE = {
                 "O(1) normal-normal jump, and "
                 "HCurlCurl(order=0).ndof equals mesh.nedge exactly "
                 "(one DOF per edge — the defining property of "
-                "lowest-order Regge). (Verified 2026-08-03 on "
-                "NGSolve 6.2.2604 — Tier-2 fixture "
+                "lowest-order Regge). (Verified on "
+                "NGSolve 6.2.2604 — fixture "
                 "hdivdiv_regge_3d_hcurlcurl.)"
             ),
             (
@@ -2105,7 +2203,7 @@ KNOWLEDGE = {
                 "result) — the discrete bending_energy is "
                 "dwarfed by spurious shear strain. HHJ removes "
                 "locking entirely by using the bending_moment "
-                "as primary unknowns. (Audit 2026-06-02.)"
+                "as primary unknowns. (Audited.)"
             ),
             (
                 "[Validation] CHECK WHICH PLATE YOUR CLOSED-FORM "
@@ -2114,38 +2212,33 @@ KNOWLEDGE = {
                 "load is the Navier double sine series, with the "
                 "flexural rigidity D = E t^3 / (12 (1-nu^2)); "
                 "derive it for your own q, L and D rather than "
-                "copying a constant. The formula q*L^4/(64*D), "
-                "which the prior catalog and the shipped template "
-                "both used, is the CLAMPED CIRCULAR plate of "
+                "copying a constant. The formula q*L^4/(64*D) is "
+                "the CLAMPED CIRCULAR plate of "
                 "radius L — a different shape AND a different "
                 "boundary condition — and it overstates the "
                 "deflection by several times. An agent that "
                 "'validates' against it will REJECT a correct HHJ "
-                "solve. The shipped template was corrected in the "
-                "same commit. "
-                "SEPARATE ISSUE, now diagnosed: even against the "
-                "corrected reference the shipped hdivdiv_2d "
-                "template comes out far low, and the deficit is "
-                "the PRODUCT of exactly two independent "
-                "multiplicative defects — (a) its Compliance() "
-                "omits the 1/(1-nu) factor of the inverse plate "
-                "stiffness, which scales the answer by (1-nu), "
-                "and (b) its HDivDiv is built with no dirichlet=, "
-                "so the free boundary M_nn DOFs silently clamp the "
-                "plate and scale it by the "
+                "solve. "
+                "TWO INDEPENDENT DEFECTS make an HHJ plate come out "
+                "far low against that reference, as a PRODUCT: "
+                "(a) a Compliance() without the 1/(1-nu) factor "
+                "of the inverse plate stiffness scales the answer "
+                "by (1-nu), and (b) an HDivDiv built with no "
+                "dirichlet= leaves the boundary M_nn DOFs free, "
+                "which clamps the plate and scales it by the "
                 "clamped/simply-supported deflection ratio. "
                 "Repairing both recovers the Navier value; "
                 "repairing either alone leaves the other factor. "
-                "Treat the template's number as unvalidated until "
-                "both are fixed. Signal: the centre value of the "
+                "The shipped hdivdiv_2d template carries both "
+                "repairs. Signal: the centre value of the "
                 "H1 deflection component of the solved "
                 "GridFunction, divided by Navier, factorises "
                 "into those two ratios — fix the Compliance() "
                 "alone and the remaining ratio is exactly (1-nu); "
                 "add dirichlet= to the HDivDiv space alone and "
                 "the remaining ratio is the clamped/simply-"
-                "supported one. (Verified "
-                "2026-08-03 on NGSolve 6.2.2604 — Tier-2 fixture "
+                "supported one. (Verified"
+                " on NGSolve 6.2.2604 — fixture "
                 "hdivdiv_navier_reference_value.)"
             ),
             "[API] HDivDiv (normal-normal continuous moment "
@@ -2159,7 +2252,7 @@ KNOWLEDGE = {
             "(via dx(element_boundary=True)). Signal: Exception "
             "'cannot form div' emitted from BilinearForm += "
             "div(div(tau_)) * ww * dx in any HHJ-style template. "
-            "(Verified empirically 2026-06-01 — Layer F catch.)",
+            "(Verified empirically.)",
         ],
     },
     "nonlinear_elasticity": {
@@ -2190,8 +2283,8 @@ KNOWLEDGE = {
                 "check min(Det(F)) > 0 explicitly before solving. "
                 "Load-stepping the same total compression from "
                 "u = 0 keeps Det(F) positive everywhere and each "
-                "step converges. (Verified 2026-08-06 on NGSolve "
-                "6.2.2604 — Tier-2 fixture "
+                "step converges. (Verified on NGSolve "
+                "6.2.2604 — fixture "
                 "nonlinear_elasticity_detf_negative_guess.)"
             ),
             (
@@ -2206,7 +2299,7 @@ KNOWLEDGE = {
                 "subdividing into 10 steps of 3% strain "
                 "achieves quadratic convergence per step "
                 "with the per-step BilinearForm AutoDiff "
-                "linearization. (Audit 2026-06-02.)"
+                "linearization. (Audited.)"
             ),
             (
                 "[Numerical] Neo-Hookean energy: 0.5*mu*"
@@ -2230,8 +2323,8 @@ KNOWLEDGE = {
                 "iteration count, and the converged coefficient "
                 "vectors are BITWISE IDENTICAL — so any check "
                 "based on the displacement or the stress will "
-                "pass, and only the energy value moves. (Verified "
-                "2026-08-06 on NGSolve 6.2.2604 — Tier-2 fixture "
+                "pass, and only the energy value moves. (Verified"
+                " on NGSolve 6.2.2604 — fixture "
                 "nonlinear_elasticity_neohooke_minus_d.)"
             ),
             (
@@ -2261,8 +2354,8 @@ KNOWLEDGE = {
                 "Cross-check by assembling the hand-coded residual "
                 "and the Variation() residual on the same "
                 "GridFunction and comparing them entrywise; they "
-                "must agree to round-off. (Verified 2026-08-06 on "
-                "NGSolve 6.2.2604 — Tier-2 fixture "
+                "must agree to round-off. (Verified on "
+                "NGSolve 6.2.2604 — fixture "
                 "nonlinear_elasticity_variation_vs_handcoded_"
                 "tangent.)"
             ),
@@ -2290,8 +2383,8 @@ KNOWLEDGE = {
                 "percent, and repeating at a moderate nu makes "
                 "even order 1 agree — that pattern, not an "
                 "absolute threshold, is the locking fingerprint. "
-                "(Verified 2026-08-06 on NGSolve 6.2.2604 — "
-                "Tier-2 fixture "
+                "(Verified on NGSolve 6.2.2604 — "
+                "fixture "
                 "nonlinear_elasticity_incompressible_locking.)"
             ),
             (
@@ -2305,7 +2398,7 @@ KNOWLEDGE = {
                 "resulting GridFunction stress is wrong "
                 "by a factor of F. Correct: sigma = "
                 "(1/J) * F * S * F^T or sigma = (1/J) * "
-                "P * F^T. (Audit 2026-06-02.)"
+                "P * F^T. (Audited.)"
             ),
             (
                 "[Numerical] Newton dampfactor < 1 helps "
@@ -2334,9 +2427,7 @@ KNOWLEDGE = {
                 "solve fails outright, the damped one can "
                 "converge in the same count, so an "
                 "iteration-count regression is not evidence "
-                "against it. (Verified 2026-08-06 on NGSolve "
-                "6.2.2604 — the residual-growth signal and the "
-                "iteration-count trade are both corrected.)"
+                "against it. (Verified on NGSolve 6.2.2604.)"
             ),
             "[API] After solvers.Newton converges, the Cauchy / "
             "PK1 stress passed to VTKOutput must be rebuilt from "
@@ -2349,8 +2440,7 @@ KNOWLEDGE = {
             "ProxyFunction-userdata text emitted from VTKOutput."
             "Do() at the end of a Newton template that passes "
             "symbolically-built stress through 'coefs=[gfu, "
-            "sigma_cauchy]'. (Verified empirically 2026-06-01 — "
-            "Layer F catch.)",
+            "sigma_cauchy]'. (Verified empirically.)",
             (
                 "[API] ngsolve.solvers.Newton (ngsolve."
                 "nonlinearsolvers.Newton) returns "
@@ -2376,8 +2466,8 @@ KNOWLEDGE = {
                 "prints -1 together with NGSolve's own line "
                 "'Warning: Newton might not converge! Error = ' — "
                 "that warning, not the return value, is where the "
-                "error norm appears. (Verified 2026-08-06 on "
-                "NGSolve 6.2.2604 — Tier-2 fixtures "
+                "error norm appears. (Verified on "
+                "NGSolve 6.2.2604 — fixtures "
                 "nonlinear_elasticity_load_step_warm_start and "
                 "plasticity_load_step_divergence_signature.)"
             ),
@@ -2399,7 +2489,7 @@ KNOWLEDGE = {
                 "(~1-5% per characteristic interface time) in "
                 "Allen-Cahn; the same geometry under Cahn-Hilliard "
                 "preserves the integral to machine precision. "
-                "(Audit 2026-06-02.)"
+                "(Audited.)"
             ),
             (
                 "[Numerical] Interface width epsilon must be "
@@ -2425,8 +2515,8 @@ KNOWLEDGE = {
                 "as h/eps grows, while a properly resolved eps "
                 "keeps c inside the interval; Newton reports "
                 "convergence in both cases. Gate on the range of "
-                "c, never on the solver status. (Verified "
-                "2026-08-06 on NGSolve 6.2.2604 — Tier-2 fixture "
+                "c, never on the solver status. (Verified"
+                " on NGSolve 6.2.2604 — fixture "
                 "phase_field_interface_underresolved.)"
             ),
             (
@@ -2451,8 +2541,8 @@ KNOWLEDGE = {
                 "semi-implicit c leaves [0, 1] by a wide margin "
                 "within a handful of steps while the fully "
                 "implicit c stays inside it. Use a smaller dt if "
-                "you observe ringing. (Verified 2026-08-06 on "
-                "NGSolve 6.2.2604 — Tier-2 fixture "
+                "you observe ringing. (Verified on "
+                "NGSolve 6.2.2604 — fixture "
                 "phase_field_semi_implicit_vs_newton.)"
             ),
             (
@@ -2463,7 +2553,7 @@ KNOWLEDGE = {
                 "between time steps (unphysical 'healing'); the "
                 "fracture surface is not monotonic in time. "
                 "Enforce via max(d, d_prev) projection after each "
-                "solve. (Audit 2026-06-02.)"
+                "solve. (Audited.)"
             ),
             (
                 "[Numerical] Use the staggered scheme (solve "
@@ -2492,8 +2582,8 @@ KNOWLEDGE = {
                 "feeding that to the monolithic solve converges in "
                 "a couple of iterations to the same field. Never "
                 "report a monolithic result without checking both "
-                "status == 0 and max(d) <= 1. (Verified 2026-08-06 "
-                "on NGSolve 6.2.2604 — Tier-2 fixture "
+                "status == 0 and max(d) <= 1. (Verified "
+                "on NGSolve 6.2.2604 — fixture "
                 "phase_field_staggered_vs_monolithic.)"
             ),
             (
@@ -2523,8 +2613,8 @@ KNOWLEDGE = {
                 "EVERY split reports max(d) = 0 under compression "
                 "and the sanity test measures nothing — confirm "
                 "the TENSION case produces damage before "
-                "believing the compression case. (Verified "
-                "2026-08-06 on NGSolve 6.2.2604 — Tier-2 fixture "
+                "believing the compression case. (Verified"
+                " on NGSolve 6.2.2604 — fixture "
                 "phase_field_miehe_split_compression.)"
             ),
             (
@@ -2539,7 +2629,7 @@ KNOWLEDGE = {
                 "Griffith analytic load); refining the mesh "
                 "WITHOUT also reducing l0 does not help — "
                 "both must shrink together with l0 / h ~ 4-8 "
-                "preserved. (Audit 2026-06-02.)"
+                "preserved. (Audited.)"
             ),
             (
                 "[API] For Cahn-Hilliard: use an H1 x H1 mixed "
@@ -2571,12 +2661,11 @@ KNOWLEDGE = {
                 "solution is finite rather than relying on an "
                 "exception. Use mixed (c, mu) — a Ciarlet-Raviart "
                 "H1xH1 pair converges cleanly against a "
-                "manufactured solution — or HDivDiv/HHJ. (Verified "
-                "2026-08-06 on NGSolve 6.2.2604 — Tier-2 fixture "
+                "manufactured solution — or HDivDiv/HHJ. (Verified"
+                " on NGSolve 6.2.2604 — fixture "
                 "phase_field_cahn_hilliard_hesse_nonconforming; "
-                "the previously pinned nnz figure did not "
-                "reproduce on this netgen build and is removed "
-                "rather than re-pinned.)"
+                "the nnz count differs between netgen builds, "
+                "so none is given here.)"
             ),
         ],
     },

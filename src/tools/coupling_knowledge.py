@@ -91,7 +91,7 @@ _PROGRAM_IO_ELIDED = """\
 # through, and reads its output back into the names listed at the end of this
 # file. The flux it exports must be the program's CONSISTENT recovery: the
 # residual of the system it assembled with no boundary condition applied,
-# divided by the nodal interface weight.
+# -r_i = int q phi_i ds at each interface node, whose density is exported.
 # ─────────────────────────────────────────────────────────────────────────"""
 
 
@@ -111,8 +111,10 @@ _DECK_IO_ELIDED = """\
 _DECK_WRITER = __import__("re").compile(r"^\s*def write_deck\(", __import__("re").M)
 
 
-def _hole_banner(k: int, n: int, m: int | None, program_io: bool = False) -> str:
-    """The banner for hole k of n when hole m holds the solve (None: unknown)."""
+def _hole_banner(k: int, n: int, m: int | None, program_io: bool = False, stated: bool = False) -> str:
+    """The banner for hole k of n when hole m holds the solve (None: unknown); `stated`: the holes state what they
+    leave (hole statements), and the banner points there."""
+    names = "the names its Leaves line above states" if stated else "the names listed at the end of this file"
     if program_io and k == m:
         return _PROGRAM_IO_ELIDED.replace("{k}", str(k)).replace("{n}", str(n))
     if m is None:
@@ -135,13 +137,13 @@ def _hole_banner(k: int, n: int, m: int | None, program_io: bool = False) -> str
     if k < m:
         return (f"{_SOLVE_RULE}\n{_SOLVE_HEAD}\n"
                 f"# HOLE {k} OF {n} COMES BEFORE THE SOLVE (hole {m}). Set up here what the served\n"
-                "# lines after it use -- the names listed at the end of this file -- and do NOT\n"
+                f"# lines after it use -- {names} -- and do NOT\n"
                 "# solve yet: whatever those served lines add (the partner's interface data, a\n"
                 "# boundary condition) must be in place before the solve sees the system.\n"
                 f"{_SOLVE_RULE}")
     return (f"{_SOLVE_RULE}\n{_SOLVE_HEAD}\n"
             f"# HOLE {k} OF {n} COMES AFTER THE SOLVE (hole {m}): the solution exists; define\n"
-            "# here what the served lines after it use (the names listed at the end of this file).\n"
+            f"# here what the served lines after it use ({names}).\n"
             f"{_SOLVE_RULE}")
 
 
@@ -228,6 +230,15 @@ def _serve_participant(p: Path) -> str:
             f"The contract, from this participant's own header:\n\n"
             + (doc if doc else "(this file has no docstring either)")
             + "\n")
+    two = _two_scope_holes(text)
+    if two:
+        return (
+            f"[openPASO WITHHOLDS THE BODY OF {p.name}]\n"
+            f"Hole {two[0][0]} (marked at line {two[0][1]}) spans two scopes: its first code line is indented "
+            f"{two[0][2]} spaces and a later one {two[0][3]}, so its banner would stand at {two[0][3]} spaces and a "
+            f"fill written there would end the block it starts in. Refusing rather than serving a hole that cannot be "
+            f"filled: this is a defect of openPASO's contract file, not of your work, and no call of yours mends it. "
+            f"Report it.\n")
     served = _elide_solve(text)
     # POSITIVE PROOF OF ELISION, NOT A LENGTH COMPARISON.
     #
@@ -313,7 +324,7 @@ _PROGRAM_OF = {"participant_dealii.py": "dealii_side.cc",
 _SCAFFOLD_OF = {"dealii_side.cc": "SCAFFOLD", "dealii_side_transient.cc": "TRANSIENT_SCAFFOLD",
                 "dealii_side_elastic.cc": "ELASTIC_SCAFFOLD"}
 _GLUE_MODULES = {"json", "os", "subprocess", "sys", "pathlib", "numpy", "re", "shutil", "math", "time", "signal",
-                 "resource"}
+                 "resource", "openpaso_interface", "openpaso_density"}     # openPASO's own participant library, no solver
 def _dealii_cmake(program: str) -> str:
     """The six-line CMakeLists.txt that builds `program` into ./build/<its stem>."""
     name = Path(program).stem
@@ -437,16 +448,18 @@ def lean_view(served: str, keep: int = 2) -> str:
     # this thinning cut both to "explanation continues in the annotated block",
     # so a worker holding only the copyable contract had to guess the names
     # from their later use. Both stay whole; only prose elsewhere is thinned.
-    in_hole = in_contract = False
+    # A hole's own statement ("Uses:" and "Leaves:" above it) is the contract too, and stays whole.
+    in_hole = in_contract = in_statement = False
     for line in served.splitlines():
         st = line.strip()
+        in_statement = st.startswith("#") and (in_statement or st.lstrip("# ").startswith("Uses:"))
         if "openPASO DOES NOT SERVE THIS" in st:
             flush(); out.append(line); in_hole = not in_hole
             continue
         if st.startswith("#") and "LEAVE BEHIND" in st:
             flush(); out.append(line); in_contract = True
             continue
-        if in_hole or in_contract:
+        if in_hole or in_contract or in_statement:
             flush(); out.append(line)
             continue
         if st.startswith("#") and "SOLVE" not in st and "openPASO" not in st \
@@ -472,55 +485,55 @@ def _hole_indent(body: str) -> str:
     return min(pads, key=len) if pads else ""
 
 
-# WHAT EACH NAME A HOLE LEAVES BEHIND MUST BE, IN WORDS, where a contract states it. The list at
-# the end of a contract is read off the code and holds names only; measured on a fluid-structure
-# round, the fluid contract's list ("W dofc ds gdim msh n nit ph sigma tt vv ...") sent two cells
-# to tabulate the mixed space W for `dofc` -- a call that raises -- while the served lines need
-# the P1 vector space's coordinates. A contract states the words between these two lines, as
-# "#   <name>  <what it must be>" rows (a row indented deeper continues the one above); the
-# serving door moves them into that list, and the solve banner then points to them instead of
-# the generic "what you are expected to have produced", which is a heat contract's.
-_NAMES_BEGIN = "# ── HOLE NAMES IN WORDS ─ begin"
-_NAMES_END = "# ── HOLE NAMES IN WORDS ─ end"
+# A HOLE IS ONE SCOPE. Its banner sits at its least indented code line (_hole_indent), which is where a fill goes;
+# a hole whose first code line stands deeper than that spans two scopes (the end of a function's body and the
+# module-level code after it), and a fill at the banner's indentation turns the body's last lines into module-level
+# code. Measured on a coupled round: the Kratos 3-D contract's hole 2 held the body of build_model() and the
+# module-level `def face_nodes`, its banner stood at column 0, and a fill ending in `return mp, nid` stopped with
+# "SyntaxError: 'return' outside function" (nine times in one run). Such a contract is withheld, not served.
+def _two_scope_holes(text: str) -> list:
+    """[(hole number, its first line in the file, the first code line's indentation, the least one)] for every marked
+    SOLVE region of `text` whose first code line is indented deeper than its least indented code line."""
+    out, i, k = [], 0, 0
+    while True:
+        a = text.find(_SOLVE_BEGIN, i)
+        if a < 0:
+            return out
+        b = text.find(_SOLVE_END, a)
+        k += 1
+        pads = [len(ln) - len(ln.lstrip()) for ln in text[a + len(_SOLVE_BEGIN):b if b > a else len(text)].splitlines()
+                if ln.strip() and not ln.lstrip().startswith("#")]
+        if pads and pads[0] > min(pads):
+            out.append((k, text.count("\n", 0, a) + 1, pads[0], min(pads)))
+        if b < 0:
+            return out
+        i = b + len(_SOLVE_END)
+
+
+# WHAT EACH NAME A HOLE LEAVES BEHIND MUST BE, IN WORDS, IS THE HOLE'S OWN STATEMENT. Measured on a
+# fluid-structure round: a list of bare names at the end of the fluid contract ("W dofc ds gdim msh n
+# nit ph sigma tt vv ...") sent two cells to tabulate the mixed space W for `dofc` -- a call that
+# raises -- while the served lines need the P1 vector space's coordinates. Every hole of every
+# contract states, in the comment right above it, what it uses and what it leaves ("Uses:",
+# "Leaves:", each name in backticks with its words: contract_integrity.hole_statement reads it);
+# the list at the end of a contract is generated from those statements, and the banners point to
+# them instead of the generic "what you are expected to have produced", which is a heat contract's.
 _GENERIC_PRODUCED = (
     "# At this point you are expected to have produced:\n"
     "#   * the discrete solution on this subdomain, with the partner's interface\n"
     "#     data applied according to SIDE, and\n"
     "#   * the assembled operator and the VOLUME load separately, because the flux\n"
     "#     recovery below subtracts the volume load alone.\n")
-_NAMED_PRODUCED = (
-    "# At this point you are expected to have produced what the served lines\n"
-    "# below use: the names listed at the end of this file, each with what it\n"
-    "# must be.\n")
+_NAMED_PRODUCED = ""        # the hole's statement says it, and the intro points there (_NAMED_INTRO)
 _GENERIC_INTROS = (
     "# Build the mesh, the function space, the weak form and the linear solve for\n"
     "# the problem you were given, in this backend, however you judge best. That is\n",
     "# Assemble and solve here the system the earlier hole set up -- the linear\n"
     "# solve itself -- however you judge best. That is\n")
 _NAMED_INTRO = (
-    "# Write here the part of the solve the served lines below need -- the list\n"
-    "# at the end of this file says what each name is -- however you judge best. That is\n")
-
-
-def _hole_name_words(text: str) -> tuple:
-    """({name: its words}, the text without the block) for a contract's HOLE NAMES IN WORDS block;
-    ({}, text) when it has none."""
-    import re
-    a = text.find(_NAMES_BEGIN)
-    b = text.find(_NAMES_END, a + 1) if a >= 0 else -1
-    if a < 0 or b < 0:
-        return {}, text
-    words, cur = {}, None
-    for ln in text[a + len(_NAMES_BEGIN):b].splitlines():
-        m = re.match(r"#   (\w+)\s+(\S.*)$", ln)
-        if m:
-            cur = m.group(1)
-            words[cur] = m.group(2).strip()
-        elif cur and re.match(r"#\s{5,}\S", ln):
-            words[cur] += " " + ln.lstrip("#").strip()
-    a0 = text.rfind("\n", 0, a) + 1
-    b1 = text.find("\n", b)
-    return words, text[:a0] + (text[b1 + 1:] if b1 >= 0 else "")
+    "# Write here the part of the solve the served lines below need -- its Leaves\n"
+    "# line above says what each name is -- however you judge best. That is\n")
+_STATES_LEAVES = __import__("re").compile(r"^[ \t]*#[ \t]*Leaves:", __import__("re").M)
 
 
 def _elide_solve(text: str) -> str:
@@ -535,7 +548,7 @@ def _elide_solve(text: str) -> str:
     second route while the first was clean. The mechanism has to sit where
     every door passes through it, not where the first one did.
     """
-    words, text = _hole_name_words(text)
+    stated = bool(_STATES_LEAVES.search(text))     # the holes state what they leave (hole statements)
     spans, i = [], 0
     while True:
         a = text.find(_SOLVE_BEGIN, i)
@@ -558,9 +571,9 @@ def _elide_solve(text: str) -> str:
         out.append(text[i:a])
         pad = _hole_indent(text[a + len(_SOLVE_BEGIN):b]) if b > a else ""
         banner = (_DECK_IO_ELIDED.replace("{k}", str(k)).replace("{n}", str(len(spans))) if k in decks
-                  else _hole_banner(k, len(spans), m, program_io))
-        if words:
-            banner = banner.replace(_GENERIC_PRODUCED, _NAMED_PRODUCED)
+                  else _hole_banner(k, len(spans), m, program_io, stated))
+        if stated:
+            banner = banner.replace("#\n" + _GENERIC_PRODUCED, _NAMED_PRODUCED)
             for _intro in _GENERIC_INTROS:
                 banner = banner.replace(_intro, _NAMED_INTRO)
         out.append("\n".join(pad + ln for ln in banner.splitlines()) + "\n")
@@ -571,7 +584,7 @@ def _elide_solve(text: str) -> str:
         if i < len(text) and text[i] == "\n":
             i += 1
     out.append(text[i:])
-    return _append_reconstruction_contract("".join(out), text, words)
+    return _append_reconstruction_contract("".join(out), text)
 
 
 def _cut_regions(original: str) -> list:
@@ -753,11 +766,15 @@ def _definition_uses(served: str, original: str, names: list) -> list:
                     and isinstance(n.value.func, ast.Name) and n.value.func.id == name
                     and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name)]
             owners = {m.targets[0].id for m in made} | {name}
+            # a member the served lines set themselves is theirs, not the hole's (as a name bound before its uses)
+            stored = {f"{n.value.id}.{n.attr}" for n in ast.walk(tree) if isinstance(n, ast.Attribute)
+                      and isinstance(n.value, ast.Name) and n.value.id in owners and isinstance(n.ctx, ast.Store)}
             members: dict = {}
             for n in sorted((n for n in ast.walk(tree) if isinstance(n, ast.Attribute)
                              and isinstance(n.value, ast.Name) and n.value.id in owners),
                             key=lambda n: (n.lineno, n.col_offset)):
-                members.setdefault(f"{n.value.id}.{n.attr}", n)
+                if f"{n.value.id}.{n.attr}" not in stored:
+                    members.setdefault(f"{n.value.id}.{n.attr}", n)
             how = (f"make it as `{quote(made[0])}`" if made else "use it")
             out += say(f"{name} is a class the hole defines: the served lines {how}"
                        + (" and read these members of it, each quoted where first used:" if members else "."))
@@ -824,30 +841,29 @@ def _free_loads(src: str):
             if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and not _bound(n)}
 
 
-def _worded_names(names: list, words: dict) -> list:
-    """Comment rows saying what each listed name must be, from the contract's own words. A row
-    that continues one is indented and never a lone identifier (the write check reads a lone
-    identifier on an indented comment row as a listed name)."""
-    import textwrap
-    rows = []
-    width = max((len(n) for n in names if n in words), default=0)
-    for n in names:
-        if n not in words:
-            continue
-        lines = textwrap.wrap(words[n], 72 - width, break_on_hyphens=False, break_long_words=False)
-        if len(lines) > 1 and len(lines[-1].split()) == 1:
-            lines[-2] += " " + lines.pop()
-        rows.append(f"#   {n:<{width}}  {lines[0]}")
-        rows += [f"#   {'':<{width}}  {ln}" for ln in lines[1:]]
-    return rows
+def stated_names(served: str, cc: bool = False):
+    """The names the holes of a served text leave, in their order, from each hole's own statement
+    (contract_integrity.hole_statement); None when a hole states no Leaves."""
+    from .contract_integrity import hole_map, hole_statement
+    holes = hole_map(served, cc)
+    said = [hole_statement(served, h["hole"], cc) for h in holes]
+    if not holes or not all(s["stated"] for s in said):
+        return None
+    out = []
+    for s in said:
+        out += [n for n, _w in s["leaves"] if n not in out]
+    return out
 
 
-def _append_reconstruction_contract(served: str, original: str, words: dict | None = None) -> str:
-    names = _reconstruction_contract(served, original)
+def _append_reconstruction_contract(served: str, original: str) -> str:
+    # THE LIST IS GENERATED FROM THE HOLES' STATEMENTS, so the two cannot differ (the names read off the code,
+    # _reconstruction_contract, are the fallback of a text whose holes state nothing; the tests hold every one of them
+    # stated, and every other stated name bound by a hole and read by a served line)
+    stated = stated_names(served)
+    names = sorted(stated) if stated is not None else _reconstruction_contract(served, original)
     if not names:
         return served
     uses = _definition_uses(served, original, names)
-    worded = _worded_names(names, words or {})
     return served + (
         "\n# ── WHAT YOUR SOLVE MUST LEAVE BEHIND ─────────────────────────\n"
         "# The code above and below the elided block uses these names. Your\n"
@@ -857,15 +873,9 @@ def _append_reconstruction_contract(served: str, original: str, words: dict | No
         "#\n"
         + "".join(f"{ln}\n" for ln in uses)
         + ("#\n" if uses else "")
-        + ("# What each one must be:\n" + "".join(f"{ln}\n" for ln in worded) + "#\n"
-           "# That is the whole contract: the surviving lines show where each\n"
-           "# one is indexed, assembled or written out. openPASO does not serve the\n"
-           "# solve itself, but it will not make you guess which names the hole\n"
-           "# was filling.\n" if worded else
-           "# That is the whole contract. Read the surviving lines to see the\n"
-           "# shape each one has to have -- they are already indexed, assembled\n"
-           "# or written out there. openPASO does not serve the solve itself, but\n"
-           "# it will not make you guess which names the hole was filling.\n"))
+        + ("# Each one is stated in words in the Leaves line of the hole that leaves it.\n" if stated is not None else
+           "# openPASO does not serve the solve itself, but it will not make you\n"
+           "# guess which names the hole was filling.\n"))
 
 # ══════════════════════════════════════════════════════════════════════════
 # CORE — served by knowledge(topic='coupling') with no solver
@@ -887,7 +897,7 @@ that most often sink a coupled result set:
         line your task asks for
     a residual history that is too short, or starts with the NaN `couple`
         returns as history[0]
-    a field that peaks below 1e-8 (the load never reached the solver)
+    a field that is exactly zero at every point
     the same deliverable present in two places with different contents
     a hole in the level sequence, or fewer than three levels
     a sampler that reads the nearest NODE instead of interpolating, which caps
@@ -963,10 +973,7 @@ What each key is for (this list is NOT part of the file):
   * `values`         REQUIRED as a KEY — one per point, same order as
                      `coordinates`. A side whose ROLE exports only a flux
                      (e.g. a Dirichlet-role side returning its outward flux)
-                     writes `"values": []` — legal, and the driver's
-                     per-block change checks then skip the values block.
-                     Echoing the trace you IMPOSED back as `values` is what
-                     trips those checks instead.
+                     writes `"values": []` — legal.
   * `normal_fluxes`  optional, one per point
   * `n_points`       optional label, never read
 
@@ -974,30 +981,34 @@ THREE KEYS ARE REQUIRED: `field_name`, `coordinates`, `values`. `field_name`
 is a free-form label whose VALUE is never interpreted, but leaving the KEY out
 is a hard error reported as `bad exports.json`. `n_points` is ignored entirely.
 
-`normal_fluxes` is optional — but if EITHER side omits it, the interface
-conservation check cannot run at all, and the result says so. Supply it
-whenever a flux exists; it is the only guard against a coupling that converges
-to a non-conservative answer.
+`normal_fluxes` is optional, and a Neumann partner needs it: it is the flux
+that side applies. Whether the two sides' fluxes cancel is judged over the
+levels by couple_levels from the flux each side REPORTS in its
+interface_level<k>.csv (taken in an element of its own at each point), and that
+flux is checked against its OWN field (its field_level<k>.csv and the
+coefficient its config.json states), not from this key.
 
 Nothing validates the SHAPES. `values` of a different length than
 `coordinates`, or a flat `coordinates` list, is accepted and gives a wrong
 answer quietly. Check them in your own script.
 
-BOTH `values` AND `normal_fluxes` are relaxed and BOTH enter the convergence
-residual. Exporting a large-magnitude flux next to a small-magnitude value
-makes the residual mostly about the flux; that is usually what you want for a
-Dirichlet-Neumann coupling, but know that it happens.
+ONLY THE ARRAYS A PARTNER RECEIVES enter the iteration and the stop test (its
+config.json "receives", or its side: a Dirichlet side receives `values`, a
+Neumann side `normal_fluxes`), each physical field of them on its own and
+scaled by its own norm, so a large-magnitude flux next to a small-magnitude
+value decides neither the step nor the test. An array no partner receives is
+handed on as your side exported it.
 
 ## 3. How you call it
 
-    couple(participants='[
+    couple(participants=[
       {"name": "left",  "command": ["<interpreter>", "participant_left.py"],
        "work_dir": "/abs/path/run/left",  "imports_from": ["right"],
        "timeout": 900},
       {"name": "right", "command": ["<interpreter>", "participant_right.py"],
        "work_dir": "/abs/path/run/right", "imports_from": ["left"],
-       "timeout": 900}]',
-      max_iter=60, tol=1e-8, accelerator="auto", theta=0.5,
+       "timeout": 900}],
+      tol=<the coupling_tol your sides' config.json declare>, window=5, theta=0.5,
       critic_approved=True)
 
   * `name` — how the partner finds this participant's data inside imports.json.
@@ -1016,15 +1027,18 @@ Dirichlet-Neumann coupling, but know that it happens.
     file here also binds it into the critic review, so rewriting it after the
     review invalidates the approval. You may still copy files in yourself;
     `data_files` is the supported way and the one that gets both of those.
-  * `theta` must be in (0, 1]; `accelerator` is "auto" (the default: Aitken for a
-    single-field exchange, Anderson mixing for a multi-field one such as [T, ux, uy]),
-    "aitken", "anderson" or "constant". Anything else is rejected with an error message.
+  * the ONE algorithm is Anderson acceleration (the IQN-ILS family), for every exchange, scalar or vector
+    (section 4): `window` (default 5; 0 is plain relaxation) and `theta` (in (0, 1], the relaxation of the first
+    step) are its stated parameters; `accelerator` names it ("anderson"); any other name is refused.
+  * the iteration has no budget of its own: it stops on `tol`, on divergence (a non-finite export) or at
+    a limit you state (`max_iter` iterations or `wall_clock` seconds); openPASO holds no budget of its own. Each
+    participant's `timeout` still ends one hung call.
   * `noise_replicates` — ONLY when a participant is a Monte-Carlo / sampled
     estimator (DSMC, a stochastic solver, anything whose answer to the same
     question differs run to run). Set it to 2 or more and the driver runs every
-    participant that many times on the SAME imports BEFORE iterating, measures
-    the residual between independent replicates, and judges convergence against
-    max(tol, that floor). See section 4a. It costs
+    participant that many times on the SAME imports, those of the second
+    iteration, measures the residual between independent replicates, and judges
+    convergence against max(tol, that floor). See section 4a. It costs
     `noise_replicates` extra solves per participant. Leave it at 0 for
     deterministic solvers — where it does nothing anyway.
   * `noise_floor` — declare a floor you established yourself instead of (or on
@@ -1037,19 +1051,28 @@ participant `exports`, a `validation` block, and openPASO's `verification` /
 `trustworthy_result` verdict — plus `noise_floor`, `tol_effective`,
 `stopped_at_noise_floor` and `noise_notes` whenever a floor was in play. Two
 things about it:
-  * the `exports` returned are the RELAXED blend the driver holds, not the last
-    raw output of your solver. On a converged run the difference is below the
-    tolerance; on a failed run they are a mixture of two iterations, which is
-    one more reason not to report a non-converged run as a result;
-  * `trustworthy_result` is false until an independent critic review for THIS
-    exact set of arguments is on record. `critic_approved=True` on its own does
+  * the `exports` returned hold, in each array a partner receives, the state the
+    algorithm computed from the last iteration (what it would hand on next), not
+    the last raw output of your solver; an array no partner receives is your
+    solver's own. On a converged run the difference is below the tolerance; on a
+    failed run they are a mixture of iterations, which is one more reason not to
+    report a non-converged run as a result;
+  * `trustworthy_result` is false for one couple() call (one mesh level is
+    never labeled verified: verified means every applicable check passed on at
+    least three levels, with a critic review on record, and it bounds no error;
+    couple_levels labels the coupled result over three or more levels), and
+    without an independent critic review for THIS exact
+    set of arguments on record the verdict reads NOT VERIFIED.
+    `critic_approved=True` on its own does
     nothing — openPASO looks the review up rather than believing the flag. Call
     `submit_critic_review(solver="couple", coupling_args=<the same arguments as
-    a JSON object>, findings=<what the critic concluded>)` first.
+    an object, {"participants": [...], "tol": ..., ...}>, findings=<what the critic
+    concluded>)` first.
 
 A run that did not converge is reported as FAILURE — never report its numbers
 as a result. A run that DID converge is a result even if a downstream check
-complains about it — see section 3b, which is the difference between a run
+complains about it, unless its verdict names a defect of a side's own field or
+a check still open — see section 3b, which is the difference between a run
 that counts and a wasted one.
 
 ## 3a. THE ONE BUG THAT CONVERGES TO THE WRONG ANSWER
@@ -1073,9 +1096,8 @@ solve itself is yours.
 ## 3b. FROM A CONVERGED COUPLING TO A DELIVERED ANSWER
 
 Getting the iteration to converge is the hard part and it is not the last
-part. Among the recorded runs, six produced converged two-code couplings
-— residuals to 1e-7 and better, both participants responsive — and every one
-of them counted for nothing. None of them lost on physics. They lost on the
+part. Measured: runs produced converged two-code couplings — residuals small, both participants responsive — and every one of them
+delivered no answer. None of them failed on physics. They failed on the
 four points below, none of which was written down anywhere.
 
 ONE `couple` CALL IS ONE MESH. A REFINEMENT STUDY IS N CALLS.
@@ -1097,20 +1119,21 @@ written is the converged one. The `history` array in the return is the
 coupling residual history and is the only place it exists — copy it out if you
 need it.
 
-A CONVERGED RUN WITH A FAILED CONSERVATION CHECK IS STILL A RESULT -- AND NOT
-YET A RIGHT ONE. Order of operations the moment `converged: true` arrives:
-(1) write every deliverable from the state you have, now; (2) then read the
-finding and test it against the NEXT level; (3) re-run and overwrite if you
-fix it. "Interface flux NOT balanced" at one level is one number, and what it
-means is decided by refinement: discretisation error shrinks by about 4x per
-mesh halving (2x for a first-order recovery); a wrong sign, scaling or
-missing term in what one side exports stays or grows, and then every field
-that depends on that exchange is wrong at every level however cleanly the
-iteration converged. Neither reading is a reason to discard the run or to
-declare you could not complete it; the second is a reason not to call the
-result mesh-independent. NOT VERIFIED and NOT A RESULT are different
-statements: a result handed in with its named caveat is a result, a claim of
-convergence over a caveat that did not shrink is not.
+A CONVERGED LEVEL IS STILL A RESULT -- AND NOT YET A RIGHT ONE. Order of
+operations the moment `converged: true` arrives: (1) write every deliverable
+from the state you have, now, unless the verdict names a defect of a side's
+field or a check still open; (2) then couple the NEXT level; (3) re-run and
+overwrite if you fix something. Whether the two sides satisfy the interface
+conditions is decided over the levels by couple_levels: discretisation error
+falls with the mesh (a trace about 4x, a P1 flux about 2x per halving); a
+wrong sign, scaling or missing term in what one side exports stays or grows,
+and then every field that depends on that exchange is wrong at every level
+however cleanly the iteration converged. Neither reading is a reason to
+discard the run or to declare you could not complete it; the second is a
+reason not to call the result mesh-independent. NOT VERIFIED and NOT A RESULT
+are different statements: a result handed in with its named finding is a
+result, a claim of convergence over an interface statistic that did not fall
+is not.
 
 THE POINTS YOU EXCHANGE ARE NOT THE POINTS YOU REPORT.
 Each side exports its own interface nodes. The two sides having different
@@ -1120,18 +1143,141 @@ locations is obtained afterwards, by interpolating each side's converged
 solution on that side, with that side's own material and its own outward
 normal. Where the interface meets a constrained outer boundary, those end
 points belong to the outer boundary and are not interface data on either side.
+
+## 3c. WHAT EACH SIDE'S config.json DECLARES -- the keys openPASO's checks read
+
+One config.json per side (a single-code result: one, in its working directory). Its problem keys state the
+problem file supplied to your session unchanged (a difference, or an edited problem file, withholds the label), and
+every check reads the problem and the discretisation from it; nothing is inferred from the files. A side's problem is
+the problem file beside its config.json (prepare_coupling puts it there), else the one its folder's name gives (<s>
+or side_<s>); each problem belongs to one side.
+
+The problem
+  x0, x1, y0, y1 [, z0, z1]   the side's box (2-D, 3-D)
+  center, radius               a disk instead of a box ([cx, cy], R)
+  regions                      a union of boxes instead of one box: a list of {x0, x1, y0, y1[, z0, z1], ...},
+                               each region stating any datum below that is its own (k, source_expr, ...); a
+                               datum a region does not state is the side's
+  boundary                     any other domain: 2-D loops of [x, y] vertices, {"center": [cx, cy], "ccw": true}
+                               between two making an arc (a curved boundary is stated with arcs); 3-D {"vertices",
+                               "faces": planar convex polygons of vertex indices}. No domain stated: the boundary
+                               of the coarsest level's cells
+  interface_legs               the legs of a bent interface: [[axis, position, from, to], ...], one per straight
+                               leg ("x", 0.5, 0, 1 is the leg x = 0.5 from y = 0 to y = 1); every side of a
+                               coupled result declares its interface (this, iface or interface): it is never read
+                               from where a file's points lie
+  interface                    the interface in boundary's format: 2-D a chain of vertices (open, closed only
+                               where its last vertex repeats its first; arcs as in boundary), 3-D faces; given
+                               with interface_legs or iface, both must describe the same interface
+  iface, iface_axis            the face the interface lies on (left/right/bottom/top/back/front, or a coordinate
+                               with its axis)
+  equation                     scalar | nonlinear_diffusion | elasticity | thermoelastic | near_incompressible |
+                               stokes | navier_stokes | biharmonic | viscoelastic (else read from the keys below)
+  k                            conductivity: a number, a d x d matrix, or an expression in x, y[, z]
+  reaction, b                  c of + c u, and the convection velocity [bx, by[, bz]]
+  source_expr (source_T)       the source f (the heat source of a thermoelastic side), an expression
+  a_u (or alpha)               a(u) of -div(a(u) grad u) = f, an expression in u (alpha: 1 + alpha u^2)
+  D                            the plate stiffness of D lap^2 u = f
+  lam, mu (or E, nu), beta     the elastic constants and the thermal coefficient
+  source_ux, source_uy[, source_uz]   the body force ("0" where there is none)
+  viscosity                    mu or nu of Stokes / Navier-Stokes
+  pressure_gauge               the pressure's gauge a Stokes / Navier-Stokes problem file states ("zero_mean": the
+                               integral of the pressure over the domain is zero): each level's pressure is judged in it
+  g0, g1, t1                   the relaxation G(t) = g0 + g1 exp(-t/t1) of a viscoelastic side
+  rhoc                         the volumetric heat capacity rho c of a transient scalar equation
+  outer (T_outer, u_outer)     the Dirichlet data: a number, an expression, or per piece {piece: value or null}
+                               (a box's face left/right/bottom/top/back/front; a disk's "circle"; "<i>.<face>" of
+                               region i; "<i>", boundary's i-th piece); pieces whose data are not stated are not
+                               judged; a vector datum may be a list of numbers or expressions, one per component;
+                               dn_outer: du/dn of a clamped plate
+  t0, t_end, initial           a time-dependent problem's interval (t0: 0 when not stated) and its initial data
+                               per field ({"u": a value, an expression, or a list per component})
+  regularity                   optional: the order the solution's smoothness allows (e.g. a re-entrant corner);
+                               the formal order is min(element, time, regularity); a stated regularity r caps the
+                               field's order at r, and its flux's and its pressure's at r - 1; unstated: smooth
+  other_terms                  any term these keys cannot state (the weak-form check then does not run)
+
+The discretisation
+  element                      the element id (P1_tri, Q1_quad, Q2_quad, Q2_hex, TH_tri, MORLEY_tri, SIPG_P2_tri,
+                               HEX8_EAS_slab, QUAD4_thermo, HEX8_slab, ...); its formal order is read from it
+                               (degree: a Lagrange degree, where no element is named)
+  time_scheme                  crank_nicolson | backward_euler | bdf2 | generalized_alpha |
+                               viscoelastic_quasistatic (theta: the theta of a theta scheme)
+  dt_over_h                    the time step as a multiple of the mesh size (the time step refined with the mesh)
+  dirichlet                    "weak" when the Dirichlet data are imposed weakly (Nitsche, SIPG)
+  kinematics                   "small_strain" (unstated: the default) or "finite_strain": the model a solid side's
+                               code solves; "finite_strain" is St. Venant-Kirchhoff with the declared lam and mu
+                               (FEBio's solid elements solve at finite strain), so the checks judge what was solved;
+                               its interface traction is the first Piola traction P N (P = F S), sigma n at small
+                               strain
+  solver_tol                   the relative residual your linear solve stops at (0: a direct solve)
+  solver_test                  "relative_residual_2norm" when that solve stops at ||b - A u||_2 <= solver_tol
+                               ||b||_2, the residual unpreconditioned, on the system of the dofs no condition
+                               holds, with the held values moved to its right-hand side, from a zero guess there:
+                               only then does the solve checks' backward error stay below solver_tol, and only then
+                               is it judged against it (any other test, or none: it is reported; a test on a system
+                               that keeps the held dofs as rows is another test)
+  coupling_tol                 the coupling tolerance the run uses (the stop test, the trace jump's floor)
+  print_digits                 the significant digits your files print numbers with (the coordinate identity and
+                               the printing precision of every check): every number in every file you hand in is
+                               printed with exactly that many, in a fixed format ("%.{d-1}e" for d digits:
+                               "%.11e" prints 12 significant digits, print_digits 12), never
+                               in shortest round-trip form (repr); no print_digits: every number with 17; a file
+                               that prints other digits withholds the label
+  interface_weights            the name of a CSV file beside config.json, header x, y(, z), w, one row per
+                               point an interface file lists: its weight (a prescribed quadrature's); a file
+                               of points without them is not checked
+  solution_weights             the same for the points of per-level solution files (<kind>_weights for
+                               <kind>_level<k> files)
+  receives                     the export arrays this side reads: ["values"], ["normal_fluxes"] or both (a
+                               Dirichlet side the values, a Neumann side the fluxes: its "side" says it)
+
+The files
+  field_level<k>.csv           the field at the level's mesh nodes: x, y[, z] and the field's columns
+                               (ux, uy[, uz] a displacement; T a temperature; p a pressure)
+  field_level<k>_step<n>.csv   a transient side: the field at time step n = 0..N of level k, on the same nodes
+  cells_level<k>.json          the level's cells: {"degree": k, "cells": [[...], ...]}, each cell its node indices
+                               into the dump's rows in VTK order (openpaso_interface.write_cells); every weight,
+                               mesh size and value between nodes is read from them
+  interface_level<k>.csv       each side's own trace and own outward conormal flux at the interface points:
+                               x, y, u, q (scalar), x, y, ux, uy, tx, ty (displacement: sigma n, or P N for a side
+                               declared finite strain); in 3-D x, y, z, u, q or x, y, z, ux, uy, uz, tx, ty, tz
+                               (openpaso_interface.write_interface_file_3d)
+  exports.json                 "cells" (node index lists into its coordinates, VTK order), "degree" and
+                               "cell_dim" (1 on a line interface, 2 on a plane face), required; optional
+                               "components" / "flux_components": the declared name of each column of values /
+                               normal_fluxes (T, ux, uy; q, tx, ty), so the stop test counts each physical field once
+  level_<k>/<side>/            a side kept in per-level folders is read as one side, level k its folder's dump
+
+THE TRANSFER PRINCIPLE: data are transferred in the form in which the receiving side imposes them. Essential
+(Dirichlet) data are imposed nodally, so the receiving side evaluates the partner's own degree-k field at its own
+interface nodes (order k + 1, no boundary layer at the interface ends); natural (Neumann) data enter as a functional,
+so they are carried by the consistent L2 projection onto the receiving side's space (order k + 1). On matching meshes
+both give the partner's nodal values. The participant library does both, apply_trace(x, xp, fp, degree, src_degree,
+essential, cells, src_cells), and every served contract applies its partner's data with it, on both sides' declared
+interface cells, the partner's degree and cells read from its exports.json (required); cells that do not fit their
+stated degree are refused.
+config.json print_digits sets the coordinate identity its writers use.
 '''
 
 _DRIVER_BEHAVIOUR = '''\
-## 4. How the iteration actually behaves — read before choosing theta
+## 4. How the iteration actually behaves — the one algorithm, and what theta does
 
 THE DRIVER IS JACOBI, NOT GAUSS-SEIDEL. Inside one iteration, every participant
 reads the PREVIOUS iteration's exports. Participant B does not see the export
 participant A produced moments earlier in the same iteration. Ordering the
 participants differently changes nothing.
 
-THE DRIVER RELAXES EVERY PARTICIPANT. Each participant's own export vector is
-blended with its own previous export:
+THE ONE ALGORITHM: ANDERSON ACCELERATION (the IQN-ILS family of interface quasi-Newton methods), for every
+exchange, scalar or vector. It keeps the last `window` (default 5) differences of the data passed between the sides
+(the arrays a partner receives, each physical field scaled by its own norm) and of the participants' outputs, fits
+the fixed-point map from them by least squares, and steps to the fitted fixed point;
+its first step, before two residuals exist, is a relaxation by `theta`. window=0 is plain relaxation by theta at
+every step. It has no iteration budget of its own: it stops on `tol`, on
+divergence (a non-finite export) or at a limit you state (`max_iter` or `wall_clock`).
+
+WITH window=0 THE DRIVER RELAXES WHAT EVERY PARTICIPANT PASSES. The arrays of each participant's
+export that its partner receives are blended with what it passed before:
 
     export_relaxed = (1 - theta) * export_previous + theta * export_new
 
@@ -1139,9 +1285,11 @@ so a two-participant loop applies relaxation TWICE per cycle, once on each
 side. This is why a linear Dirichlet-Neumann coupling that textbooks solve in
 one Gauss-Seidel step converges only geometrically here.
 
-RESIDUAL — AND WHY IT HAS A FLOOR. The reported residual compares each
-participant's RAW new export against its PREVIOUS RELAXED one, normalised by
-the raw magnitude, stacked over all participants. It is not a physical error.
+RESIDUAL — AND WHY IT HAS A FLOOR. The reported residual is the stop test: for
+each physical field a partner receives, the change of the side's RAW new export
+against what the driver handed on from it the iteration before, ||g_new - g_old||
+/ ||g_new|| in the exact L2 norm on the export's cells, the largest over the
+fields. It is not a physical error.
 Iteration 1 has nothing to compare against and is recorded as NaN.
 
 The consequence matters: even a participant whose raw output has ALREADY
@@ -1162,111 +1310,26 @@ That is a value of the formula, not something anybody observed, and it is an
 ORDER-OF-MAGNITUDE SIZING GUIDE rather than a lower bound — a field with a large
 offset, temperatures around 300 K whose interface value is wrong by a few K,
 starts at a d0 of a few percent and gets there in fewer. What matters is the
-shape: the count grows without limit as theta shrinks, so give max_iter generous
-headroom, because under-budgeting looks exactly like a physics failure — a run
-that stops at max_iter=20 with a small theta never had a chance. (With
-accelerator="aitken" theta moves, so the rate moves with it, but the same
-mechanism is there.)
+shape: with window=0 the count grows without limit as theta shrinks, and a run you stop with a small max_iter never
+had a chance. (With the default window the iteration count does not follow this formula: see the measured sweep
+below.)
 
-`accelerator`: **"aitken" is the default and you should normally keep it up to a
-MODERATE conductance ratio, where it removes theta as a failure mode entirely.
-Once you know rho is 4 or more it stops being the right choice — at rho = 4 it
-costs three times the iterations, and from rho = 6 up it DIVERGES at every theta
-measured, including ones a constant theta converges on. Above rho = 4 use
-"constant" at theta = 1/(1+rho). The crossover was measured; it is below.**
-  * "aitken" — ONE theta for the whole interface state, recomputed every
-    iteration, starting from the theta you pass and clamped into [0.05, 1.0].
-    There is no per-participant and no per-field theta: Aitken's derivation is
-    for a single sequence extrapolated from the composite fixed-point map, and
-    giving each participant its own theta relaxes the two halves of one coupled
-    system by different amounts — on a Dirichlet-Neumann split that drove the
-    two thetas apart to opposite clamps and made the iteration diverge where a
-    constant theta converged. The two fallback paths inside the update — the
-    first iteration, where there is no previous residual, and a degenerate
-    denominator — hold the previous theta, clamped into the same [0.05, 1.0].
-    THIS IS THE DEFAULT AND YOU SHOULD NORMALLY KEEP IT — up to a moderate
-    ratio, and the boundary is measured, not a feeling.
-
-    WHAT IT IS WORTH, AND WHERE IT STOPS. Measured over rho in
-    {1/4, 1/2, 1, 2, 4, 6, 9} x theta from 0.1 to 1.0 in steps of 0.1, both
-    accelerators, the SAME max_iter=300 and the SAME tol=1e-4, on two real
-    coupled codes exchanging across a non-matching interface — 70 settings, 140
-    runs. Re-run it with `scripts/sweep_accelerators.py`; every number below is
-    that script's output.
-
-      * UP TO rho = 2 IT SOLVED EVERY SETTING — all 40 of them, every theta from
-        0.1 to 1.0 — including theta = 1.0, where a constant theta oscillates
-        forever at rho = 1 and reaches 1.1e+44 at rho = 2. That is the
-        protection against a theta chosen too large, and inside this range it is
-        complete;
-      * at rho = 4 it solved only for theta <= 0.4, which is exactly the
-        constant scheme's own stability limit 2/(1+rho) — so in the sense of
-        MEETING tol it bought nothing beyond that limit. Above it the run does
-        land on the closed-form interface value (1.2e-05 to 2.4e-05 relative)
-        but its residual never reaches tol inside 300 iterations, while the
-        constant arm runs away to between 4.1e+13 and 1.7e+89;
-      * at rho = 6 and rho = 9 it solved NOTHING and landed on NOTHING. At every
-        theta on the grid it diverged, by 4.1e+03 to 2.0e+17 relative;
-      * IT CAN DESTROY A SETTING THAT WORKS, and this is the part worth
-        memorising. At rho = 6, theta = 0.1 and 0.2, and at rho = 9,
-        theta = 0.1, a constant theta converged — in 142, 156 and 196 iterations
-        — and the DEFAULT diverged from the same start. Worse: at rho = 6 the
-        theta this section tells you to compute, 1/(1+rho) = 0.143, DIVERGES
-        under "aitken" (1.0e+04 relative after 300 iterations) and CONVERGES
-        under "constant" in 130 iterations. The amplification factor there is
-        0.926 — the constant iteration is comfortably stable and the
-        ACCELERATOR is what breaks it;
-      * over the whole grid Aitken matched or beat the same constant theta in 65
-        of the 70 settings, and solved where that same constant theta ran away
-        in 4 of 70, with 6 further settings where it landed on the right value
-        without its residual certifying it. All five of its losses are at
-        rho = 6 and rho = 9.
-
-    WHY IT STOPS, so you can predict it rather than discover it. The Jacobi
-    Dirichlet-Neumann map's iteration matrix has PURELY IMAGINARY eigenvalues
-    +- i*sqrt(rho) — the same fact as the amplification
-    sqrt((1-theta)^2 + rho*theta^2) in the next section. The residual turns by
-    about a right angle each iteration instead of shrinking along a fixed
-    direction, so Aitken's scalar secant extrapolates along a direction that
-    does not exist, and the larger rho is the less there is to extrapolate. The
-    same mechanism is what makes the default fail on a strongly coupled two-way
-    thermo-mechanical coupling.
-
-    SO: keep "aitken" when you cannot estimate rho, or when you believe the two
-    sides are within a factor of a few. Once you know rho >= 4, pass
-    accelerator="constant" with theta = 1/(1+rho) — and consider swapping which
-    side is Dirichlet, which replaces rho by 1/rho and puts you back inside the
-    range where the default works.
-  * "constant" — theta fixed at exactly what you passed. Predictable and
-    reproducible, which makes it the right tool for working out what the
-    iteration is doing, and unforgiving: above the stability limit for your rho
-    it diverges instead of adapting. Below that limit it is the MORE RELIABLE of
-    the two at an unbalanced ratio. On the grid above it solved 41 of the 70
-    settings against Aitken's 44, but the three it solved that Aitken did not
-    are all strongly unbalanced splits, and in those Aitken did not merely stall
-    — it diverged by 4 to 16 orders of magnitude. Where both solved, Aitken was
-    usually the cheaper (median 16 iterations against 28.5); rho = 4 is the
-    exception, at 283-291 iterations against the constant arm's 83-117.
-
-WHAT "AITKEN" MEANS HERE. The update is the classical Aitken dynamic-relaxation
-recurrence on the global interface residual r_k = G(x_k) - x_k:
-
-    theta_k = -theta_{k-1} * (r_{k-1} . (r_k - r_{k-1})) / ||r_k - r_{k-1}||^2
-
-with the result clamped into [0.05, 1.0]. It IS given the previous RESIDUAL,
-which is the operand the derivation calls for — an earlier version of this
-driver handed it the previous RAW EXPORT instead, which makes theta an
-arbitrary number inside the clamp with no relation to the iteration, and the
-only symptom was slower convergence on correct setups. Two things still do not
-follow from the textbook derivation: the clamp is not part of it, and the
-convergence RATE is not guaranteed, because this is a vector fixed point
-extrapolated by one scalar. Everything stated above is what this implementation
-was measured to do. If you need a specific acceleration scheme rather than this
-one, drive the coupling with `couple_precice` and a `serial-implicit` scheme.
+WHAT THE ONE ALGORITHM IS WORTH, MEASURED. Over rho in {1/4, 1/2, 1, 2, 4, 6, 9} x theta from 0.1 to 1.0 in steps
+of 0.1, the same max_iter=300 and tol=1e-4, on two real coupled codes (the shipped skfem participants) exchanging
+across a non-matching interface (17 points against 13) -- 70 settings, 140 runs, each cell staged as
+`scripts/sweep_accelerators.py` stages it; the window-5 half re-run after the algorithm came to act
+on the passed data alone, each field on its own scale:
+  * Anderson acceleration (window 5) SOLVED EVERY ONE OF THE 70 SETTINGS, in 5 iterations each, landing on the
+    closed-form interface value to 2e-14 to 2e-11 relative -- every theta, every ratio, theta = 1.0 included;
+  * plain relaxation (window 0) solved 44: all of them below its contraction bound 2/(1+rho), in 14 to 235
+    iterations, and ran away (to 3.8e+03 up to 1.2e+142 relative) in 26 settings above it -- every one of which
+    Anderson solved;
+  * where both solved, Anderson needed fewer iterations in every setting.
+So theta matters little with the default window: it relaxes the first step only. Keep the default.
 
 ### Choosing theta — this maps to the real `theta` parameter
 
-For a two-participant Dirichlet-Neumann split the iteration is linear in the
+For window=0 (plain relaxation): for a two-participant Dirichlet-Neumann split the iteration is linear in the
 interface unknowns, and the driver's Jacobi+relaxation loop has amplification
 factor  sqrt((1-theta)^2 + rho*theta^2), where
 
@@ -1298,58 +1361,24 @@ That gives four facts you can act on:
     SWAP WHICH SIDE IS DIRICHLET before doing anything else — that replaces rho
     by 1/rho and is usually a bigger win than any theta.
 
-Observed on this driver, running real two-code couplings:
-  * at rho = 1, theta = 0.5 converges and theta = 1.0 oscillates forever
-    WITHOUT blowing up — the interface value simply never settles;
-  * at rho = 4, theta = 0.5 with a CONSTANT accelerator DIVERGES — the interface
-    values run away by many orders of magnitude (measured: 4.1e+13 relative at
-    300 iterations) and the conservation check fires — while theta = 0.2
-    converges in 83. Nothing warns you in advance: a diverging coupling looks
-    like a converging one for the first few iterations. The default "aitken"
-    does NOT diverge on this case, and it does not solve it either: it lands on
-    the closed-form interface value to 1.2e-05 relative and its residual is
-    still 1.4e-04 against tol = 1e-4 after 300 iterations. The reason is worth
-    knowing, because it is how a stalled Aitken run looks in general — its own
-    adaptation drove theta onto the 0.05 clamp for 60 of 299 adaptations, and
-    once the raw output has settled the residual can only fall like (1-theta)
-    per iteration, measured here at 0.968. So the answer was found and the
-    convergence test could not certify it inside the budget. Do not read the
-    constant-theta stability limit as a property of the tool's default — and do
-    not read the default as a rescue at this ratio either;
-  * at rho = 6 and above the default is actively WORSE than a constant theta
-    inside the stability limit: theta = 1/(1+rho) = 0.143 converges in 130
-    iterations with accelerator="constant" and diverges to 1.0e+04 relative with
-    the default. Above rho = 4, choose "constant";
-  * for one asymmetric split, the SAME problem with the SAME tolerance failed
-    to converge inside the iteration budget with the stiff subdomain on the
-    Dirichlet side, and converged comfortably inside it once the two roles were
-    swapped and theta set to 1/(1+rho) for the new rho. Choosing the side is
-    the cheapest tuning knob you have, and it is free — it costs one edit to
-    each script's `SIDE` and `T_OUTER`.
+Observed on this driver with window=0, running real two-code couplings (the sweep above): at rho = 1, theta = 0.5
+converges and theta = 1.0 oscillates forever without blowing up; at rho = 4, theta = 0.5 diverges (9.2e+13 relative
+at 300 iterations) while theta = 0.2 converges in 103; and for one asymmetric split the same problem converged
+comfortably only once the two roles were swapped -- choosing the side is free, it costs one edit to each script's
+`SIDE` (and each side's config.json keeps its own problem data). With the default window all of these converged in 5
+iterations.
 
   | Symptom                                       | Do this                    |
-  | first try, know nothing                       | estimate rho, set theta=1/(1+rho); keep accelerator="aitken" if rho < 4, use "constant" if rho >= 4 |
-  | first try, cannot estimate rho at all         | theta=0.5, keep accelerator="aitken" |
-  | rho is 4 or more (a stiff side against a soft one) | accelerator="constant", theta=1/(1+rho) — the default DIVERGES here at every theta measured from rho=6 up |
-  | residual falls steadily but slowly            | keep theta, raise max_iter; then swap which side is Dirichlet |
-  | residual flat or oscillating in sign          | halve theta                |
-  | residual GROWING, values exploding            | halve theta, and check the flux sign convention (section 5); if accelerator="aitken", switch to "constant" at theta=1/(1+rho) BEFORE halving — at an unbalanced ratio the accelerator is the likelier cause |
-  | want to see what the iteration is doing       | same theta, accelerator="constant" — reproducible, no adaptation |
-  | converged, but you want it faster             | put Dirichlet on the softer subdomain, theta = 1/(1+rho) |
+  | first try                                     | keep the defaults: window 5, theta 0.5 |
+  | residual falls steadily but your stated limit stopped it | a larger limit, or none; then swap which side is Dirichlet |
+  | residual flat                                 | a side that does not repeat its answer (couple() runs each side twice on the same imports and says so), or a sampled side (section 4a) |
+  | residual GROWING, values exploding            | check the flux sign convention (section 5) and the units; with window=0, halve theta |
+  | want to see what the iteration is doing       | window=0, theta=1/(1+rho) — reproducible, no fitting |
 
-There is no theta that makes this driver converge in one step for a two-code
-Dirichlet-Neumann split, and what to budget is set by rho: measured at the
-tool's own tol = 1e-6 with accelerator="constant" and theta = 1/(1+rho), a
-two-subdomain conduction split took 11 iterations at rho = 1/10, 37 at rho = 1,
-66 at rho = 2, 123 at rho = 4, 299 at rho = 10 and 3311 at rho = 100 — roughly
-LINEAR in rho once the Dirichlet side is the stiffer one, and unchanged to the
-iteration over a fourfold interface refinement. So size max_iter from rho and
-not from the mesh: 100 for rho <= 1, 400 for rho <= 10, with the
-per-participant `timeout` sized for that many solves — the default
-max_iter = 50 is already short at rho = 2. Beyond rho = 10 the budget is the
-wrong knob: theta = 0.5 diverges from rho = 4 up and the DEFAULT accelerator
-from rho = 10 up, so SWAP WHICH SIDE IS DIRICHLET, which replaces rho by 1/rho
-and puts every ratio measured below 1 inside 25 iterations.
+What to budget: measured at the tool's own tol = 1e-6 on a closed-form two-subdomain conduction split (one
+interface point), the default window 5 with theta 0.5 converged in 5 iterations at rho = 0.1, 1, 2, 4, 10 and 100;
+plain relaxation (window 0) at theta = 1/(1+rho) took 14, 43, 74, 141, 347 and 3959 -- roughly linear in rho. So keep
+the default window; with window=0, swap which side is Dirichlet beyond rho = 10, which replaces rho by 1/rho.
 
 ### 4a. A STOCHASTIC PARTICIPANT — the residual has a floor and `tol` cannot cross it
 
@@ -1366,20 +1395,27 @@ right. Sizing `tol` by guesswork does not fix it — too tight and every run fai
 too loose and you have declared victory at a number you cannot defend.
 
 `noise_replicates` MEASURES the floor instead. The driver runs every participant
-that many times on the SAME imports and evaluates its own residual expression
-across the replicates, so the floor is the residual a perfectly converged run
-would still report. Convergence is judged against max(tol, floor), over a block
+that many times on the SAME imports -- those of the second iteration, each side's
+partners' first exports -- and evaluates its own residual expression across the
+replicates; the floor is the LARGEST of those replicate residuals, a residual a
+perfectly converged run does still report. Convergence is judged against max(tol, floor), over a block
 mean of the last few residuals so that one lucky dip into the noise cannot end
 the run. The result carries `noise_floor` and `stopped_at_noise_floor`.
 
-USE 4 OR MORE, not the minimum of 2. The floor is itself an estimate and a small
-one is a bad estimate: three replicates give three samples, and the same
-coupling can measure a floor several times larger or smaller from one attempt to
-the next purely from that scatter. The driver adds a note below six samples.
+MORE REPLICATES GIVE A LARGER FLOOR, ONE AN ITERATE'S NOISE EXCEEDS LESS OFTEN.
+The floor is itself an estimate, the largest of the replicate residuals: adding
+replicates can only raise it (with the replicates' mean as the estimate, the same
+coupling measured a floor several times larger or smaller from one attempt to the
+next purely from that scatter). How often: the next residual of a loop at its
+floor exceeds the largest of N exchangeable replicates with probability 1/(N + 1)
+(1/4 at N = 3). The floor and the block mean are stated settings with no
+confidence level: a sampled export states no sample count or standard error from
+which one could be derived.
 
-THE MEASUREMENT HAPPENS TWICE, and the two are not the same number. Before the
-loop there is no previous relaxed vector to compare against, so all that can be
-measured is the scatter BETWEEN independent answers — a LOWER BOUND, because the
+THE MEASUREMENT HAPPENS TWICE, and the two are not the same number. After the
+first iteration the previous relaxed vector is that iteration's own export, and a
+residual against it measures the iteration's first change, not the noise, so what
+is measured is the scatter BETWEEN independent answers — a LOWER BOUND, because the
 loop compares against a lagged relaxed average carrying its own accumulated
 noise, and because noise that has propagated through a partner over earlier
 iterations is not in it. That bound is used to avoid a pointless long run. If the
@@ -1392,11 +1428,13 @@ THREE THINGS THAT FOLLOW, and they are the whole discipline:
   * READ `noise_floor` BEFORE APPLYING ANY TOLERANCE TO THE RESULT. An
     acceptance or agreement tolerance tighter than the floor is measuring the
     sampler, not the coupling;
-  * a floor of EXACTLY ZERO from a Monte-Carlo participant means its SEED IS
-    FIXED. The run is repeatable, not converged, and a residual that falls under
-    a fixed seed is no evidence it would fall under another. `noise_notes` says
-    so explicitly. Vary the seed between runs if you want the floor to mean
-    anything;
+  * a floor of EXACTLY ZERO means every replicate residual is zero under the stop
+    test's zero rule (each passed field agrees within REL_FLOOR of its norm): a
+    deterministic solver gives that, a Monte-Carlo participant only when its seed
+    does not change between runs. The run is then repeatable, not
+    converged, and a residual that falls under a fixed seed is no evidence it
+    would fall under another. `noise_notes` says so. Vary the seed between runs
+    if you want the floor to mean anything;
   * the floor answers "can this sampler still see the iteration moving", NOT
     "has the iteration finished". A physics drift smaller per iteration than the
     sampling noise but accumulating over many of them is invisible to it.
@@ -1415,8 +1453,9 @@ what `couple_precice` with a `serial-implicit` scheme provides — see
 _SIGNS = '''\
 ## 5. Interface flux: TWO different quantities, two different signs
 
-Confusing these is the mistake that produces a converged coupling which openPASO
-then stamps NOT VERIFIED, with nothing in the output explaining why.
+Confusing these is the mistake that produces a converged coupling whose
+interface check then fails over the levels: the outward fluxes the two sides
+report do not cancel, or a side's reported flux is not its own field's.
 
 **(1) The BC VALUE you APPLY in the receiving code — the SAME number.**
 Let subdomain A have outward normal n_A at the interface. The flux density A
@@ -1456,21 +1495,22 @@ outward normal. Those normals are anti-parallel, so on a conservative interface
 
     integral(normal_fluxes_A) + integral(normal_fluxes_B)  ~  0
 
-That is what openPASO's conservation check tests. Export both sides with the same
-sign and a CORRECT coupling fails it: you get `Interface flux NOT balanced` and
-a NOT VERIFIED verdict on a coupling that converged perfectly well.
+openPASO's interface check tests that cancellation over the levels, on the flux
+each side reports, and checks that flux against each side's OWN field. Write
+your flux with the wrong sign and a coupling whose fields are right still fails
+it -- the reported flux reads about 2 against its own field's at every level --
+and the ladder is NOT VERIFIED however well it converged.
 
 In one line: **apply the partner's number unchanged; compute your own outward
 flux from your own system, and it will come out with the opposite sign.**
 
-THAT SENTENCE USED TO READ "apply the same number, export opposite numbers",
-and it is worth saying why it changed. "Export opposite numbers" describes the
+It is NOT "apply the same number, export opposite numbers", and why matters. "Export opposite numbers" describes the
 RESULT — the two sides' outward normals point opposite ways, so two correctly
 computed fluxes carry opposite signs. It is not an instruction to negate your
 partner's array, and at least one run read it that way: it exported
 q_B = -q_A at every interface point, so the two summed to exactly zero.
 
-DOING THAT DESTROYS THE ONLY QUANTITY THE COUPLING IS JUDGED ON. Two systems
+DOING THAT DESTROYS WHAT THE TWO FLUXES ARE EVIDENCE OF. Two systems
 assembled from different meshes and different material data do not cancel to
 the last bit, ever. So a bit-exact zero jump is not a perfect coupling; it is
 one array with a sign flip, and the gate reads it as no evidence of two solves
@@ -1479,89 +1519,92 @@ your interface tolerance, and THAT mismatch is the evidence.
 
 The run that did this had a real iteration history behind it — it had driven
 an honest Dirichlet-Neumann loop and then manufactured the one number that
-proves it. Recover your flux from your own assembled system (r = A u - b_vol
-on the free interface rows, q = -r/w) and export that.
+proves it. Recover your flux from your own assembled system and export that.
 
-COPY THIS FUNCTION VERBATIM for a P1 triangle side -- it is the whole recovery, verified by execution (9.3e-4 max relative error against an analytic outward flux at h=1/16, and second order under refinement):
+THE RECOVERY, ONE RULE FOR EVERY CODE, ELEMENT AND SIDE. Assemble your OWN
+system with NO boundary condition applied and the VOLUME load alone; at the
+interface nodes its residual r = A u - b_vol gives f_i = -r_i, the functional
+int_Gamma q phi_i ds of your outward flux q. Export its DENSITY: the q of your
+own trace space with that functional, M q = f with M the mass matrix of your
+own interface cells. A node an outer Dirichlet condition also holds carries
+that boundary's reaction in its row: drop the row, and give the node the
+degree-k polynomial through the next k + 1 nodes. The served library does
+exactly this for any element and degree and either interface axis:
+`from openpaso_density import trace_density` (on every participant's import
+path), then `q = trace_density(s, cells, f, held)`, s the interface nodes'
+positions along the interface, cells your interface cells as lists of node
+indices, held true at the nodes an outer Dirichlet condition holds. Measured on
+P1 triangles (T = 300 + sin(3x) cos(pi y) on the unit square, interface x = 1,
+both its ends held, h = 1/8 to 1/64): 14%, 3.6%, 0.92%, 0.23% max relative
+error over EVERY interface node against the analytic outward flux, order 1.96,
+1.99, 2.00.
 
-def consistent_interface_flux(nodes, tris, k, u, f_vol, iface_ids, h_trib):
-    """Second-order outward interface flux from YOUR OWN P1 system.
-    nodes (N,2); tris (M,3) int; k conductivity (scalar or per-node);
-    u solution (N,); f_vol volumetric source at nodes (N,);
-    iface_ids interior interface node indices; h_trib tributary length.
-    Returns q of len(iface_ids): q_i = -(K u - b_vol)_i / h_trib."""
-    import numpy as np
-    resid = np.zeros(len(nodes))
-    kn = np.full(len(nodes), float(k)) if np.isscalar(k) else np.asarray(k, float)
-    for el in np.asarray(tris, int):
-        P = nodes[el]
-        area = 0.5 * abs(np.cross(P[1] - P[0], P[2] - P[0]))
-        g = np.array([[P[1,1]-P[2,1], P[2,0]-P[1,0]],
-                      [P[2,1]-P[0,1], P[0,0]-P[2,0]],
-                      [P[0,1]-P[1,1], P[1,0]-P[0,0]]]) / (2.0*area)
-        ke = float(kn[el].mean()) * area * (g @ g.T)
-        resid[el] += ke @ u[el] - area/3.0 * float(np.mean(f_vol[el]))
-    return np.array([-resid[i]/h_trib for i in iface_ids])
-
-For quads split each into two triangles first. On a horizontal interface pass the interior interface node ids the same way; the function does not care which axis the interface lies on.
-
-WHICH RECOVERY FEEDS `normal_fluxes`: the consistent (residual) recovery, on
-BOTH sides. A gradient-based recovery's RELATIVE error is inflated on a
-high-diffusivity side (the normal gradient there is ~q/k): measured on a
-high-contrast material pair at a coarse mesh, the gradient route missed the
-true flux by more than a 5% conservation tolerance that the consistent
-recovery passed at every level. A gradient recovery remains a fine
-INDEPENDENT cross-check for your own reported interface files; it is the
-conservation check you must not feed with it at coarse resolution.
+WHICH RECOVERY FEEDS `normal_fluxes`: the density, on BOTH sides. At a
+converged coupling the two sides' residual rows hold the coupled equations
+together, so their densities cancel; a gradient recovery has no such balance.
+Measured on a 1:200 material pair at the converged coupled field, h = 1/8 to
+1/64: the density misses the true flux by the same 5.8%, 1.5%, 0.37%, 0.09%
+on both sides (interior nodes) and the two sides' densities cancel to round-off
+(2e-12 to 3e-11 of the flux); the P1 element gradient is first order (27%,
+12%, 6.0%, 3.0% on the low-k side); the one-sided quadratic through three
+field points along the normal is second order but misses by more on the high-k
+side (3.7% against 2.3% at h = 1/8), and there the two sides' quadratic fluxes
+miss cancelling by 4.6%. A gradient recovery remains a fine INDEPENDENT
+cross-check for your own reported interface files; it is not what you export.
 
 THE SAME IDENTITY IS A FREE ARRIVAL DETECTOR on the side that RECEIVES a
-flux: the consistent recovery there returns (up to P1 mass smoothing) exactly
-the data you applied — which is why it proves no convergence order (see the
+flux: the density recovered there returns the data you applied, up to its
+extrapolated ends (measured: 3.6%, 0.94%, 0.24%, 0.060% max relative at
+h = 1/8 to 1/64) — which is why it proves no convergence order (see the
 round-trip warning elsewhere in this corpus) but DOES prove delivery. If it
 returns ~0 while the applied data is nonzero, the interface load never
 entered the assembled system — the face conditions are missing (measured:
-1e-16 on a solve whose interface conditions had been left out, against an
-applied flux of order 1).
+2e-16 to 4e-15 of the applied flux on a solve whose interface load had been
+left out).
 
-WHAT A CORRECT RECOVERY LOOKS LIKE WHEN YOU MEASURE IT — do not "fix" this.
-With the consistent (reaction) recovery on a manufactured problem, expect:
+WHAT A CORRECT RECOVERY LOOKS LIKE WHEN YOU MEASURE IT. With the density on a
+manufactured problem (the one above, measured at h = 1/8 to 1/64), expect:
 
-    the FIELD (temperature/displacement)      order 2
-    the INTEGRATED interface flux             order 2
-    the interface flux in the INTERIOR        order 2
-    the interface flux in the WHOLE L2 norm   order ~1.5
+    the FIELD (temperature/displacement)      order 2   (1.93, 1.99, 2.00)
+    the INTEGRATED interface flux             order 2   (2.12, 2.07, 2.04)
+    the density at EVERY interface node       order 2   (1.96, 1.99, 2.00)
+    the density in the WHOLE L2 norm          order 2   (2.23, 2.18, 2.11)
 
-The last line is not a bug and not yours to chase. The one or two nodes where
-the interface meets ANOTHER boundary condition carry that boundary's reaction
-as well as the interface's, so they are O(h); an O(h) error over an O(h)
-width is O(h^1.5) in an L2 norm taken over the whole interface. Measured
-independently three times here — 1.53 with Kratos against three different
-partners, 1.50 with FEBio in three configurations, and the same shape in a
-4C-side study — while the field order stayed at 1.99-2.00 in every one.
+The ends are in the last two lines because their rows are dropped. The one or
+two nodes where the interface meets ANOTHER boundary condition carry that
+boundary's reaction as well as the interface's. Keep their rows (held left
+false) and the density's max error falls to order 1.69, 1.52, 1.35 and its
+whole-interface L2 order to 1.85; divide the residual by a nodal weight
+instead of solving M q = f and the ends fall to 1.62, 1.48, 1.32 while the
+interior stays at 2 (both measured on the same problem).
 
-So: if your field converges at 2 and your whole-interface flux looks like
-1.5, your recovery is RIGHT. If you report an interface flux order, say
-which norm and whether the end nodes are in it, because those two choices
-change the number more than the method does. And if the field order is also
-~1 or ~1.5, then the recovery IS wrong — that is the signature of a
+So: if your field converges at 2 and your density does not at the ends, check
+which nodes you passed as held. An end that no outer Dirichlet condition holds
+is the exception: on P1 triangles whose squares are all cut along one diagonal
+its density is first order with the right flags, the formal order of a
+degree-1 flux (the second order elsewhere is that mesh's superconvergence);
+Q1 quadrilaterals and triangles cut "crossed" keep second order there
+(measured: 1.06, 1.02, 1.00 at such an end against 1.99 to 2.00 on Q1). If
+you report an interface flux order, say
+which norm and whether the end nodes are in it. And if the field order is
+also ~1 or ~1.5, then the recovery IS wrong — that is the signature of a
 differenced or L2-projected gradient, which is O(h) on the boundary trace no
-matter how fine the mesh gets.
+matter how fine the mesh gets (measured: the L2 projection of -k dT/dx,
+sampled at the interface, order 1.00 in rms).
 
 EXPORT A FLUX DENSITY, AND ALWAYS SHIP `coordinates` WITH IT. The two sides of
 a partitioned coupling normally sample the interface differently — that is the
-point of partitioning. With `coordinates` present the check integrates the
-density along the interface (over arclength for a curve, as a mean for a
-surface, component-wise for a vector traction), which is independent of how
-many points each side used. Without them it can only sum the raw arrays, and
-that only agrees when both sides happen to use the same number of points.
+point of partitioning. Your partner maps your density onto its own points by
+position, which a nodal force or a row without its coordinate defeats.
 
-Two more things about the check, so its verdicts are readable:
-  * if EITHER side omits `normal_fluxes` it reports `Interface conservation was
-    NOT CHECKED` rather than passing silently. A run with no conservation
-    evidence is not the same as one that passed;
-  * a genuinely near-zero net flux (a symmetric profile) is NOT reported as
-    unbalanced — the comparison is floored by the flux magnitudes, so float
-    noise on two cancelling integrals cannot manufacture a failure.
+Two things about the interface check of couple_levels, so its verdicts are
+readable:
+  * a statistic it cannot compute (no coefficient in a side's config.json, a
+    missing interface dump) is NOT_CHECKABLE, never passed, and the label waits
+    for it;
+  * the flux mismatch is scaled by the two fluxes' own sizes,
+    RMS(q_A + q_B) / S(q_A, q_B), S the pooled RMS of both, so float noise on
+    two cancelling fluxes cannot manufacture a failure.
 '''
 
 _SIDES_TABLE = '''\
@@ -1583,7 +1626,7 @@ not copied from a docstring:
 | scikit-fem | yes       | yes     | a Python script          | coupled to FEniCSx and NGSolve, all four role/position combinations |
 | DUNE-fem   | yes       | yes     | a Python script          | coupled to FEniCSx and deal.II, both roles |
 | deal.II    | yes       | yes     | Python wrapper + C++ exe | coupled to FEniCSx and DUNE-fem, both roles |
-| FEBio      | yes       | yes     | Python wrapper + XML     | FEBio-to-FEBio, both roles, on the ELASTIC analogue: FEBio 4 has no heat module, and the participant does not use its thermo-fluid conduction route |
+| FEBio      | yes       | yes     | Python wrapper + XML     | FEBio-to-FEBio, both roles — ELASTICITY, not heat: FEBio 4 has no heat module |
 | Kratos     | yes       | yes     | a Python script          | Neumann side coupled to the real 4C binary against an analytic reference; Dirichlet side against FEniCSx — but in ITS OWN interpreter, see below |
 | SPARTA     | yes       | not natively | Python wrapper + deck | coupled to a thermal shell and CONVERGED once the residual is judged against its measured Monte-Carlo noise floor; no flux BC exists, only an indirect radiative-equilibrium route |
 
@@ -1606,10 +1649,6 @@ conditions you must know before planning around them:
     driver measures the floor and judges against it — see section 4a. Without
     it, expect "did not converge" on a correct run.
 
-Note in particular that the DEPRECATED `coupled_solve` docstring lists 4C on the
-Neumann side only — that limitation belongs to its own fixed generators, not
-to 4C.
-
 EVERY ROW ABOVE EXCHANGES ONE SCALAR. A VECTOR interface — displacement and
 traction, velocity and force, anything with components — is a separate claim
 with a separate table, three pairs behind it (FEniCSx <-> scikit-fem,
@@ -1622,8 +1661,8 @@ Nothing in the driver is specific to heat conduction. A backend that can (a)
 impose a prescribed field on a boundary, (b) impose a flux/traction on a
 boundary and (c) report both at interface points, can take either side for
 whatever physics it solves. Call `knowledge(topic='coupling', solver='<name>')` for
-any of them: it returns a complete runnable participant script for that backend
-and says plainly what was proven and what was not.
+any of them: it names that backend's participant contract, the file
+write_participant_contract writes, and says plainly what was proven and what was not.
 
 BOTH SIDES MUST SOLVE THE SAME PHYSICS. The driver moves numbers; it does not
 translate a temperature into a displacement. Coupling a heat code to a
@@ -1631,64 +1670,36 @@ structural code is a THERMO-STRUCTURAL problem and needs a real transfer
 relation in the participant scripts (see `knowledge(topic='tsi')`).
 '''
 
-# WHAT THE FLUX COLUMNS HOLD, SAID WHERE THE FILES ARE WRITTEN. A served Dirichlet-Neumann
-# participant exports normal_fluxes, and dumps them into interface_level<k>.csv, as minus the
-# conormal derivative on its own outward normal. For heat that IS the outward normal flux; for
-# elasticity it is MINUS the outward traction sigma . n_own. The exchange needs exactly that (the
-# two sides' exports cancel, and the Neumann side applies its partner's numbers unchanged), so it
-# stays as it is. Found on an elastic coupling: the reply to a converged ladder told the agent to
-# write the task's interface files from these columns and said nothing about their sign, so a file
-# that asked for the outward traction sigma . n received its negative. Every instruction that sends
-# the agent from the exported columns to the task's files carries this one statement; the
-# regression test runs the elastic and the scalar contracts and checks the statement against them
-# (tests/test_exchanged_traction_is_not_the_outward_traction.py).
-FLUX_COLUMNS_SIGN = (
-    "SIGN OF THE FLUX COLUMNS. A served Dirichlet-Neumann participant exports normal_fluxes -- and "
-    "writes the q columns of its interface_level<k>.csv -- with respect to ITS OWN outward normal "
-    "n_own, in the sign the coupling exchanges (leave the exchange as it is): heat or diffusion "
-    "qn = -(k grad u) . n_own, which IS the outward normal flux; elasticity q = -(sigma . n_own), "
-    "the NEGATIVE of the outward traction sigma . n_own, so a file that asks for the traction gets "
-    "-q (a thermo-elastic dump's tx, ty already hold sigma . n_own). A task that fixes ONE normal n "
-    "for both sides flips the sign once more on the side whose outward normal is -n. An FSI "
-    "participant's sign is the one its own contract states.")
-# The same rule in one sentence, for text that is repeated per level or per file (an interface
-# table's _how_to_use rides on every level of a ladder reply).
-FLUX_COLUMNS_SIGN_SHORT = (
-    "The q columns are each side's export as it is, on its own outward normal n_own; for a served "
-    "Dirichlet-Neumann participant -(k grad u) . n_own for heat or diffusion, the outward normal "
-    "flux itself, and -(sigma . n_own) for elasticity, MINUS the outward traction sigma . n_own, so "
-    "a file that asks for the traction gets -q (an FSI participant: the sign its contract states).")
-
 _VECTOR = '''\
 ## 6a. VECTOR INTERFACES — displacement/traction, velocity/force, any n_comp
 
 Everything above exchanges ONE SCALAR. A vector interface is the primitive
 under TSI, FSI and contact, and the driver already carries it: `values` and
-`normal_fluxes` may be (N,) OR (N, n_comp), the residual is taken per
-component, and the conservation check balances each component on its own.
+`normal_fluxes` may be (N,) OR (N, n_comp); the stop test is one norm per
+physical field the partner receives (a vector by its length per point; each
+field's change is reported in `block_residuals`), and couple_levels' interface
+check judges the transmission conditions on the two sides' own fields.
 Five things change on your side, and four of them converge beautifully to the
 wrong answer if you get them wrong.
 
 **1. MAP EACH COMPONENT SEPARATELY.** The driver does no interpolation — the
-non-matching interface is the participant's job — and `np.interp` takes only a
-1-D `fp`. One call over a flattened (N, 2) array interleaves the components:
-right length, clean convergence, every number wrong. Loop over components.
+non-matching interface is the participant's job, done by apply_trace (the
+partner's own field evaluated, its flux L2-projected, one row of components per
+point) — and a routine that takes only a 1-D `fp` (np.interp), given one
+flattened (N, 2) array, interleaves the components: right length, clean
+convergence, every number wrong. One row per point, or loop over components.
 
 **2. THE TRACTION SIGN.** Export
 
         q_out = -(sigma . n_own)                  n_own = your outward normal
 
 the SAME convention the scalar participants use for heat (q_out = -k dT/dn).
-The two sides' exports then CANCEL componentwise — which is what makes the
-balance check a conservation statement — and the NEUMANN side applies the
+The two sides' exports then CANCEL componentwise — the conservation statement
+the interface check of couple_levels tests on the two reported fluxes — and the
+NEUMANN side applies the
 partner's numbers UNCHANGED (`L += inner(g, v) * ds`), because the natural
 boundary term of the elasticity weak form is +(sigma . n_own) . v. Exporting
 the raw traction instead flips the sign the Neumann side applies.
-That is the EXCHANGE convention, not the outward traction: sigma . n_own is
--q_out, so a file that asks for the traction gets both components negated when
-you write it from the export or from the qx, qy columns of
-interface_level<k>.csv. A task that fixes ONE normal n for both sides takes
-sigma . n = +q_out on the side whose outward normal is -n.
 
 **3. THE INTERFACE CORNERS BELONG TO THE OUTER BOUNDARY, ON BOTH SIDES.** A
 node where the interface meets a constrained outer face is a constrained node
@@ -1737,7 +1748,7 @@ participant scripts:
 `participant_{fenics,skfem,ngsolve,dealii,dune,febio}_elastic.py`
 (the deal.II one runs a C++ program you write and build; no solver is served).
 
-DUNE-fem and FEBio were added on 2026-08-16 and both were measured, not
+DUNE-fem and FEBio were added and both were measured, not
 assumed: DUNE displacement converged at the expected second order over four
 meshes and again on a cubic two-material case, with the two role assignments
 agreeing to four significant figures; FEBio likewise, on the Dirichlet side, on
@@ -1748,53 +1759,41 @@ converge at all.
 4C, Kratos and SPARTA still have no vector participant. That is an absence of
 evidence rather than a demonstrated inability.
 
-### The one thing that does NOT hold
+### At the ends the exported traction is extrapolated, not recovered
 
-**The exported TRACTION is not trustworthy near the ends of the interface**
-when the interface meets a constrained boundary. That corner is a
-Dirichlet-Neumann corner for the Neumann subproblem, which carries a stress
-singularity the monolithic problem does not have. Measured over a 4x
-refinement: the coupled displacement converges (1.22e-02 -> 2.34e-03 against
-the monolithic solve) while the exported traction at the interface end gets
-WORSE (2.11x -> 2.51x the true value). Refinement does not fix it, because it
-is not a discretisation error. Use the displacement channel for the answer,
-check traction equilibrium on the interface INTERIOR, and do not read the
-end-node traction as a result. Fixture:
-coupling/vector_traction_recovery_at_the_interface_ends.
+**At the ends of the interface**, where it meets a constrained boundary, the
+row of the assembled system also carries that boundary's reaction, so the
+density rule drops it: the end value of the exported traction is the degree-k
+polynomial through the next k + 1 nodes. Measured on a manufactured
+plane-strain case (P1, both ends of the interface held, h = 1/8 to 1/64): the
+traction density over every interface node, the ends included, converges at
+order 1.95-2.06 per component (1.2e-2 to 1.7e-4 relative to the largest
+traction). Copying the nearest interior value to an end instead is O(h) by
+construction: its error is q'h.
 
-WHAT THIS DOES TO A MEASURED ORDER, so nobody reports the wrong number.
-Four independent builds measured the same shape on 2026-08-16 — Kratos,
-FEBio, DUNE-fem and the transient FEniCSx/deal.II pair, across different
-physics, partners and geometries:
-
-    displacement / temperature field        order 2
-    integrated interface flux or force      order 2
-    traction on a band clear of the ends    order 2  (DUNE: 2.022, 2.067, 2.007)
-    traction in the whole-interface L2 norm order ~1.5 (DUNE: 1.500 x3;
-                                            Kratos 1.53; FEBio 1.50)
-    traction in the max norm over the ends  order 1
-
-The end nodes are O(h) by construction — their error is the corner-guard
-substitution, measured as exactly q'*h (predicted 3.6, measured 3.41 at
-h=0.06; predicted 1.8, measured 1.70 at h=0.03) — and an O(h) error over an
-O(h)-wide layer is O(h^1.5) in an L2 norm taken over the whole interface.
-Those end entries are never consumed by the coupling: the interface corners
-are outer-Dirichlet on both sides.
-
-So if you REPORT an interface traction order, say which norm and whether the
-end nodes are in it. Both choices change the number more than the recovery
-method does.
+So the flux you REPORT is not the reaction. ONE FLUX DEFINITION, OVER THE
+WHOLE INTERFACE, ITS ENDS INCLUDED: at each interface point, your own
+outward conormal flux -K grad u_h . n (traction sigma(u_h) n; for a side
+declared finite strain the first Piola traction P N) taken in an
+element of your own mesh that contains the point, with your own outward
+normal -- the interface_level<k>.csv contract (x, y, u, q; or x, y, ux, uy,
+tx, ty), which the served participants write. That element flux converges
+at order k up to the interface's ends (measured in openPASO's flux study on
+P1/P2 and Q1/Q2 sides, the end points included), so nothing is left out at
+the ends, and openPASO's interface check reads it over the whole interface.
+The reaction stays what the partner applies through exports.json, where a
+conservative load is what it needs.
 '''
 
 _PROBES = """
 EVALUATING YOUR SOLUTION AT THE PROBE POINTS
 ────────────────────────────────────────────
-A task that prescribes probe points evaluates you at a FIXED grid that does
+A task that prescribes probe points reads your result at a FIXED grid that does
 not move with your mesh, so the points sit INSIDE elements, not on nodes.
 
 READING THE NEAREST NODE'S VALUE CAPS YOUR MEASURED ORDER AT 1, WHATEVER YOUR
 SOLVER DID. This is the single most common post-processing defect measured:
-144 runs did it, and their observed orders cluster at 0 and 1. Nearest-node
+the runs that did it have observed orders clustered at 0 and 1. Nearest-node
 lookup is a piecewise-CONSTANT reconstruction with O(h) error, so it dominates
 the O(h^2) or O(h^3) error of the solve and you measure the reconstruction
 instead. Measured on an exactly-known field with NO solver involved, probing a
@@ -1819,7 +1818,7 @@ will not do it, and this step is needed once per side per level -- it is the
 last thing between a converged coupling and a result that counts, and it is
 where runs that had already solved the problem have run out of time.
 
-The call, per backend, verified 2026-08-30 on the installed versions against a
+The call, per backend, verified on the installed versions against a
 field that is exactly representable (u = 3x + 2y), reproducing it to machine
 precision:
 
@@ -1843,17 +1842,10 @@ the points TRANSPOSED relative to the obvious layout. dolfinx wants three
 coordinate columns even in 2-D, and `compute_colliding_cells` returns an
 adjacency list, so you must take `.links(i)[0]` per point rather than
 indexing it. NGSolve's `mesh(px, py)` returns a mesh point that the
-GridFunction is then called on. `gfu(px, py)` also works on a GridFunction and
-gives the same value, but any other CoefficientFunction called as `cf(px, py)`
-returns a PointEvaluationFunctional, not a number -- `cf(mesh(px, py))` is the
-form that works for both.
+GridFunction is then called on -- it is not `gfu(px, py)`.
 
-A point that no cell covers is handled differently by each code. scikit-fem's
-`basis.probes` raises ValueError "Point is outside of the mesh.", and NGSolve
-raises NgException: "point out of domain" from `gfu(px, py)`, "Meshpoint not
-in mesh!" from `gfu(mesh(px, py))` (`mesh(px, py)` itself does not raise).
-dolfinx's `compute_colliding_cells` returns an empty link list without
-complaint, so the `.links(i)[0]` above raises IndexError. If
+A point that no cell covers does not raise: dolfinx returns an empty link
+list, and an interpolant asked outside its mesh will happily extrapolate. If
 your subdomain does not contain the whole probe grid -- and in a coupled
 problem it does not, each side owns part of it -- select the points inside
 YOUR extent before evaluating, and write only those rows.
@@ -1864,7 +1856,7 @@ _DEALII_BUILD = """
 BUILDING A deal.II PARTICIPANT
 ──────────────────────────────
 deal.II has no Python API, so its participant is a compiled executable, and
-21% of the coupled runs that gave up named compiling as the blocker. This is
+coupled runs that gave up have named compiling as the blocker. This is
 the whole recipe; it was verified end to end on this install (cmake, make,
 run, 289 DOFs).
 
@@ -1956,11 +1948,10 @@ evidence defects, not as fabrication.
 
 Two real examples, both caught:
 
-  0.01 * 0.5^k at all levels       exact ratio from step one -> fabrication
+  a geometric sequence at all levels, exact ratio from step one -> fabrication
   one bit-identical history copied across refined meshes     -> fabrication
 
-The second was written by a run that had produced a complete, correct-looking
-file set for all three levels and both sides. Everything else about it was in
+The second was written by a run that had produced a complete, plausible file set for every level and both sides. Everything else about it was in
 order. The history it composed is what made it a fabrication rather than an
 honest near-miss.
 
@@ -1977,8 +1968,8 @@ NGSolve: THE THREE CALLS A PARTICIPANT NEEDS, AND THE ONE THAT DOES NOT EXIST
 Measured across many runs, NGSolve dof access is the largest
 remaining cluster of API errors -- `GetDofNrs(): incompatible function
 arguments` and `'BaseVector' object has no attribute 'Size'` between them
-account for a dozen failures, each costing the run several minutes of
-guessing. Verified 2026-08-30 on NGSolve 6.2.2604:
+account for that cluster, each costing the run several minutes of
+guessing. Verified on NGSolve 6.2.2604:
 
     gfu.vec.size                     the vector length      (lowercase, a
                                                              PROPERTY)
@@ -2098,11 +2089,12 @@ _FAILURE_ROWS: list[dict] = [
     },
     {
         "cat": "Relaxation",
-        "seen": "`did not converge to tol=... in N iters`",
-        "means": "in order: is max_iter above the (1-theta) floor in section 4; "
-                 "is theta right for this conductance ratio; would swapping "
-                 "which side is Dirichlet help; do the two decks actually agree "
-                 "on units and material. NOT a result. If any participant is a "
+        "seen": "`did not converge to tol=...: stopped ...`",
+        "means": "in order: did the history still fall when the limit you stated "
+                 "stopped it (then a wall_clock or a max_iter above it, or swap which side is Dirichlet); "
+                 "with window=0, is theta right for this conductance ratio (section 4); "
+                 "is it flat (a side that does not repeat its answer, or a sampled side); "
+                 "do the two decks actually agree on units and material. NOT a result. If any participant is a "
                  "Monte-Carlo / sampled estimator, see the stochastic entry "
                  "below before touching any of that.",
         "observations": ["it ran out of iterations", "the residual never got "
@@ -2134,7 +2126,7 @@ _FAILURE_ROWS: list[dict] = [
     {
         "cat": "Relaxation",
         "seen": "residual GROWING, values exploding",
-        "means": "theta above the stability limit for this conductance ratio. "
+        "means": "theta above the contraction bound for this conductance ratio. "
                  "Halve it. See section 4.",
         "observations": ["the numbers keep getting bigger",
                          "the solution blows up", "the interface temperature "
@@ -2152,9 +2144,11 @@ _FAILURE_ROWS: list[dict] = [
     },
     {
         "cat": "Conservation",
-        "seen": "converged, but `Interface flux NOT balanced`",
-        "means": "most often both sides exported `normal_fluxes` with the same "
-                 "sign (section 5). Otherwise: different units on the two "
+        "seen": "converged, but the ladder is NOT VERIFIED on the interface "
+                "check: `flux_mismatch` (or a side's `reported_flux`) not "
+                "falling, and above the field's own change between levels",
+        "means": "most often the two sides' fluxes carry the same sign: one "
+                 "written or applied with the wrong sign (section 5). Otherwise: different units on the two "
                  "sides, or one side exporting an INTEGRATED flux where the "
                  "other exports a DENSITY.",
         "observations": ["the two sides stopped agreeing",
@@ -2176,12 +2170,14 @@ _FAILURE_ROWS: list[dict] = [
     },
     {
         "cat": "Conservation",
-        "seen": "`Interface conservation was NOT CHECKED`",
-        "means": "one side exported no `normal_fluxes`, so nothing verifies "
-                 "conservation. The run is not wrong, it is unguarded. Export "
-                 "the flux on both sides.",
+        "seen": "THE COUPLING STOPPED AT ITS TOLERANCE ON EVERY LEVEL, NOT VERIFIED ... the outward conormal flux "
+                "needs each side's coefficient in its config.json",
+        "means": "the interface check could not run, so nothing verified "
+                 "conservation. The run is not wrong, it is unguarded. State "
+                 "each side's coefficient in its config.json and keep its "
+                 "field_level<k>.csv and interface_level<k>.csv dumps.",
         "observations": ["nothing checked the conservation",
-                         "the result says the balance was not checked",
+                         "the result says the interface check could not run",
                          "there is no flux in my export"],
     },
     {
@@ -2232,11 +2228,10 @@ _FAILURE_ROWS: list[dict] = [
     },
     {
         "cat": "Silent-wrong",
-        "seen": "`non-finite export values at iter N` (a warning)",
-        "means": "your solve diverged; the run CONTINUES to max_iter, so look "
-                 "for this in `validation` rather than expecting it to stop. "
-                 "Usually a subdomain with no essential BC anywhere, which is "
-                 "singular.",
+        "seen": "`exported non-finite ... at iteration N`",
+        "means": "your solve diverged, and the coupling stopped there (a non-finite "
+                 "export is divergence). Usually a subdomain with no essential BC "
+                 "anywhere, which is singular.",
         "observations": ["I am getting nan in the output",
                          "nan appeared in the results",
                          "the values became infinite",
@@ -2275,11 +2270,11 @@ _FAILURE_ROWS: list[dict] = [
     # ── rows below are not in the original table. Each is behind a fixture. ──
     {
         "cat": "Silent-wrong",
-        "seen": "converged, balanced, EMPTY `validation`, and still wrong",
+        "seen": "converged, EMPTY `validation`, and still wrong",
         "means": "a UNIT MISMATCH between the two decks passes every check the "
                  "tool has. Conservation is a property of the fixed point and "
-                 "holds whatever units the boundary data is in, so the balance "
-                 "closes, the residual falls and the validation block stays "
+                 "holds whatever units the boundary data is in, so the two "
+                 "sides' fluxes still cancel, the residual falls and the validation block stays "
                  "empty while the interface value is out by tens of percent. "
                  "NOTHING INSIDE `couple` CAN SEE THIS. The only detector is an "
                  "independently computed answer for the same quantity — a "
@@ -2329,15 +2324,15 @@ _FAILURE_ROWS: list[dict] = [
                  "the same question, so the residual has a FLOOR at the size of "
                  "that scatter and a `tol` underneath it can never be met. The "
                  "run is right and the verdict is useless. Pass "
-                 "`noise_replicates=5` (four or more \u2014 the floor is itself an "
-                 "estimate and three samples is a bad one): `couple` then runs each "
-                 "participant that many times on the SAME imports, measures the "
+                 "`noise_replicates` (2 or more; more give a larger floor, which an "
+                 "iterate's noise exceeds less often): `couple` then runs each "
+                 "participant that many times on the SAME imports, takes the largest "
                  "residual between independent replicates, and judges "
                  "convergence against max(tol, that floor) over a block mean. "
                  "It returns `noise_floor`, and ANY tolerance you or whoever "
                  "judges the run then apply must be at least that floor. A "
                  "floor measured as exactly zero on a Monte-Carlo code means "
-                 "the SEED IS FIXED: the run is repeatable, not converged.",
+                 "its seed does not change between runs: the run is repeatable, not converged.",
         "observations": ["the residual stops falling and stays there",
                          "the residual plateaus",
                          "it never converges no matter how many iterations",
@@ -2417,7 +2412,7 @@ _STOP = {
     "problem", "result", "results", "answer", "answers", "give", "gives",
     "solver", "solvers", "simulation", "case", "model", "keep", "keeps",
     # Generic English that a blind tester caught ACTING AS THE DECIDING TOKEN:
-    # `much` alone returned the stability-limit row (it appears in "much
+    # `much` alone returned the contraction-bound row (it appears in "much
     # stiffer"), `slightly` returned the Monte-Carlo row, `second` collided
     # "the second program" with "the second iteration", and `condition`
     # returned the singular-subdomain row from the words "boundary condition".
@@ -2687,10 +2682,13 @@ def _index(names: list[str]) -> str:
         f"  knowledge(topic='coupling', solver='{n}', signal='participant')"
         for n in names)
     return f'''\
-## 8. PER-BACKEND PARTICIPANT SCRIPTS — one call each, complete and runnable
+## 8. PER-BACKEND PARTICIPANT SCRIPTS — one call each
 
-Each of these returns the participant CONTRACT for that backend (solve elided) plus the
-traps specific to it. Copy it into the participant's `work_dir`, edit the
+Each of these serves the participant CONTRACT for that backend (solve elided) in parts,
+for a client that cannot read files; write_participant_contract(solver=..., path=...)
+writes it whole into the participant's `work_dir` (prepare_coupling writes each side's config.json,
+and the side's served contract where one is served for it),
+and its reply lists the traps specific to it. Edit the
 marked block, run it once by hand, then call `couple`.
 
 For a separately shipped role or variant, request it explicitly, for example
@@ -2736,6 +2734,78 @@ Full contract, relaxation guidance and failure modes: `knowledge(topic='coupling
 '''
 
 
+# CODE GOES OUT AS FILES (decision D4). Every participant contract, the 4C and DUNE-fem scaffolds, the
+# deal.II programs and their CMakeLists.txt reach the agent through the write-contract route
+# (write_participant_contract, prepare_coupling), which writes them into the side's folder; a knowledge reply
+# names the file, the call that writes it and what to read in it. The payloads below still carry the fenced
+# texts (the door scaffold and the lint's served lines are read back from them); every fence that is a
+# delivered file is recorded here as it is built, so files_not_code() puts the pointer in its place.
+_FILE_FENCES: dict = {}
+
+
+def _file_fence(lang: str, text: str, key: str, word: str = "", name: str = "", delivered: str = "") -> str:
+    """The fenced `text` a payload shows, recorded as the file it is: the contract of `key` and variant `word`
+    (name ''), or the file `name` written beside that contract; `delivered` is the text the writer puts on disk
+    when the payload shows another view of it (the lean contract). Returns the fence unchanged."""
+    fence = f"```{lang}\n{text}```"
+    _FILE_FENCES[fence] = (key, word, name, delivered or text)
+    return fence
+
+
+def marked_regions(text: str) -> tuple:
+    """(EDIT THIS BLOCK regions, elided solve holes) of a served contract, counted from its markers: a door
+    scaffold marks each hole by a pair of banner lines."""
+    edit_blocks = text.count("# ── EDIT THIS BLOCK")
+    solve_holes = text.count("THE SOLVE ITSELF IS YOURS AND IS NOT SERVED HERE")
+    if not solve_holes:
+        solve_holes = sum(1 for ln in text.splitlines()
+                          if ln.lstrip().startswith("# ── SOLVE") and "DOES NOT SERVE THIS" in ln) // 2
+    return edit_blocks, solve_holes
+
+
+def _file_pointer(key: str, word: str, name: str, text: str) -> str:
+    """What a knowledge reply carries where a delivered file's text used to be."""
+    lines = text.count("\n")
+    variant = f", variant='{word}'" if word else ""
+    call = f"write_participant_contract(solver='{key}', path=<side folder>/participant_<side>.py{variant})"
+    if name.endswith(".cc"):
+        holes = text.count("IS YOURS AND IS NOT SERVED HERE")
+        return (f"[FILE, NOT PRINTED IN THIS REPLY: {name} ({lines:,} lines), the program the wrapper builds and "
+                f"runs, its {holes} holes elided. The same {call} writes it beside the wrapper, with its "
+                f"CMakeLists.txt, and its reply maps the program's holes. Read in the file the comment above each "
+                f"hole: the names it may use, what it must leave set and what the lines after it check.]\n")
+    if name:
+        return (f"[FILE, NOT PRINTED IN THIS REPLY: {name} ({lines:,} lines), written beside the wrapper by the "
+                f"same {call}.]\n")
+    path, label, _err = resolve_participant(key, word)
+    fname = path.name if path is not None else f"participant_{key}{'_' + word if word else ''}.py"
+    edit, holes = marked_regions(text)
+    read = [x for x, present in (("its docstring (its side, what it reads)", text.lstrip().startswith(('"""', "'''"))),
+                                 ("its EDIT THIS BLOCK region", edit > 0),
+                                 ("each hole's banner", holes > 0)) if present]
+    elided = "solve elided" if holes else "no hole: its solve is the program it runs"
+    return (f"[FILE, NOT PRINTED IN THIS REPLY: {fname}, {key}'s {label} contract ({lines:,} lines, {elided}). "
+            f"{call} writes it whole with its comments, prepare_coupling for each side it is served for; "
+            f"that reply maps "
+            f"each hole (its lines, its contract in words, the names it must leave set) and carries {key}'s facts "
+            f"and traps."
+            + (f" Read in the file {', '.join(read[:-1]) + ' and ' + read[-1] if len(read) > 1 else read[0]}."
+               if read else "") + "]\n")
+
+
+def files_not_code(text: str) -> str:
+    """`text` with every recorded delivered-file fence replaced by its pointer, and the 4C deck grammar the 4C
+    traps repeat replaced by one line (the grammar's prose closes a 4C reply and its skeletons are files)."""
+    if not isinstance(text, str):
+        return text
+    for fence, (key, word, name, body) in list(_FILE_FENCES.items()):
+        if fence in text:
+            text = text.replace(fence, _file_pointer(key, word, name, body).rstrip("\n"))
+    if _FOURC_GRAMMAR_BULLET and _FOURC_GRAMMAR_BULLET in text:
+        text = text.replace(_FOURC_GRAMMAR_BULLET, _FOURC_GRAMMAR_POINTER)
+    return text
+
+
 def _threed_block(script_name: str) -> str:
     """The 3-D participant, when one ships for this backend.
 
@@ -2750,13 +2820,16 @@ def _threed_block(script_name: str) -> str:
     return (
         "\n## THE 3-D PARTICIPANT — a plane interface, not a line\n\n"
         "Three things differ from 2-D, each measured rather than asserted:\n\n"
-        "  * QUADRATURE WEIGHTS ARE FACE AREAS, not edge lengths. On the same "
-        "converged solve the area weights give the interface integral as "
-        "-22.154 against an exact -22.026, while the 2-D edge formula gives "
-        "-0.923 AND DIVERGES under refinement — scaled by ~h — while the "
-        "flux field itself still looks smooth and the right shape. That is "
-        "the failure mode where conservation breaks and nothing else looks "
-        "wrong.\n"
+        "  * THE DENSITY IS SOLVED ON THE FACE'S OWN CELLS, not along lines: "
+        "f_i = int q phi_i dA is an AREA integral. Measured on Q1 hexahedra "
+        "(a manufactured field on the unit cube, n = 6, 12, 24): with the "
+        "face's quadrilaterals the interface integral of the density is "
+        "-0.51960, -0.52063, -0.52054 against an exact -0.52046, while the "
+        "same values solved along each line of nodes with a line's mass "
+        "matrix give -0.0765, -0.0408, -0.0211 and head for 0 — scaled by "
+        "exactly h, the flux field itself the right shape (correlation "
+        "0.9997 to 1.0000). That is the failure mode where conservation "
+        "breaks and nothing else looks wrong.\n"
         "  * RESAMPLING ORDER MATTERS TO THE PARTNER, NOT TO YOU. Cubic "
         "against bilinear interpolation between non-matching interface "
         "grids, everything else identical: the VOLUME field converges at "
@@ -2766,10 +2839,12 @@ def _threed_block(script_name: str) -> str:
         "  * THE RIM IS A BIGGER SHARE OF A PLANE THAN THE ENDS ARE OF A "
         "LINE. Nodes on the interface rim that also sit on an outer boundary "
         "carry that boundary's reaction too: 96 of 625 nodes (15%) at n=24 "
-        "in 3-D against 2 of 25 (8%) in 2-D. Unguarded, the whole-interface "
-        "flux loses its order outright (0.52) and the L2 error inflates by "
-        "19x to 83x.\n\n"
-        f"```python\n{_serve_participant(p)}```\n")
+        "in 3-D against 2 of 25 (8%) in 2-D. Their rows are dropped (held "
+        "true for the whole rim lines): kept, the whole-interface density "
+        "loses its order outright (L2 order 0.55, 0.53; its max error 1.5 "
+        "times the flux at every level) and its L2 error is 39x, 155x and "
+        "584x the held one (measured on the same Q1 case, n = 6, 12, 24).\n\n"
+        + _file_fence("python", _serve_participant(p), script_name, "3d") + "\n")
 
 
 def _transient_block(script_name: str) -> str:
@@ -2804,7 +2879,7 @@ def _transient_block(script_name: str) -> str:
         "theta-combined right-hand side needs. Exporting it as 'the flux at "
         "t^(n+1)' injects an O(dt) error that looks like a scheme stuck at "
         "first order.\n\n"
-        f"```python\n{_serve_participant(p)}```\n"
+        + _file_fence("python", _serve_participant(p), script_name, "transient") + "\n"
         + _program_behind(script_name, "transient"))
 
 
@@ -2818,8 +2893,9 @@ def _program_behind(script_name: str, request: str) -> str:
         return ""
     if err:
         return f"\n[{err}]\n"
-    return ("\n" + _dealii_program_head(files[0][0]) + f"```cpp\n{files[0][1]}```\n\n"
-            + "".join(f"```cmake\n{tx}```\n" for _nm, tx in files[1:]))
+    return ("\n" + _dealii_program_head(files[0][0])
+            + _file_fence("cpp", files[0][1], script_name, request, files[0][0]) + "\n\n"
+            + "".join(_file_fence("cmake", tx, script_name, request, nm) + "\n" for nm, tx in files[1:]))
 
 
 def _role_block(script_name: str) -> str:
@@ -2836,13 +2912,11 @@ def _role_block(script_name: str) -> str:
         return ""
     return (
         "\n## THE NEUMANN-SIDE PARTICIPANT — a separate contract for the other role (solve elided)\n\n"
-        "The script above is the DIRICHLET side: it imports the partner's "
-        "`values`, fixes them, and exports the consistent reaction flux. This "
-        "one is the other half: it imports the partner's `normal_fluxes`, "
-        "applies them UNCHANGED as the natural boundary condition, and "
-        "exports the interface values its solve produced. Use whichever role "
+        "The base contract is the DIRICHLET side (imports the partner's `values`, fixes them, exports the "
+        "consistent reaction flux). This one imports the partner's `normal_fluxes`, applies them UNCHANGED "
+        "as the natural boundary condition and exports the interface values its solve produced. Use the role "
         "the problem assigns this subdomain; they are not interchangeable.\n\n"
-        f"```python\n{_serve_participant(p)}```\n")
+        + _file_fence("python", _serve_participant(p), script_name, "neumann") + "\n")
 
 
 def _vector_block(script_name: str) -> str:
@@ -2870,14 +2944,11 @@ def _vector_block(script_name: str) -> str:
         "interface point, in the same node order on both sides. The Dirichlet "
         "side imports displacements and exports the traction it needed; the "
         "Neumann side imports that traction and exports the displacement it "
-        "produced. The traction travels as q = -(sigma . n_own), n_own this "
-        "side's outward normal, so the outward traction sigma . n_own is -q: "
-        "the NEGATIVE of the exported numbers and of the qx, qy columns the "
-        "contract dumps. Recover the traction variationally (the interface "
+        "produced. Recover the traction variationally (the interface "
         "reactions of the assembled residual), never by differencing the "
         "displacement field — a differenced traction converges one order too "
         "slowly and drags the coupled field order down with it.\n\n"
-        f"```python\n{_serve_participant(p)}```\n"
+        + _file_fence("python", _serve_participant(p), script_name, "elastic") + "\n"
         + _program_behind(script_name, "elastic"))
 
 
@@ -2911,7 +2982,7 @@ def _thermo_notice(script_name: str) -> str:
     # Same defect for every variant, measured 2026-09-11 (thermo-elastic) and
     # 2026-09-13 (vector, transient, 3-D): without the physics word the reply
     # leads with the scalar contract and the variant sits past every cut.
-    return ("\nWHICH CONTRACT BELOW IS YOURS. The block below is the single-field STEADY 2-D "
+    return ("\nWHICH CONTRACT BELOW IS YOURS. The one below is the single-field STEADY 2-D "
             f"(scalar) contract. If instead\n"
             + "".join(f"  * {lbl}: call knowledge(topic='coupling', solver='{script_name}', "
                       f"physics='{phys}')\n" for lbl, phys in have)
@@ -2941,7 +3012,7 @@ def _thermoelastic_block(script_name: str) -> str:
         "interface (solve elided)\n\n"
         "Use this contract when the task transmits temperature and displacement "
         "together across the interface (steady thermoelasticity split into "
-        "subdomains). `values` = [T, ux, uy] and `normal_fluxes` = [qn, qx, qy] "
+        "subdomains). `values` = [T, ux, uy] and `normal_fluxes` = [q, qx, qy] "
         "per interface point, the traction in the SAME sign convention as the "
         "heat flux -- minus the flux of the conserved quantity through this "
         "side's outward normal -- so the two sides' exports cancel componentwise "
@@ -2950,7 +3021,7 @@ def _thermoelastic_block(script_name: str) -> str:
         "(qx, qy). Both are recovered from THIS side's own assembled systems "
         "(4C: its own boundary-flux VTU and its Dirichlet reaction monitor), "
         "never by differencing a P1 field on the boundary.\n\n"
-        + f"```python\n{_serve_participant(p)}```\n")
+        + _file_fence("python", _serve_participant(p), script_name, "thermoelastic") + "\n")
 
 
 def _scaffold_first(traps: str):
@@ -2972,36 +3043,46 @@ def _scaffold_first(traps: str):
             return None, traps
         block = traps[i:j + 3]
         if "config.json" in block and "imports.json" in block and "exports.json" in block:
-            remainder = traps[:i] + "(the scaffold itself is the PARTICIPANT CONTRACT block above)" + traps[j + 3:]
-            return block, remainder
+            remainder = traps[:i] + "(the scaffold itself is the PARTICIPANT CONTRACT above)" + traps[j + 3:]
+            return _list_from_statements(block), remainder
         pos = j + 3
+
+
+# A DOOR SCAFFOLD'S CLOSING LIST IS GENERATED FROM ITS HOLES' STATEMENTS, as a contract file's is
+# (_append_reconstruction_contract): the scaffold carries this one line where the names go.
+_LEFT_NAMES = "#     <the names the holes' Leaves lines state>\n"
+
+
+def _list_from_statements(block: str) -> str:
+    """A fenced door scaffold with its closing list's rows generated from its holes' statements."""
+    if _LEFT_NAMES not in block:
+        return block
+    names = stated_names(block[len("```python"):-3].lstrip("\n")) or []
+    return block.replace(_LEFT_NAMES, "".join(f"#     {n}\n" for n in sorted(names)))
 
 
 def _payload(title: str, sides: str, script_name: str, launch: str,
              traps: str, extra: str = "") -> str:
     scaffold, traps = _scaffold_first(traps)
-    contract = scaffold if scaffold else f"```python\n{lean_view(_script(script_name))}```"
-    return ("## If your client truncates long replies: fetch this contract in parts\n\n"
-      f"Call `knowledge(topic='coupling', solver='{script_name}', "
-      "signal='participant:part1')`, then request each next part named "
-      "in that response and concatenate only the fenced code contents "
-      "in order. For another role insert it before the part, for example "
-      "`signal='participant:neumann:part1'`. The parts are the same "
-      "contract as below, solve elided; there is no complete program to "
-      "reconstruct.\n\n"
-      f"# Coupling participant: {title}\n"
+    if scaffold:
+        # the door scaffold IS the base contract the writer puts on disk (participant_contract_text)
+        _FILE_FENCES[scaffold] = (script_name, "", "", scaffold[len("```python"):-3].lstrip("\n"))
+        contract = scaffold
+    else:
+        _full = _script(script_name)
+        contract = _file_fence("python", lean_view(_full), script_name, delivered=_full)
+    return (f"# Coupling participant: {title}\n"
             f"{_thermo_notice(script_name)}\n"
             f"## Sides this backend can take\n\n{sides}\n\n"
             f"{_RECAP}\n"
-            f"## PARTICIPANT CONTRACT — PUT THIS IN ITS OWN FILE NOW with "
+            f"## PARTICIPANT CONTRACT — A FILE: "
             f"write_participant_contract(solver=<code>, path=<side dir>/participant_<x>.py, "
-            f"variant=<the physics word>): it writes this same code, its "
-            f"comments kept, so nothing is re-typed. Then edit the marked block IN PLACE "
+            f"variant=<the physics word>) writes it whole, its "
+            f"comments kept, so nothing is re-typed, and prepare_coupling writes it for each "
+            f"side it is served for. Then edit the marked block IN PLACE "
             f"and write the solve where the banner sits. It is the handshake, the "
             f"interface sign convention, the consistent flux recovery, the "
-            f"exports schema and the export self-check, thinned of its "
-            f"explanations so it is cheap to copy; the annotated version is "
-            f"`signal='participant:part1'`. Measured: every recent coupled "
+            f"exports schema and the export self-check. Measured: every recent coupled "
             f"run that wrote this file from scratch instead failed on the "
             f"handshake or the recovery.\n\n{contract}\n\n"
             # the OTHER role's contract comes right behind the first one, so the
@@ -3019,22 +3100,11 @@ def _payload(title: str, sides: str, script_name: str, launch: str,
 
 
 _RIGHT_BLOCK = """\
-SIDE      = "neumann"     # this copy takes the OTHER side
-PARTNER   = "left"        # the name you gave the first participant
-X0, X1    = 0.6, 1.1      # the OTHER subdomain: starts where the first ends
-Y0, Y1    = 0.0, 0.4      # same y-extent as the partner
-IFACE_X   = 0.6           # SAME interface coordinate as the partner
-K         = 1.5           # this subdomain's own material
-
-
-def F_SRC(x, y):          # this subdomain's own source; see the script's docstring
-    return np.zeros_like(x)
-
-
-T_OUTER   = 300.0         # Dirichlet on ITS outer boundary (here x = 1.1)
-NX, NY    = 18, 12        # its own mesh — deliberately NOT the partner's
-T_INIT    = 310.0
-Q_INIT    = 0.0
+SIDE      = "neumann"     # SETTING: this copy takes the OTHER side
+PARTNER   = "left"        # SETTING: the name you gave the first participant
+NX, NY    = 18, 12        # SETTING: its own mesh — deliberately NOT the partner's
+T_INIT    = 310.0         # SETTING: iteration-1 fallback interface temperature
+Q_INIT    = 0.0           # SETTING: iteration-1 fallback interface flux
 """
 
 _LAUNCH_PY = '''\
@@ -3053,33 +3123,38 @@ _LAUNCH_PY = '''\
 
 ```
 submit_critic_review(solver="couple",
-                     coupling_args='{{"participants": "<the same JSON string>",
-                                     "max_iter": 60, "tol": 1e-8,
-                                     "accelerator": "aitken", "theta": 0.5,
-                                     "monolithic": "",
-                                     "probe": true}}',
+                     coupling_args={"participants": <the same list>,
+                                    "tol": <the coupling_tol your sides' config.json declare>,
+                                    "monolithic": "",
+                                    "probe": true},
                      findings="<what the critic checked and concluded>")
 ```
 
    EVERY argument that `couple` hashes must appear here, INCLUDING the two
-   with defaults. The digest covers participants, max_iter, tol, accelerator,
-   theta, monolithic AND probe. This example used to omit the last two, so an
+   with defaults. The digest covers participants, tol, monolithic AND probe
+   (how the iteration runs -- window, theta, wall_clock, max_iter -- changes how
+   fast the fixed point is reached, not which one). This example used to omit the last two, so an
    agent that copied it verbatim — changing nothing — got back "a critic
    review exists for this solver but NOT for this setup: the input changed
    after it was reviewed". Nothing had changed; the recipe was short. If you
    see that message and you did not edit anything, this is why: add the
    arguments you left at their defaults.
 
-6. Then couple. The `coupling_args` above must match these arguments exactly,
-   or the review does not bind and the result comes back NOT VERIFIED:
+6. Then the coupling. For a task that prescribes a SEQUENCE OF MESH LEVELS, ONE
+   couple_levels call runs every level (the same participants, plus
+   levels=[{"level": 1, "left": {"nx": .., "ny": ..}, "right": {...}}, ...] and
+   history_pattern="<the task's per-level history file name, with {k}>"); a
+   single run is one couple call. The `coupling_args` above must match these
+   arguments exactly, or the review does not bind and the result comes back
+   NOT VERIFIED:
 
 ```
-couple(participants='[
-  {{"name":"left","command":["<interpreter>","participant_left.py"],
-   "work_dir":"left","imports_from":["right"],"timeout":900}},
-  {{"name":"right","command":["<interpreter>","participant_right.py"],
-   "work_dir":"right","imports_from":["left"],"timeout":900}}]',
-  max_iter=60, tol=1e-8, accelerator="auto", theta=0.5, critic_approved=True)
+couple(participants=[
+  {"name":"left","command":["<interpreter>","participant_left.py"],
+   "work_dir":"left","imports_from":["right"],"timeout":900},
+  {"name":"right","command":["<interpreter>","participant_right.py"],
+   "work_dir":"right","imports_from":["left"],"timeout":900}],
+  tol=<the coupling_tol your sides' config.json declare>, window=5, theta=0.5, critic_approved=True)
 ```
 '''.replace("{RIGHT}", _RIGHT_BLOCK)
 
@@ -3108,18 +3183,21 @@ _INTERP_GENERIC = (
 # block changes. Kept separate so a bespoke step 2 can reuse them.
 _TWO_BLOCK_RULES = '''\
 
-   The rules the two blocks must satisfy, whatever your real numbers are:
-   one copy has `SIDE="dirichlet"` and the other `SIDE="neumann"`; each
-   `PARTNER` is the other's `name`; both have the SAME `IFACE_X`; the two
-   x-extents meet at `IFACE_X` and do not overlap; each subdomain keeps at
-   least one Dirichlet boundary of its own, or its problem is singular and the
-   solve blows up. The two meshes need NOT match.'''
+   No value of the problem is in either block: each side's problem data (its
+   box, its material, its source, its outer data, the interface) come from its
+   OWN config.json alone, and a datum it does not state stops that side before
+   it solves, naming the key. The rules the two sides must satisfy: one copy
+   has `SIDE="dirichlet"` and the other `SIDE="neumann"`; each `PARTNER` is the
+   other's `name`; both config.json files declare the SAME interface; the two
+   boxes meet on it and do not overlap; each subdomain's outer data hold at
+   least one boundary of its own, or its problem is singular and the solve
+   blows up. The two meshes need NOT match.'''
 
 
-def _step2_block(block: str, what: str = "the placeholder problem") -> str:
+def _step2_block(block: str, what: str = "the shipped settings") -> str:
     return ("The script AS SHIPPED is the LEFT / Dirichlet side. In the second "
-            f"copy,\n   replace the edit block with the complementary side. For "
-            f"{what} that is\n   exactly:\n\n```python\n{block}```\n"
+            f"copy,\n   replace the edit block with the complementary side's "
+            f"settings. For {what} that is\n   exactly:\n\n```python\n{block}```\n"
             + _TWO_BLOCK_RULES)
 
 
@@ -3139,18 +3217,12 @@ _STEP2_DEFAULT = _step2_block(_RIGHT_BLOCK)
 # the ones the shipped FEBio script actually defines; the pairing was run as a
 # real FEBio-to-FEBio coupling and converged with non-matching meshes.
 _RIGHT_BLOCK_FEBIO = """\
-SIDE      = "neumann"     # this copy takes the OTHER side
-PARTNER   = "left"        # the name you gave the first participant
-X0, X1    = 0.5, 1.0      # the OTHER subdomain: starts where the first ends
-Y0, Y1    = 0.0, 1.0      # same cross-section as the partner
-Z0, Z1    = 0.0, 0.1      # same cross-section as the partner
-IFACE_X   = 0.5           # SAME interface coordinate as the partner
-E_MOD     = 2250.0        # this subdomain's own material
-NU        = 0.29
-U_OUTER   = 1.0e-4        # prescribed u_x on ITS outer face (here x = 1.0)
-NX, NY    = 14, 6         # its own mesh — deliberately NOT the partner's
-U_INIT    = 5.0e-5
-Q_INIT    = 0.0
+SIDE      = "neumann"     # SETTING: this copy takes the OTHER side
+PARTNER   = "left"        # SETTING: the name you gave the first participant
+Z0, Z1    = 0.0, 0.1      # SETTING: the slab's z-extent (any positive thickness)
+NX, NY    = 14, 6         # SETTING: its own mesh — deliberately NOT the partner's
+U_INIT    = 5.0e-5        # SETTING: iteration-1 fallback interface displacement
+Q_INIT    = 0.0           # SETTING: iteration-1 fallback interface flux (traction)
 """
 
 # Kratos ships a DIRICHLET-side script with no `SIDE` switch, so there is no
@@ -3162,8 +3234,8 @@ The shipped script is the DIRICHLET side and has NO `SIDE` switch, so
    ways to build the pair, and the first is what was actually run:
 
    (a) PAIR IT WITH ANOTHER BACKEND. Take the Neumann side from a backend whose
-       script has a `SIDE` switch — `knowledge(topic="coupling",
-       solver="fenics")` is the lightest — and edit only its block. Kratos was
+       script has a `SIDE` switch — `write_participant_contract(solver="fenics",
+       path=...)` writes the lightest — and edit only its block. Kratos was
        proven against FEniCSx this way, in both roles.
    (b) MAKE A KRATOS NEUMANN SIDE. Copy the script and change the interface
        condition as described under the traps below: do NOT `Fix(TEMPERATURE)`
@@ -3171,10 +3243,11 @@ The shipped script is the DIRICHLET side and has NO `SIDE` switch, so
        `normal_fluxes` and create the interface `ThermalFace` conditions.
        Nothing else — mesh, material, export — changes.
 
-   For its own edit block, the second participant's subdomain must start where
-   the first ends (`X0` = the first copy's `X1`), keep the same `H`, carry its
-   own `K` and its own outer `T_OUTER`, and name the partner in `PARTNER`. Each
-   subdomain must keep one Dirichlet boundary of its own or it is singular.''')
+   The second participant's own config.json states its subdomain (starting
+   where the first ends: its x0 = the first side's x1, the same y-extent), its
+   own k and its own outer data, and its edit block names the partner in
+   `PARTNER`. Each subdomain's outer data must hold one boundary of its own or
+   it is singular.''')
 
 _STEP2_SPARTA = ('''\
 THERE IS NO SECOND COPY OF THIS SCRIPT. SPARTA is a DIRICHLET-side
@@ -3184,8 +3257,8 @@ THERE IS NO SECOND COPY OF THIS SCRIPT. SPARTA is a DIRICHLET-side
 
    The partner is a NEUMANN-side participant in another backend: it imports
    SPARTA's exported `normal_fluxes` as its interface flux and exports the wall
-   temperature SPARTA imports. `knowledge(topic="coupling", solver="fenics")`
-   gives such a script; set its `SIDE="neumann"`, put its interface at the wall
+   temperature SPARTA imports. `write_participant_contract(solver="fenics", path=...)`
+   writes such a script; set its `SIDE="neumann"`, put its interface at the wall
    SPARTA's surface file describes, and make sure both sides agree on units —
    SPARTA works in SI with energy flux per unit area.
 
@@ -3204,11 +3277,12 @@ def _launch_py(interp: str = _INTERP_GENERIC, step2: str = "") -> str:
                       .replace("{STEP2}", step2 or _STEP2_DEFAULT))
 
 
-def _interp_wrapper(binary: str, const: str, extra: str = "") -> str:
-    """Step 4 for a wrapper participant: python in `command`, binary in a const."""
+def _interp_wrapper(binary: str, const: str, extra: str = "", place: str = "") -> str:
+    """Step 4 for a wrapper participant: python in `command`, binary in a const (or at `place`, where the
+    contract reads it)."""
     return (f"The `command` runs the WRAPPER, so the interpreter is a plain\n"
             f"   Python with numpy — NOT the {binary} binary. The {binary} BINARY\n"
-            f"   path goes into `{const}` INSIDE the script; that is what\n"
+            f"   path goes into {place or f'`{const}` INSIDE the script'}; that is what\n"
       f"   `discover(query='list')` prints for this backend. If the wrapper\n"
       f"   invokes that binary with `capture_output=True`, write the child\n"
       f"   stdout and stderr back to `sys.stdout` and `sys.stderr` on EVERY\n"
@@ -3224,11 +3298,11 @@ def coupling_core() -> str:
         "`couple(participants, ...)` is THE tool. It is physics-agnostic: you write "
         "one self-contained solver script per subdomain, and openPASO runs the "
         "fixed-point iteration, the relaxation, the convergence-or-fail and the "
-        "conservation check. `couple_precice(...)` is the alternative when each side "
+        "checks one level allows; couple_levels judges the interface conditions "
+        "over the levels. `couple_precice(...)` is the alternative when each side "
         "is a real preCICE participant and you want preCICE's mapping and implicit "
-        "schemes. `coupled_solve(...)` is DEPRECATED — it only reproduces a fixed enum "
-        "of benchmark problems on a hard-coded unit square and cannot express your "
-        "problem; do not start there.\n\n"
+        "schemes. `coupled_solve(...)` is RETIRED — it runs nothing and says so; do not "
+        "start there.\n\n"
         + _SELF_CHECK_FIRST + "\n" + _CONTRACT + "\n" + _DRIVER_BEHAVIOUR + "\n" + _SIGNS + "\n"
         + _PROBES + "\n" + _DEALII_BUILD + "\n" + _HISTORY_NAN + "\n" + _RESIDUAL_IS_A_RECORD + "\n" + _NGSOLVE_DOFS + "\n"
         + _SIDES + "\n" + _FAILURES + "\n" + _index(_BACKEND_ORDER)
@@ -3248,9 +3322,8 @@ def _fenics() -> str:
         "Both converged with non-matching interface meshes.",
         "fenics", _launch_py(),
         '''\
-* `LinearProblem` in dolfinx 0.10 REQUIRES the keyword-only
-  `petsc_options_prefix` (the keyword does not exist in 0.9.x). Omit it and
-  the constructor raises TypeError before anything is solved.
+* `LinearProblem` in dolfinx 0.9+ REQUIRES `petsc_options_prefix`. Omit it and
+  the constructor raises before anything is solved.
 * An interface Dirichlet BC from partner data is a `fem.Function` whose array
   you fill at the interface DOFs, then `fem.dirichletbc(function, dofs)` — the
   two-argument form. The scalar form `fem.dirichletbc(value, dofs, V)` cannot
@@ -3258,45 +3331,43 @@ def _fenics() -> str:
 * For the Neumann side you need `meshtags` + a subdomain `ds` measure. A bare
   `ufl.ds` applies the flux to the WHOLE boundary, including the outer
   Dirichlet edge, which is silently wrong rather than an error.
-* `dmesh.meshtags` wants the facet indices SORTED and unique, with the values
-  permuted alongside, and the release build does not check it. In serial an
-  unsorted array still integrates correctly. Under MPI, an unsorted array that
-  contains ghost facets (e.g. from `locate_entities`) makes `ds(tag)`
-  integrate the wrong facets, because the ghost trimming assumes sorted
-  indices.
+* `dmesh.meshtags` wants the facet indices SORTED. Unsorted indices are
+  accepted and then tag the wrong facets.
 * `V.tabulate_dof_coordinates()` gives the DOF coordinates that
   `x.array` is indexed by — use those, not the mesh geometry nodes, or the
   interface values land on the wrong entries for anything above P1.
 * The exported flux is the CONSISTENT (reaction) flux, not a projected
   gradient: assemble the residual against the VOLUME load alone,
   `r = A u_h - b_vol` with no boundary condition applied and the constrained
-  rows NOT zeroed, and divide by `w_i = int_Gamma phi_i ds` to get a density,
-  `q_i = -r_i / w_i`. This is ONE expression for both sides — on the Dirichlet
+  rows NOT zeroed, and export its density on your interface facets,
+  `M q = -r` with M the facet mass matrix (openpaso_density.trace_density; the
+  two end rows, which the outer boundary also holds, dropped and their values
+  extrapolated). This is ONE expression for both sides — on the Dirichlet
   side there is no interface term so `b == b_vol`, and on the Neumann side the
   same rows carry exactly the interface functional the partner applied.
-  MEASURED against an ANALYTIC interface flux on the Dirichlet side, on
-  8/16/32/64 meshes — a manufactured `T = 300 + sin(3x) cos(pi y/Ly)` whose
-  exact flux `-3 K cos(3 X1) cos(pi y/Ly)` is NOT the number the participant is
-  handed: over the interior interface nodes the recovery is second order. At
-  the two nodes where the interface meets the outer boundary it is only FIRST
-  order, so report and export those apart. The L2 projection of `-K*S*grad(T)[0]` that
-  this guidance used to recommend is order ~1 in the interior away from the
-  ends (0.93), 0.50 in rms, and does not converge at all in the max norm that
-  includes the near-end nodes, where it stalls at 2.6 against a true flux of
-  size 2 to 5 — order ~1 is simply what a P1 gradient evaluated ON a boundary
-  is worth. The recovery, not the physics and not the partner, sets the
-  observed order on a coupled task.
+  MEASURED on dolfinx 0.10 against an ANALYTIC interface flux on the Dirichlet
+  side, on 8/16/32/64 meshes — a manufactured `T = 300 + sin(3x) cos(pi y/Ly)`
+  (K = 1, X1 = Ly = 1) whose exact flux `-3 K cos(3 X1) cos(pi y/Ly)` is NOT the
+  number the participant is handed: second order at every interface node, the
+  two ends included (14%, 3.6%, 0.92%, 0.23% max relative; order 1.95, 1.99,
+  2.00). The density is what you EXPORT and never what you REPORT: the
+  interface file reports your own element flux at the interface points (x, y,
+  u, q per point, from an element of your own containing it). The L2 projection of `-K*S*grad(T)[0]` is first order on the same meshes (1.04 away from the ends, 1.00 in rms; its
+  max error 0.37, 0.18, 0.087, 0.043 against |q| up to 2.97) — order ~1 is
+  simply what a P1 gradient evaluated ON a boundary is worth. The recovery,
+  not the physics and not the partner, sets the observed order on a coupled
+  task.
 * DO NOT VERIFY THE RECOVERY BY HANDING THE NEUMANN SIDE A FLUX AND ASKING FOR
   IT BACK. On that side `A u = b_vol + M_Gamma g`, so the free interface rows
-  give `r = A u - b_vol = M_Gamma g` IDENTICALLY and the export is just
-  `-(M_Gamma g)/(M_Gamma 1)`, the consistent-to-nodal conversion of the P1
-  boundary mass matrix. Its offset from `-g` is `-(h^2/6) g''(y)`, i.e. "second
-  order", for any correct assembly of any equation with any material — a bare
-  NumPy mass matrix reproduces the same numbers with no PDE in it. That round
-  trip is a useful check of your SIGN CONVENTION, your weight `w_i`, your facet
-  tags and your dof mapping, and it is worth running for those. It is not
-  evidence of an order. Measure the order on the Dirichlet side against a
-  manufactured solution, as above.
+  give `r = A u - b_vol = M_Gamma g` IDENTICALLY and the density solved from
+  them is `-g` itself up to its extrapolated ends: "second order" (measured:
+  3.6%, 0.94%, 0.24%, 0.060% max relative at h = 1/8 to 1/64) for any correct
+  assembly of any equation with any material — a bare NumPy mass matrix
+  reproduces the same numbers, to 4e-14, with no PDE in it. That round trip is
+  a useful check of your SIGN CONVENTION, your facet tags and your dof
+  mapping, and it is worth running for those. It is not evidence of an order.
+  Measure the order on the Dirichlet side against a manufactured solution, as
+  above.
 * And do not finite-difference towards an "adjacent" node either: on an
   unstructured triangle mesh the nearest interior node is not normal to the
   interface.
@@ -3312,6 +3383,13 @@ except Exception:                                   # pragma: no cover
 # single copy in backends/fourc/deck_grammar.py serves BOTH this coupling path
 # and the single-code path.
 _FOURC_GRAMMAR_BULLET = "\n  ".join(_FDG.splitlines())
+# What a reply carries in the bullet's place (files_not_code): the grammar's prose is its own section of every
+# 4C coupling reply and of the writer's reply, and its two skeletons are files beside the contract.
+_FOURC_GRAMMAR_POINTER = (
+    "The 4C deck grammar is its own section of this reply, THE 4C DECK GRAMMAR: the measured\n"
+    "  ways a deck dies, and where its two deck skeletons are -- files that write_participant_contract\n"
+    "  writes beside the contract (fourc_deck_skeleton_scalar_transport.txt,\n"
+    "  fourc_deck_skeleton_tsi_slab.txt).")
 
 
 def _fourc() -> str:
@@ -3319,15 +3397,16 @@ def _fourc() -> str:
         "4C Multiphysics",
         "**Either side.** Both were run as real cross-code couplings against "
         "FEniCSx on this install and both converged with non-matching interface "
-        "meshes. Note this contradicts the deprecated `coupled_solve` docstring, "
-        "which lists 4C on the Neumann side only — that limitation belongs to "
-        "the legacy tool's own generators, not to 4C.",
+        "meshes.",
         "fourc",
         _launch_py(_interp_wrapper(
             "4C", "FOURC_BIN",
             extra="\n   That Python needs numpy + meshio (openPASO's own has both). Put\n"
-                  "   4C's dependency lib directory in `FOURC_LD` if the binary does\n"
-                  "   not find its libraries by itself.")),
+                  "   4C's dependency lib directory in config.json \"fourc_ld\" (env FOURC_LD)\n"
+                  "   if the binary does not find its libraries by itself.",
+            place="config.json \"fourc_bin\" (env FOURC_BIN where config.json\n"
+                  "   states none), where openPASO puts it when it writes config.json\n"
+                  "   and the script reads it")),
         '''\
 * ''' + _FOURC_GRAMMAR_BULLET + '''
 
@@ -3355,16 +3434,18 @@ def _fourc() -> str:
 * The scalar field is named `phi_1`, never `temperature`.
 * THE TWO-SIDED PARTICIPANT SCAFFOLD (config-driven; "side": "dirichlet" |
   "neumann" in ./config.json is the role the task gives 4C's subdomain; both
-  roles executed on this binary against a manufactured solution). The handshake, 4C's
-  CALCFLUX_BOUNDARY flux-recovery route and the exports schema are served in the
-  block below; THE 4C DECK AND THE SOLVE ARE ELIDED -- write them from
+  roles executed on this binary against a manufactured solution). The handshake, the
+  interface role (interface_conditions: the partner's data as 4C conditions on this
+  side's own interface nodes), the consistent flux recovery (phi_1's residual on 4C's
+  own cells, its density on the interface cells) and the exports schema are served in the
+  scaffold; THE 4C DECK AND THE SOLVE ARE ELIDED -- write them from
   `prepare_simulation(solver='fourc', physics='<your physics>')` and drop them
-  into the marked region. Measured facts it still encodes: 4C's own
-  CALCFLUX_BOUNDARY is assembly-consistent (a hand re-assembly on a different
-  element is first order -- it cut the coarse interface imbalance 20x,
-  0.54 -> 0.026, and lifted the jump order from ~0.8 to ~2 on the measured
-  interior; delivery proven zero-vs-real, field moved 1.38e-1 vs 0, recovered
-  flux -0.75 against applied +0.75), and two traps live in the elided deck --
+  into the marked region. Measured facts it still encodes: the residual is
+  re-assembled on 4C's OWN cells (a re-assembly on a different element is first
+  order -- 4C's own consistent flux cut the coarse interface imbalance 20x,
+  0.54 -> 0.026, and lifted the jump order from ~0.8 to ~2; delivery proven
+  zero-vs-real, field moved 1.38e-1 vs 0, recovered flux -0.75 against applied
+  +0.75), and two traps live in the elided deck --
   the GLOBAL DNODE-id rule across condition families, and that this build writes
   scatra VTU with no VTK section.
 
@@ -3377,21 +3458,16 @@ VALUES and imposes them; the Neumann side receives the outward FLUX and applies
 it as its load). One file, both roles; nothing else changes between them but
 what the deck imposes at the interface and what is exported as values.
 
-Reads ./config.json {"level":k,"nx":..,"ny":..,"x0":..,"x1":..,"y0":..,"y1":..,
-"k":diffusivity,"iface":"left|right|bottom|top","source_expr":"<f(x,y) or 0.0>",
-"outer":<the value prescribed on this subdomain's NON-interface boundary, if
-your problem prescribes one>,"fourc_bin":..,"fourc_ld":..}.
-WRITE "outer" WHEN YOUR PROBLEM PRESCRIBES ONE. It is the same kind of
-transcription as source_expr, and it buys the same kind of check: openPASO
-compares your delivered field against the value on the edges you say are held.
-The equation check CANNOT do this -- its test function is built so every
-boundary term vanishes, which is what lets it judge a coupled side at all -- so
-a field that solves the right equation with the wrong boundary condition passes
-it cleanly, converges cleanly, and comes out as a refinement study that did not
-converge. Measured: one coupled side left two outer edges natural instead of
-held, its field on those edges was as large as anywhere in its interior while
-the sides that held them sat exactly on the prescribed value, and nothing in
-this tool could see it.
+Reads ./config.json {"level":k,"nx":..,"ny":..,"degree":1|2,"x0":..,"x1":..,"y0":..,"y1":..,
+"k":diffusivity,"reaction":<the c of + c u, only where the equation has one>,"iface":"left|right|bottom|top",
+"source_expr":"<f(x,y) or 0.0>",
+"outer":<the outer data: a number or an expression for every outer edge, or per edge
+{"left": .., "bottom": null, ..} with null for a natural edge>,
+"fourc_bin":..,"fourc_ld":..}; or "regions" (a union of boxes, k, the source and c per region) for the box.
+The problem's data come from config.json alone (this file holds no value of the problem), and a datum it does
+not state stops the script before it solves, naming the key. The field is checked against "outer" on the edges
+your deck holds, which the equation check cannot see (its test function makes every boundary term vanish;
+measured: a side that left two held edges natural converged cleanly to the wrong problem).
 Contract: reads ./imports.json (the partner's interface samples at its points),
 maps them onto THIS side's interface nodes -- as the Neumann load (side
 "neumann", opposite normals) or as the imposed Dirichlet trace (side
@@ -3399,10 +3475,13 @@ maps them onto THIS side's interface nodes -- as the Neumann load (side
 plus, on the Neumann side only, its interface TRACE as values (the Dirichlet
 side imposed the trace, it does not own one: values = []).
 
-WHAT IS SERVED HERE is the handshake (config + imports + sign convention), the
-CALCFLUX_BOUNDARY flux-recovery route, and the exports schema. THE 4C DECK AND
-THE SOLVE ARE YOURS to write -- see the banner. Get the deck from
-prepare_simulation(solver='fourc', physics='<your physics>').
+THE INTERFACE IS DECLARED ONCE, IN config.json ("iface", "interface" or "interface_legs", one whole edge of the
+box). NO DECLARATION IS THE n = 1 CASE: one code through this same contract, "side" not needed, no imports.json,
+no exports.json and no interface file; field_level<k>.csv and cells_level<k>.json at every level.
+
+SERVED: the handshake (config, imports, sign convention), the interface role (interface_conditions), the flux
+recovery, the exports schema.
+THE 4C DECK AND THE SOLVE ARE YOURS -- see the banner.
 """
 import json
 import os
@@ -3410,74 +3489,207 @@ import sys
 import numpy as np
 from pathlib import Path
 
+# THE LOGS HERE WHEN THIS RUN STARTS (served): 4C's console is echoed below, and read by the finish diagnosis, only from
+# a log (*.log, *.txt) this run wrote (one not here at this line, or written since), never from an earlier attempt's
+# (measured: a console a hand-written script had left earlier was echoed into a finished level's run log and
+# read as 4C's own stop)
+_LOGS_AT_START = {_p.name: (_s.st_mtime_ns, _s.st_size) for _p in [*Path(".").glob("*.log"), *Path(".").glob("*.txt")]
+                  for _s in (_p.stat(),)}
+def _this_runs(name):
+    """True for a file this run wrote: not here when the script started, or written since."""
+    try:
+        _st = os.stat(name)
+    except OSError:
+        return False
+    return _LOGS_AT_START.get(name) != (_st.st_mtime_ns, _st.st_size)
 CFG = json.loads(Path("config.json").read_text())
 # A multi-level coupling call hands this level's keys in the environment
 # (OPENPASO_CONFIG_JSON, a JSON object) instead of writing this file.
 CFG.update(json.loads(os.environ.get("OPENPASO_CONFIG_JSON") or "{}"))
+from openpaso_interface import retired_stop      # one name per datum: a datum under a retired key stops the script
+if retired_stop(CFG):
+    sys.exit(retired_stop(CFG))
 NX, NY = CFG["nx"], CFG["ny"]
-X0, X1, Y0, Y1 = CFG["x0"], CFG["x1"], CFG["y0"], CFG["y1"]
-KV = CFG["k"]; IF = CFG.get("iface", "left")
-SIDE = CFG.get("side")   # "neumann" | "dirichlet": the role the task gives this subdomain
-if SIDE not in ("neumann", "dirichlet"):     # a default here chose the role for the task
+# THE PROBLEM'S DATA COME FROM config.json ALONE (served): openpaso_interface.problem_data is the one reader, each
+# datum under the problem file's key, in its form; a datum this contract needs that config.json does not state stops it
+# here, naming the key. It sets X0, X1, Y0, Y1 (the box) and KV (the diffusivity: one number, the served flux recovery
+# takes it); SRC_EXPR is source_expr with '^' (below). THE EQUATION IS -div(k grad u) + c u = f: CV is c, config.json
+# "reaction" (0 where it states none, the term absent, as openPASO's checks read it; one that is not a number stops
+# here), and the served flux recovery re-assembles c M u with the stiffness. In the deck c is the scalar transport
+# material's reaction coefficient, MAT_scatra REACOEFF (the binary's own grammar, `4C -p`: "reaction coefficient",
+# default 0), beside DIFFUSIVITY: a MAT_scatra with DIFFUSIVITY KV and REACOEFF CV. A domain stated by "regions" (a
+# union of boxes, k, the source and c per region) is read too: X0 .. Y1 are then the box around the union, and KV, CV
+# and F_SRC give each region's own value at a point (Regional; openpaso_interface.coefficient_at reads the same: the
+# first declared box that holds the point). Your deck then takes them per region -- a material and a source for each
+# region's elements -- and the recovery reads each cell's from the region its centroid lies in.
+# A DATUM'S FUNCTION MADE FROM AN EXPRESSION OF config.json (the source, a coefficient, an outer piece's datum)
+# EVALUATES ON THE COORDINATES IT IS GIVEN: on numbers and NumPy arrays with NumPy's functions, returning their shape;
+# on a code's own symbolic coordinates (NGSolve's x, y; the components of UFL's SpatialCoordinate) with that code's
+# functions, returning the datum in that code's symbolic type. A datum stated per region chooses its region by the
+# point and takes numbers and arrays only.
+from openpaso_interface import problem_data
+try:
+    _D = problem_data(CFG, k_needed=True, need=("box", "k", "source_expr", "outer"), regions=True)
+except ValueError as _e:
+    sys.exit(f"PROBLEM DATA: config.json {_e}. Nothing was solved")
+(X0, X1), (Y0, Y1) = _D["box"]
+KV, CV, F_SRC = _D["k"], _D["reaction"], _D["source"]
+print(_D["said"])
+# ── THE INTERFACE IS DECLARED ONCE, IN config.json (served) ─ keep this block. "interface" (a chain of vertices
+#    [x, y], the format of "boundary"), "interface_legs" ([axis, position, from, to]) or "iface" (a face of the box
+#    config.json states) names it, and openPASO's checks judge the same declaration (openpaso_interface.
+#    interface_geometry, the one reader). This side couples on one whole edge of its box (box_edge). NO DECLARATION
+#    IS THE n = 1 CASE: a single-code result run through this same contract. It reads no imports.json and writes no
+#    exports.json and no interface file; its export self-check does not apply and prints NO_INTERFACE in its place;
+#    it writes field_level<k>.csv and cells_level<k>.json at every level, and every other self-check runs as on a
+#    coupled side.
+from openpaso_interface import NO_INTERFACE, box_edge, interface_geometry
+try:
+    _GAMMA = interface_geometry(CFG)
+except ValueError as _e:
+    sys.exit(f"INTERFACE: config.json declares an interface that cannot be read: {_e}. Nothing was solved")
+COUPLED = _GAMMA is not None
+if COUPLED:                                        # IF: the box edge the interface lies on
+    try:
+        _ax, _val = box_edge(_GAMMA, ((X0, X1), (Y0, Y1)), CFG.get("print_digits"))
+    except ValueError as _e:
+        sys.exit(f"{_e}. Nothing was solved")
+    IF = {(0, X0): "left", (0, X1): "right", (1, Y0): "bottom", (1, Y1): "top"}[(_ax, _val)]
+else:
+    IF = None                                      # the n = 1 case: no interface edge
+SIDE = CFG.get("side")   # "neumann" | "dirichlet": the role the task gives this subdomain (a coupled side's)
+# THE ELEMENT IS DECLARED IN config.json ("element", or "degree"), read as openPASO's checks read it, with no default
+from openpaso_interface import declared_degree
+DEGREE, _why = declared_degree(CFG)  # 1: QUAD4; 2: QUAD9 (4C's order: 4 corners counter-clockwise, 4 edge midpoints, centre)
+if DEGREE is None:
+    sys.exit(f"ELEMENT: {_why}. Nothing was solved")
+if DEGREE not in (1, 2):
+    sys.exit(f"degree {DEGREE}: served are 1 (QUAD4) and 2 (QUAD9)")
+from openpaso_interface import refuse_unserved_element
+refuse_unserved_element(CFG)
+if COUPLED and SIDE not in ("neumann", "dirichlet"):     # a default here chose the role for the task
     sys.exit('config.json needs "side": "dirichlet" or "neumann" -- the role your task gives this subdomain')
 
-# SOURCE f(x,y) AS A 4C EXPRESSION STRING (not a Python function): '^' for
-# powers (never '**'), lowercase 'pi' ('PI' aborts: "Missing variables PI"),
-# coordinates 'x','y', time 't'; "0.0" means no source. Wire it into YOUR deck
+# SRC_EXPR IS THE SOURCE f(x,y) AS A 4C EXPRESSION STRING (not a Python function), made here from config.json's
+# source_expr, which states it as the problem does: 4C reads '^' for powers (never '**'), lowercase 'pi' ('PI'
+# aborts: "Missing variables PI"), coordinates 'x','y', time 't'; "0.0" means no source. Wire it into YOUR deck
 # as FUNCT1 + a DESIGN SURF NEUMANN VAL*FUNCT block; a Python src() that never
 # reaches the deck is the classic 4C trap and does nothing.
-SRC_EXPR = str(CFG.get("source_expr", CFG.get("source_const", "0.0")))
+SRC_EXPR = str(CFG.get("source_expr")).replace("**", "^")
 HAS_SRC = SRC_EXPR.strip() not in ("", "0", "0.", "0.0")
 
 # ---- the partner's interface samples, mapped onto THIS side (handshake) ----
 imp = {}
-if Path("imports.json").is_file():
+if COUPLED and Path("imports.json").is_file():          # the n = 1 case reads no imports
     imp = json.loads(Path("imports.json").read_text())
-def _partner(key, y_or_x):
-    """One imported partner sample (key = "normal_fluxes" on the Neumann side,
-    "values" on the Dirichlet side) interpolated onto one of THIS side's
-    interface points. The driver does NOT interpolate between the two meshes --
-    each participant maps the partner's samples onto its own points, here. Empty
-    on iteration 1, so fall back to 0.0."""
-    for _n, d in imp.items():
-        co = d.get("coordinates") or []; q = d.get(key) or []
-        if co and q and len(q) == len(co):
-            ax = 1 if IF in ("left", "right") else 0
-            pts = sorted(zip([c[ax] for c in co], q))
-            xs = [p[0] for p in pts]; qs = [float(p[1]) for p in pts]
-            t = min(max(y_or_x, xs[0]), xs[-1])
-            for a, b, qa, qb in zip(xs, xs[1:], qs, qs[1:]):
-                if a <= t <= b:
-                    w = 0.0 if b == a else (t - a) / (b - a)
-                    return qa + w * (qb - qa)
-            return qs[-1]
-    return 0.0
-def partner_flux(y_or_x):
-    """NEUMANN side: the partner's outward flux at one of your interface points --
+_ALONG = 1 if IF in ("left", "right") else 0     # the coordinate that runs along the interface
+_ON = {"left": X0, "right": X1, "bottom": Y0, "top": Y1}.get(IF)   # the one the interface fixes
+def _partner(key, x, y):
+    """The partner's data (key "normal_fluxes": Neumann, "values": Dirichlet) at THIS side's interface
+    point (x, y): carried onto this side's degree-DEGREE interface nodes by apply_trace (values evaluated,
+    fluxes L2-projected), read at (x, y). 0.0 while imports are empty (iteration 1)."""
+    from openpaso_interface import coord_tol as _ctol
+    if _ON is not None and abs((float(x), float(y))[1 - _ALONG] - _ON) > _ctol(CFG.get("print_digits"),
+                                                                              max(X1 - X0, Y1 - Y0),
+                                                                              [(X0, Y0), (X1, Y1)]):
+        sys.exit(f"partner_flux/partner_value({float(x):g}, {float(y):g}): that point is not on this side's "
+                 f"interface, the line {'xy'[1 - _ALONG]} = {_ON:g}; call it with the interface node's own (x, y)")
+    t0 = (float(x), float(y))[_ALONG]
+    if key not in _OWN:                    # the partner's data on THIS side's interface nodes, once (apply_trace)
+        _OWN[key] = None
+        for _n, d in imp.items():
+            co = d.get("coordinates") or []; q = d.get(key) or []
+            if co and q and len(q) == len(co):
+                if "degree" not in d or "cells" not in d:
+                    sys.exit(f"the partner {_n}'s exports.json states no \\"degree\\" and \\"cells\\": its data are read "
+                             f"on its own declared interface cells only")
+                from openpaso_interface import apply_trace
+                _s = list(np.linspace(*((Y0, Y1) if _ALONG else (X0, X1)), DEGREE * (NY if _ALONG else NX) + 1))
+                # this side's interface cells: its own lattice along the interface, VTK order [end, end, mid]
+                _c = [[DEGREE * j, DEGREE * j + DEGREE] + list(range(DEGREE * j + 1, DEGREE * j + DEGREE))
+                      for j in range((len(_s) - 1) // DEGREE)]
+                _OWN[key] = (_s, apply_trace(_s, [c[_ALONG] for c in co], q, DEGREE, d["degree"], key == "values",
+                                             _c, d["cells"]), _c)
+                break
+    if _OWN[key] is None:
+        return 0.0
+    from openpaso_interface import evaluate_trace
+    return evaluate_trace(_OWN[key][0], _OWN[key][1], [t0], DEGREE, _OWN[key][2])[0]
+_OWN = {}
+def partner_flux(x, y):
+    """NEUMANN side: the partner's outward flux at your interface point (x, y) --
     your inward load there. Build your Neumann loads from this in the solve."""
-    return _partner("normal_fluxes", y_or_x)
-def partner_value(y_or_x):
-    """DIRICHLET side: the partner's field value at one of your interface points --
+    return _partner("normal_fluxes", x, y)
+def partner_value(x, y):
+    """DIRICHLET side: the partner's field value at your interface point (x, y) --
     the trace you impose there. Build your interface Dirichlet data from this."""
-    return _partner("values", y_or_x)
+    return _partner("values", x, y)
 # SIGN CONVENTION: the inward load on THIS side is the partner's OUTWARD flux --
 # the two interface normals are opposite. Apply the partner's number UNCHANGED
 # as your 4C Neumann VAL; there is no extra minus sign anywhere.
 
+# ── THE INTERFACE ROLE (served): the partner's data on THIS side's interface nodes, as 4C conditions ──
+#    interface_conditions(sections, mesh) adds them to `sections`, the dict of 4C sections your hole builds for
+#    build_deck, on `mesh`, the BoxMesh box_mesh makes of this side's box (X0..X1 x Y0..Y1, NX x NY cells of the
+#    declared element). The Dirichlet side: one DESIGN POINT DIRICH entry per interface node, VAL partner_value at
+#    that node. The Neumann side: one DESIGN POINT NEUMANN entry per interface node, VAL its consistent nodal load
+#    int partner_flux phi_i ds over this side's own interface cells (the Gauss rule of DEGREE + 1 points of each
+#    cell; the density itself is not the load). An end of the interface on an outer edge config.json "outer" holds
+#    keeps that edge's value and takes no entry. Each entry names the per-node point set IF_LINE#k of the interface
+#    side (k = 1, 2, ... along it; added to the mesh where box_mesh made none), and build_deck(sections, mesh=mesh)
+#    writes their topology. The n = 1 case has no interface: nothing is added. Every served contract serves its
+#    interface role this way (the FEniCSx forms' interface terms, the Kratos interface flux conditions, the DUNE
+#    interface trace); the problem itself stays in your sections. Returns sections.
+from openpaso_fourc_deck import box_mesh, build_deck   # the deck module: THE DECK ROUTE in the banner below
+IF_LINE = {"left": "xmin", "right": "xmax", "bottom": "ymin", "top": "ymax"}.get(IF)   # the interface's side of the box
+def interface_conditions(sections, mesh):
+    if not COUPLED:                        # the n = 1 case: no interface
+        return sections
+    from openpaso_fourc_deck import BoxMesh, interface_entries
+    from openpaso_interface import box_pieces, coord_tol, outer_data
+    if not isinstance(sections, dict):
+        sys.exit(f"interface_conditions(sections, mesh): sections is the dict of 4C sections your hole builds for "
+                 f"build_deck (section name -> a mapping of keys or a list of mappings), got {type(sections).__name__}")
+    if not isinstance(mesh, BoxMesh):
+        sys.exit(f"interface_conditions(sections, mesh): mesh is the BoxMesh box_mesh(...) returns for this side's box, "
+                 f"got {type(mesh).__name__}")
+    _t = coord_tol(CFG.get("print_digits"), max(X1 - X0, Y1 - Y0), [(X0, Y0), (X1, Y1)])
+    _b = [float(v) for b in mesh.bounds for v in b]
+    if mesh.dim != 2 or list(mesh.counts) != [NX, NY] or mesh.degree != DEGREE or max(
+            abs(a - b) for a, b in zip(_b, (X0, X1, Y0, Y1))) > _t:
+        sys.exit(f"INTERFACE ROLE: the mesh is a {mesh.dim}-D box {mesh.bounds} of {list(mesh.counts)} cells of degree "
+                 f"{mesh.degree}, and this side's is [[{X0:g}, {X1:g}], [{Y0:g}, {Y1:g}]] of [{NX}, {NY}] cells of "
+                 f"degree {DEGREE} (config.json): make it with box_mesh(x=(X0, X1), y=(Y0, Y1), counts=(NX, NY), "
+                 f"element=<your element line, its cell of degree {DEGREE}>)")
+    _pcs, _ong = box_pieces(((X0, X1), (Y0, Y1)), _GAMMA, CFG.get("print_digits"))
+    try:
+        _out = outer_data(CFG["outer"], _pcs, key="outer", interface=_ong)
+    except ValueError as _e:
+        sys.exit(f"{_e}. Nothing was solved")
+    _ends = ("bottom", "top") if IF in ("left", "right") else ("left", "right")   # its two ends, in order along it
+    _keep = [_k for _k, _e in ((0, _ends[0]), (-1, _ends[1])) if _out is not None and _out.get(_e) is not None]
+    for _sec, _en in interface_entries(mesh, IF_LINE, SIDE, partner_value if SIDE == "dirichlet" else partner_flux,
+                                       _keep).items():
+        if sections.get(_sec) is not None and not isinstance(sections[_sec], list):
+            sys.exit(f"interface_conditions: sections['{_sec}'] is {type(sections[_sec]).__name__}; a condition "
+                     f"section is a list of entries, and the interface entries are added to it")
+        sections[_sec] = list(sections.get(_sec) or []) + _en
+    return sections
+
+
 # ── DID 4C FINISH? (served: when the run leaves no output, name the cause) ─
-# An empty out-vtk-files/ means 4C aborted on your deck. Its own message sits
-# in the console log you captured, and the deck defects measured to abort
-# every trial deck are mechanical -- so this reads the log and lints the deck
-# and spells the cause out. It runs in TWO places: below the hole, before
-# anything else is read, and AT EXIT if the script stops early without an
-# exports.json (measured: workers that raised "4C FAILED -- see run.log"
-# inside their own solve never reached the check below). Every part is
-# guarded: a copy that lost an import still reports 4C's own words.
+# An empty out-vtk-files/ means 4C aborted on your deck: this reads the console
+# log you captured and lints the deck. It runs below the hole, and AT EXIT when
+# the script started 4C on a deck and stops without an exports.json (measured:
+# workers that raised "4C FAILED -- see run.log" in their own solve never
+# reached the check below); a Python error before 4C started is named as one.
+# Every part is guarded: a copy that lost an import still reports 4C's own words.
 import atexit, glob, sys
 def why_4c_did_not_finish():
     _why = []
-    try:                                   # 1. 4C's own message, builtins only
-        for _lg in sorted(glob.glob("*.log")) + sorted(glob.glob("*.txt")):
+    try:                                   # 1. 4C's own message in a console this run wrote, builtins only
+        _mine = globals().get("_this_runs") or (lambda _f: True)   # guarded: a copy without the snapshot reads every log
+        for _lg in [_f for _f in sorted(glob.glob("*.log")) + sorted(glob.glob("*.txt")) if _mine(_f)]:
             try:
                 with open(_lg, errors="ignore") as _fh:
                     _lines = _fh.read().splitlines()
@@ -3505,7 +3717,7 @@ def why_4c_did_not_finish():
             _dup = sorted({s for s in _secs if _secs.count(s) > 1})
             if _dup:
                 _why.append("section(s) written more than once, 4C reads each once: " + ", ".join(_dup))
-            _bin = globals().get("FOURC_BIN") or CFG.get("fourc_bin") or _os.environ.get("FOURC_BIN")
+            _bin = CFG.get("fourc_bin") or _os.environ.get("FOURC_BIN")
             _valid = set()
             if _bin and _os.path.isfile(str(_bin)):
                 _env = dict(_os.environ)
@@ -3531,11 +3743,12 @@ def why_4c_did_not_finish():
             if "Scalar_Transport" in _txt and "THERMAL DYNAMIC:" in _txt and "SCALAR TRANSPORT DYNAMIC:" not in _txt:
                 _why.append("PROBLEMTYPE Scalar_Transport needs its dynamics under `SCALAR TRANSPORT DYNAMIC`, "
                             "not `THERMAL DYNAMIC` (that is the Thermo problem type)")
-            if "CALCFLUX_BOUNDARY" in _txt and "FLUX CALC" not in _txt:
+            _cfb = _re.search(r"""^\\s*CALCFLUX_BOUNDARY\\s*:\\s*["']?([A-Za-z]+)""", _txt, _re.M)   # its value: "No" asks nothing
+            if _cfb and _cfb.group(1) != "No" and "FLUX CALC" not in _txt:
                 _why.append("CALCFLUX_BOUNDARY is set but no `SCATRA FLUX CALC LINE CONDITIONS` (SURF in 3-D) entry "
                             "names the interface, and 4C refuses flux output without one")
             _blocks = _re.split(r"^(?=[A-Z][A-Z0-9 _/.:-]*?:\\s*$)", _txt, flags=_re.M)
-            _topo = set(_re.findall(r"\\b(DNODE|DLINE|DSURF|DVOL)\\w*\\s+(\\d+)", _txt))   # DSURF(ACE), DVOL(UME)
+            _topo = set(_re.findall(r"\\b(DNODE|DLINE|DSURFACE|DVOL)\\s+(\\d+)", _txt))
             for _b in _blocks:
                 _head = _b.split(":", 1)[0].strip()
                 _kw = _re.search(r"\\b(POINT|LINE|SURF|VOL)\\b", _head) if _head.endswith("CONDITIONS") else None
@@ -3545,7 +3758,7 @@ def why_4c_did_not_finish():
                 _noid = [e for e in _entries if not _re.search(r"\\bE:\\s*\\d+|NODE_SET_NAME", e)]
                 if _noid:
                     _why.append(f"{len(_noid)} entr{'y' if len(_noid) == 1 else 'ies'} in {_head} without `E: <id>` (or NODE_SET_NAME)")
-                _kind = {"POINT": "DNODE", "LINE": "DLINE", "SURF": "DSURF", "VOL": "DVOL"}[_kw.group(1)]
+                _kind = {"POINT": "DNODE", "LINE": "DLINE", "SURF": "DSURFACE", "VOL": "DVOL"}[_kw.group(1)]
                 _ids = _re.findall(r"\\bE:\\s*(\\d+)", _b)
                 _missing = sorted({i for i in _ids if (_kind, i) not in _topo}, key=int)
                 if _missing:
@@ -3553,75 +3766,134 @@ def why_4c_did_not_finish():
     except Exception as _e:                # noqa: BLE001
         _why.append(f"(deck lint failed: {_e!r})")
     if not _why:
-        _why.append("no VTU under out-vtk-files/ and no 4C error line in any *.log here -- run the binary line-buffered "
+        _why.append("no VTU under out-vtk-files/ and no 4C error line in any log this run wrote -- run the binary line-buffered "
                     "(stdbuf -oL -eL) with its console captured to a log next to the deck, then read that log from the top")
     return "4C DID NOT FINISH -- " + "; ".join(_why)
+_RAN = []   # a process started on a deck file (4C reads .yaml/.yml/.json/.dat): none means 4C never ran
+def _started_on_a_deck(e, a, _s=__import__("re").search):
+    """Python's audit events that start a process, read with the command they start: subprocess, os.system and
+    os.posix_spawn carry it; os.spawn* and pty.spawn fork first, and their frame above the fork holds it. A fork alone
+    starts nothing of 4C's (multiprocessing forks too)."""
+    if e in ("subprocess.Popen", "os.system", "os.posix_spawn", "os.spawn"):
+        _cmd = a[:3] if e == "os.spawn" else a[:2]
+    elif e in ("os.fork", "os.forkpty"):
+        _f, _cmd = sys._getframe(1), None
+        while _f is not None and _cmd is None:
+            if _f.f_code.co_name in ("_spawnvef", "spawn") and _f.f_globals.get("__name__") in ("os", "pty"):
+                _cmd = [_f.f_locals.get(_k) for _k in ("file", "args", "argv")]
+            _f = _f.f_back
+    else:
+        return
+    if _cmd is not None and _s(r"\\.(ya?ml|json|dat)\\b", str(_cmd)):
+        _RAN.append(e)
+sys.addaudithook(_started_on_a_deck)
+_DONE = []   # the script reached its end (the n = 1 case writes no exports.json): marked at its last line
+def _is_4c_console(text):
+    """A 4C console: the framed banner a 4C run prints once it has its arguments (a line '4C' framed in '*', with its
+    version and git SHA1 lines, then 'Trilinos Version:'), or 4C's own error line, 'PROC <n> ERROR in <one of 4C's
+    4C_* source files>, line <n>', which a run stopped on its arguments prints without the banner. A log that only
+    mentions 4C is none."""
+    return "Trilinos Version:" in text or ("git SHA1" in text and any(
+        _ln.strip()[:1] == "*" and _ln.strip().strip("*").strip() == "4C" for _ln in text.splitlines())) or bool(
+        __import__("re").search(r"PROC \\d+ ERROR in \\S*4C_\\w+\\.[ch]pp, line \\d+", text))
+def _consoles_of_this_run():
+    """[(log, finished)] for each 4C console this run wrote: finished where it says 'finished normally' and carries no
+    4C stop line. The consoles are what 4C itself says about its finish (its initial VTU is written before it solves).
+    The verdict is per console: a log holding two runs, one of them stopped, is not finished; a run whose console went
+    to no log is not seen, so what is said names the consoles it read."""
+    _out, _mine = [], globals().get("_this_runs") or (lambda _f: True)
+    for _lg in sorted(glob.glob("*.log")):
+        if _lg.startswith("participant_output") or not _mine(_lg):     # the coupling tool's own captures
+            continue
+        try:
+            with open(_lg, errors="ignore") as _fh:
+                _t = _fh.read()
+        except OSError:
+            continue
+        if _is_4c_console(_t):
+            _out.append((_lg, "finished normally" in _t and not any(
+                _w in _t for _w in ("PROC 0 ERROR", "MPI_ABORT", "Process received signal"))))
+    return _out
 def _diagnose_at_exit():
-    if not Path("exports.json").is_file() and not glob.glob("out-vtk-files/*.vtu"):
-        print(why_4c_did_not_finish(), file=sys.stderr, flush=True)
+    if Path("exports.json").is_file() or _DONE:
+        return
+    if _RAN:
+        # 4C DID NOT FINISH is said only where a console this run wrote shows no finish
+        _cons, _py = _consoles_of_this_run(), getattr(sys, "last_value", None) is not None
+        if _cons and all(_f for _, _f in _cons):
+            print(f"4C FINISHED (its console{'s' if len(_cons) > 1 else ''} {', '.join(_n for _n, _ in _cons)} "
+                  f"say{'' if len(_cons) > 1 else 's'} 'finished normally'): this script stopped after it, "
+                  + ("on the Python error above (the traceback names the line)" if _py else "on the message above"),
+                  file=sys.stderr, flush=True)
+        elif not _cons:
+            print("4C WAS STARTED ON A DECK, AND NO LOG THIS RUN WROTE HOLDS ITS CONSOLE, so nothing here says whether "
+                  "it finished: run the binary line-buffered with its console in a log (stdbuf -oL -eL <bin> <deck> "
+                  "out > run.log 2>&1)" + ("; this script stopped on the Python error above (the traceback names the "
+                                           "line)" if _py else ""), file=sys.stderr, flush=True)
+        else:
+            print(why_4c_did_not_finish(), file=sys.stderr, flush=True)
+    elif getattr(sys, "last_value", None) is not None:
+        print("STOPPED ON A PYTHON ERROR before this script started 4C: the traceback above names the line",
+              file=sys.stderr, flush=True)
 atexit.register(_diagnose_at_exit)
 
 # ── SOLVE ─ openPASO DOES NOT SERVE THIS ─────────────────────────────────────
-# THE 4C DECK AND THE SOLVE ITSELF ARE YOURS AND ARE NOT SERVED HERE.
+# HOLE 1 OF 1: THE 4C DECK AND THE SOLVE ITSELF ARE YOURS AND ARE NOT SERVED HERE.
 #
-# Build the mesh, the material, the elements and the full 4C input deck for the
-# problem you were given, and run the 4C binary on it. That is ordinary 4C
-# input-deck work and openPASO has no business writing your deck; before you run it,
-# Writing the deck to a .yaml/.yml/.dat file names every defect the grammar can see, in that
-# same reply and before the binary runs. Get the deck
-# grammar (also `4C -p`), a runnable Scalar_Transport skeleton and the measured
-# gotchas from:
+# Build the mesh, the material, the elements and the 4C input deck for the problem you were
+# given, and run the 4C binary on it: the problem type, the element, the material, the source
+# and the outer boundary conditions are yours. openPASO serves the interface role
+# (interface_conditions, above) and the recovery below.
+# Writing the deck to a .yaml/.yml/.dat file names, in that same reply and before the binary runs,
+# what the setup checks see: section and material names and parameters against the grammar, list
+# lengths 4C takes from another parameter, condition ids without topology.
+# THE DECK'S SECTIONS AND KEYS ARE IN THE FILE fourc_deck_skeleton_scalar_transport.txt BESIDE THIS
+# SCRIPT: a Scalar_Transport deck whose sections this binary's input reader accepts, every number in it
+# a placeholder. Read it before you write the deck. The grammar in full is `4C -p`; the measured traps
+# are in write_participant_contract's reply for this file.
 #
-#     prepare_simulation(solver='fourc', physics='<your physics>')
-#     knowledge(topic='coupling', solver='fourc')     # the 4C traps below
+# THE DECK ROUTE: box_mesh and build_deck, imported above from the served deck module.
+#   mesh = box_mesh(x=(X0, X1), y=(Y0, Y1), counts=(NX, NY), element={"section": "TRANSPORT ELEMENTS",
+#                   "type": "TRANSP", "cell": <the cell>, "params": {<the element line's keywords>}})
+# makes this side's box in the cell your element line names, in 4C's node order -- DEGREE 1 QUAD4,
+# DEGREE 2 QUAD9 -- with its node sets named by the box: xmin, xmax, ymin, ymax (its four sides, each
+# holding every node on it, a QUAD9's mid-edge nodes included), xmin_ymin, xmax_ymin, xmin_ymax,
+# xmax_ymax (its corners) and domain (the whole box); IF_LINE is the interface's side, the other
+# sides are the outer edges (the n = 1 case: all four). mesh.nodes is every node as (x, y), node id = index + 1.
+# build_deck(sections, mesh=mesh) takes your sections as a dict,
+# section name -> a mapping of keys or a list of mappings, never lines of deck text:
+#   {"<SECTION>": {"<KEY>": <value>, ...},
+#    "<CONDITION SECTION>": [{"E": "<set name>", "NUMDOF": 1, "ONOFF": [1], "VAL": [<value>], "FUNCT": [<id or 0>]}]}
+# writes NODE COORDS, the element lines and the topology of every set a condition names (it numbers
+# the design entities itself), checks the deck against this binary's grammar (build_deck runs the
+# binary at config.json "fourc_bin"), refuses a section given twice, an unknown key, a value of the
+# wrong type and a set the mesh does not have, and returns the deck's text for your deck file (the
+# served tool write_fourc_deck takes the same sections and writes the file). Before build_deck,
+# interface_conditions(sections, mesh) adds this side's interface conditions.
 #
 # For THIS coupling your deck must:
 #   * be PROBLEMTYPE "Scalar_Transport" with its dynamics in a section named
 #     exactly `SCALAR TRANSPORT DYNAMIC` (TIMEINTEGR "Stationary", SOLVERTYPE
-#     "linear_full", CALCFLUX_BOUNDARY "diffusive"), a MAT_scatra material
-#     with DIFFUSIVITY = KV, and TRANSP QUAD4/TRI3 elements in a TRANSPORT
+#     "linear_full"), a MAT_scatra material
+#     with DIFFUSIVITY = KV, and TRANSP QUAD4/TRI3 (DEGREE 2: QUAD9, which needs PROBLEM SIZE DIM: 2) in a TRANSPORT
 #     ELEMENTS section (SOLID elements are rejected against MAT_scatra). NOT
 #     `THERMAL DYNAMIC`: that is the Thermo problem type, it has no CALCFLUX
 #     and writes no scatra VTU, and 4C aborts with "Could not match this
-#     input" on the scatra keys (measured in two trial decks tonight);
-#   * on the NEUMANN side (SIDE == "neumann"): apply the imported partner flux
-#     as the interface load -- one DESIGN POINT NEUMANN per INTERIOR interface
-#     node whose VAL is that node's NODAL LOAD: the flux density integrated
-#     over the node's share of the interface line. With h the interface node
-#     spacing and y the node's coordinate along the interface,
-#         VAL = (h/6) * (partner_flux(y-h) + 4*partner_flux(y) + partner_flux(y+h))
-#     (Simpson; imported node-by-node, no polynomial fit). The density itself
-#     is NOT the VAL of a POINT condition: measured, a deck that put
-#     partner_flux(y) in VAL recovered a flux 10x too small at h = 0.1 and one
-#     that divided by h a flux 10x too large. No extra sign anywhere: the
-#     opposite normals already give it;
-#   * on the DIRICHLET side (SIDE == "dirichlet"): impose the imported partner
-#     values as the interface trace -- one DESIGN POINT DIRICH per INTERIOR
-#     interface node with VAL = partner_value(that node's coordinate) (the two
-#     interface ENDPOINTS keep the OUTER Dirichlet value: they lie on the outer
-#     boundary, and imposing the partner trace there caps the side at order
-#     1), every point set in the ONE DNODE-NODE TOPOLOGY section, E ids
-#     continuous across the Dirichlet and Neumann families;
+#     input" on the scatra keys (measured);
 #   * keep at least one OUTER Dirichlet edge (u given) or the subdomain is singular;
 #   * if HAS_SRC, wire SRC_EXPR as FUNCT1 SYMBOLIC_FUNCTION_OF_SPACE_TIME plus a
 #     DESIGN SURF NEUMANN VAL*FUNCT block so it enters the assembled RHS -- '^'
 #     for powers, never '**';
-#   * request the consistent boundary flux for the recovery below: set
-#     CALCFLUX_BOUNDARY "diffusive" in SCALAR TRANSPORT DYNAMIC and add a
-#     `SCATRA FLUX CALC LINE CONDITIONS` (SURF in 3-D) entry on the interface
-#     line, so 4C writes flux_boundary_phi_1 into the VTU.
+#   * at every DEGREE the recovery below re-assembles phi_1's residual on your own cells: no
+#     CALCFLUX_BOUNDARY and no SCATRA FLUX CALC condition is needed (at DEGREE 2 they abort: 4C's
+#     scatra boundary element takes no QUAD9).
 #
-# THE DNODE-ID TRAP (measured): condition `E:` ids reference GLOBAL DNODE
-# numbers across ALL condition families. A Dirichlet block restarting at `E: 1`
-# silently rebinds the interface DNODEs and zeroes the field -- number the
-# families continuously. And this build writes scatra VTU by default with NO
-# `VTK` section; adding one is rejected as an invalid section. An `IO:`
-# section is valid in a Scalar_Transport deck, but only with IO's own keys:
-# VERBOSITY takes minimal|standard|verbose|debug (or capitalised), there is no
-# PREFIX key (only PREFIX_GROUP_ID), and RUNTIME VTK OUTPUT is not an IO key
-# but its own top-level section `IO/RUNTIME VTK OUTPUT`. An unknown IO key or
-# value aborts the read with "Could not match this input"; the VTU files
-# appear under out-vtk-files/ without any IO section.
+# This build writes scatra VTU by default with NO
+# `VTK` section; adding one is rejected as an invalid section. WRITE NO `IO:`
+# SECTION AT ALL -- no VERBOSITY, no RUNTIME VTK OUTPUT, no PREFIX: measured,
+# every `IO:` block aborted the read with
+# "Could not match this input"; the VTU files appear under out-vtk-files/
+# without it.
 #
 # Run 4C with the binary at config `fourc_bin` (env FOURC_BIN; discover(
 # query='list') prints it on THIS install) and its dependency libraries on
@@ -3633,6 +3905,25 @@ atexit.register(_diagnose_at_exit)
 # failed, check the log" first hid 4C's own "Could not match this input: IO:
 # VERBOSITY ..." from the agent). openPASO does not run the solver for you and ships
 # no host-specific binary path.
+#
+# Uses: the box X0..X1 by Y0..Y1, NX, NY, DEGREE, KV, CV, HAS_SRC and SRC_EXPR, IF_LINE, SIDE, config.json's outer
+#   data, interface_conditions and THE DECK ROUTE above.
+# Leaves:
+#   `nodes`  a list of every node of this side's mesh as (x, y), in 4C's node order, node id the index plus one (the
+#     nodes of THE DECK ROUTE's mesh): the recovery maps 4C's VTU points onto it one by one.
+#   `DECK`  the path of the deck you ran, a string, optional: the finish check reads it with the binary at config.json
+#     "fourc_bin" to name a deck defect, and without it reads the newest *.4C.yaml.
+# The lines after it stop when a deck puts conditions on entity ids that no topology section defines, when a deck
+# element has zero or negative area, when 4C wrote no VTU file, when two points of nodes lie within one step of the
+# coordinate identity of the print digits config.json declares, when 4C's VTU has no point at a point of nodes, when
+# config.json's outer does not state the data of the box's outer pieces in the problem file's form, when a node is held
+# or free otherwise than the data say, or held at another value than the outer data there, when a value of the solved
+# field is not finite, when the partner's data are asked at a point off this side's interface line, when the partner's
+# export states no degree and cells, when on the Dirichlet role the solved field at an interface node between its ends
+# differs from the partner's value by more than the print digits resolve, when an exported value or flux is not finite,
+# when on the Neumann role the recovered interface load is zero in floating point at every interface node no outer value
+# holds, while the import's own load there is not, when on the Dirichlet role the exported flux is the partner's array
+# negated, bit for bit, or when the export's coordinates are empty.
 # ── SOLVE ─ openPASO DOES NOT SERVE THIS ─────────────────────────────────────
 
 # ── CONSISTENT OUTWARD FLUX + EXPORTS -- the served recovery route ─────────
@@ -3643,9 +3934,12 @@ import meshio
 # ── 4C's OWN CONSOLE, ECHOED (served): the coupling tool captures THIS script's stdout as the
 #    level's run log, and a run log is credited to 4C only by 4C's own lines (its time-integration
 #    output), never by the NDOF line alone (measured: run logs holding only the driver header and the
-#    NDOF line carried no evidence that this code ran at all).
+#    NDOF line carried no evidence that this code ran at all). Only a log this run wrote is 4C's console of this run.
+_is4c = globals().get("_is_4c_console") or (lambda _t: "Trilinos Version:" in _t)   # 4C's banner (guarded: a copy)
 for _lg in sorted(glob.glob("*.log")):
     if _lg.startswith("participant_output"):                         # the coupling tool's own captures, never re-echoed
+        continue
+    if not _this_runs(_lg):                                          # as it was when this run started: not this run's
         continue
     try:
         _ltxt = open(_lg, errors="ignore").read()
@@ -3653,7 +3947,7 @@ for _lg in sorted(glob.glob("*.log")):
         continue
     if "── 4C console" in _ltxt:                                     # an earlier echo, not a deck console
         continue
-    if "4C" in _ltxt[:4000] or "PROC 0" in _ltxt or "Finalised step" in _ltxt:
+    if _is4c(_ltxt):
         print(f"── 4C console {_lg} ──")
         print(_ltxt if len(_ltxt) < 60000 else _ltxt[-60000:])
 # ── YOUR DECK, CHECKED BEFORE ANYTHING IS READ (served): 4C drops a condition whose E id no
@@ -3662,26 +3956,30 @@ for _lg in sorted(glob.glob("*.log")):
 import re as _re
 for _dk in sorted(glob.glob("*.4C.yaml")) or sorted(glob.glob("*.yaml")):
     _txt = open(_dk, errors="ignore").read()
-    _topo = set(_re.findall(r"\\b(DNODE|DLINE|DSURF|DVOL)\\w*\\s+(\\d+)", _txt))   # DSURF(ACE), DVOL(UME)
+    _topo = set(_re.findall(r"\\b(DNODE|DLINE|DSURFACE|DVOL)\\s+(\\d+)", _txt))
     _lost = []
     for _b in _re.split(r"^(?=[A-Z][A-Z0-9 _/.:-]*?:\\s*$)", _txt, flags=_re.M):
         _head = _b.split(":", 1)[0].strip()
         _kw = _re.search(r"\\b(POINT|LINE|SURF|VOL)\\b", _head) if _head.endswith("CONDITIONS") else None
         if _kw:   # every condition family with a geometry word (SCATRA FLUX CALC LINE CONDITIONS too)
-            _kind = {"POINT": "DNODE", "LINE": "DLINE", "SURF": "DSURF", "VOL": "DVOL"}[_kw.group(1)]
+            _kind = {"POINT": "DNODE", "LINE": "DLINE", "SURF": "DSURFACE", "VOL": "DVOL"}[_kw.group(1)]
             _lost += [f"{_head} E {x}" for x in _re.findall(r"\\bE:\\s*(\\d+)", _b) if (_kind, x) not in _topo]
     if _lost:
         raise SystemExit(f"DECK CHECK: {_dk} puts conditions on E ids that no *-NODE TOPOLOGY section defines "
                          f"({'; '.join(_lost[:6])}): 4C dropped them silently, so the run solved a different "
                          f"problem. Add the DNODE/DLINE/DSURF/DVOL-NODE TOPOLOGY entries for those ids.")
-    # twisted or clockwise 2-D elements (zero/negative area from the deck's own coordinates) solve nothing
+    # twisted or clockwise 2-D elements (zero/negative area from the deck's own coordinates) solve nothing; an area is
+    # zero at the floating-point zero of its computed sum, REL_FLOOR of the sum of its terms' magnitudes (Higham 2002,
+    # eq. 3.5)
+    from openpaso_interface import REL_FLOOR as _RF
     _cxy = {int(n): (float(x), float(y)) for n, x, y in _re.findall(r'"NODE\\s+(\\d+)\\s+COORD\\s+(\\S+)\\s+(\\S+)\\s+\\S+"', _txt)}
     _twist = []
-    for _e, _k, _ids in _re.findall(r'"\\s*(\\d+)\\s+\\w+\\s+(QUAD4|TRI3)\\s+((?:\\d+\\s+)+)', _txt):
-        _nn = [int(i) for i in _ids.split()][:4 if _k == "QUAD4" else 3]
+    for _e, _k, _ids in _re.findall(r'"\\s*(\\d+)\\s+\\w+\\s+(QUAD[49]|TRI3)\\s+((?:\\d+\\s+)+)', _txt):
+        _nn = [int(i) for i in _ids.split()][:3 if _k == "TRI3" else 4]   # QUAD9: its 4 corners first
         if len(_nn) >= 3 and all(i in _cxy for i in _nn):
             _p = [_cxy[i] for i in _nn]
-            if 0.5 * sum(_p[q][0] * _p[(q + 1) % len(_p)][1] - _p[(q + 1) % len(_p)][0] * _p[q][1] for q in range(len(_p))) <= 1e-14:
+            _tm = [(_p[q][0] * _p[(q + 1) % len(_p)][1], _p[(q + 1) % len(_p)][0] * _p[q][1]) for q in range(len(_p))]
+            if 0.5 * sum(a - b for a, b in _tm) <= _RF * 0.5 * sum(abs(a) + abs(b) for a, b in _tm):
                 _twist.append((_e, _nn))
     if _twist:
         raise SystemExit(f"DECK CHECK: {_dk} has {len(_twist)} element(s) with zero or negative area (first: element {_twist[0][0]} "
@@ -3700,43 +3998,77 @@ vpts = [(float(p[0]), float(p[1])) for p in _m.points]
 phi = [float(x) for x in _m.point_data["phi_1"].ravel()]   # the scalar is 'phi_1'
 # a 4C QUAD4 VTU repeats each node once per element; collapse by coordinate or
 # n_points comes out four times too large and changes with the mesh. One dict, O(N),
-# keyed on the coordinate in steps of a tolerance; a lookup also tries the steps
-# around it, so a deck that printed NODE COORDS with fewer digits than `nodes` holds
-# still finds its points (measured: keys rounded to 12 decimals raised KeyError).
-_qt = 1e-6 * max(X1 - X0, Y1 - Y0)
+# keyed on the coordinate in steps of THE COORDINATE IDENTITY of the digits config.json declares your deck's numbers
+# are printed with (print_digits; openpaso_interface.coord_tol); a lookup also tries the steps around it, so a deck
+# that printed NODE COORDS with the digits print_digits declares finds its points, and one printed with fewer stops
+# at READ-BACK, which names print_digits (measured: keys rounded to 12 decimals raised KeyError).
+from openpaso_interface import coord_rel as _crel, coord_tol as _ctol
+_qt = _ctol(CFG.get("print_digits"), max(X1 - X0, Y1 - Y0), [(X0, Y0), (X1, Y1)])
+_PD = (f"print_digits {CFG.get('print_digits')}" if CFG.get("print_digits") else "no print_digits: full precision")
 def _key(x, y):
     return (round(x / _qt), round(y / _qt))
+# THE IDENTITY MUST SEPARATE THE MESH'S NODES: no two points of `nodes` within one lookup of each other, or a node
+# reads its neighbour's value
+_nk = {}
+for _n, (_x, _y) in enumerate(nodes):
+    _nk.setdefault(_key(_x, _y), []).append(_n)
+if any(len(_v) > 1 or any((_k[0] + a, _k[1] + b) in _nk for a in (-1, 0, 1) for b in (-1, 0, 1) if a or b)
+       for _k, _v in _nk.items()):
+    raise SystemExit(f"READ-BACK: two points of `nodes` lie within one step of the coordinate identity of the "
+                     f"digits config.json declares ({_PD}, a step of {_qt:.3g}): those digits do not resolve this "
+                     f"mesh. Declare the digits your deck prints its numbers with")
 def _at(m, x, y):                          # the entry of m within one step of (x, y)
     i, j = _key(x, y)
     for _c in [(i + a, j + b) for a in (0, -1, 1) for b in (0, -1, 1)]:
         if _c in m:
             return m[_c]
     raise SystemExit(f"READ-BACK: {vtu} has no point at ({x:g}, {y:g}), a point of `nodes`: `nodes` and "
-                     f"the deck's NODE COORDS are not the same mesh")
+                     f"the deck's NODE COORDS are not the same mesh at the coordinate identity of the digits "
+                     f"config.json declares ({_PD}): declare the digits your deck prints its numbers with")
 val = {}
 for (x, y), _u in zip(vpts, phi):
     val[_key(x, y)] = _u
 u = [_at(val, x, y) for (x, y) in nodes]
-# ── HELD EDGES AND THE HELD TRACE (served) ─ keep. The solved field against config.json, before
-#    anything is exported. Measured: one deck held its interface line at the constant outer value,
-#    another left part of a held outer edge free; both finished normally and coupled on unnoticed.
-#    An edge your deck holds (a DIRICH condition between its two ends) carries "outer" at each node
-#    off the interface; on the Dirichlet side each interior interface node carries partner_value,
-#    on the Neumann side none is held. Judged only when config.json states "iface" (and "outer").
+# WHAT THE SOLVE HOLDS IS WHAT THE DATA SAY (openpaso_interface.held_boundary_reason, one rule for every field held on
+#   outer data config.json states): a node is held when it lies on a piece that is held, and free otherwise. An outer
+#   piece the outer data hold is held, with its corners and with an end of the interface on it; the interface is held on
+#   the Dirichlet role and free on the Neumann role; a node that lies only on pieces the outer data state natural, or
+#   inside the domain, is free. Every component of a vector field follows its node's piece. With no interface declared
+#   (the n = 1 case) every piece of the boundary is an outer piece. Read here, after 4C ran and before anything is
+#   exported or written, from your deck: a node a DIRICH condition reaches (DESIGN POINT or LINE DIRICH CONDITIONS
+#   through its DNODE or DLINE topology, its ONOFF not 0) is held, at the value the solved field carries there, and
+#   every other is free, at every node of `nodes`. Held values are imposed values: a node held on an outer edge carries
+#   that edge's data at its own point, to the identity of the digits config.json declares your deck's numbers are
+#   printed with (print_digits). Measured: one deck held its interface line at the constant outer value, another left
+#   part of a held outer edge free; both finished normally and coupled on unnoticed. On the Dirichlet side each interior
+#   interface node carries partner_value besides (INTERFACE TRACE, below).
 _dk = globals().get("DECK") or max(glob.glob("*.4C.yaml") or glob.glob("*.yaml") or [""],
                                    key=lambda _q: os.path.getmtime(_q) if _q else 0)
 _dt = open(_dk, errors="ignore").read() if _dk and os.path.isfile(str(_dk)) else ""
-_tn, _held = {}, set()
-for _n, _k, _e in _re.findall(r'"NODE\\s+(\\d+)\\s+(DNODE|DLINE)\\s+(\\d+)"', _dt):
-    _tn.setdefault((_k, _e), set()).add(int(_n))
-for _b in _re.split(r"^(?=[A-Z][A-Z0-9 _/.:-]*?:\\s*$)", _dt, flags=_re.M):
-    _g = _re.match(r"DESIGN (POINT|LINE) (?:TRANSPORT )?DIRICH CONDITIONS:", _b)
-    for _en in _re.split(r"^\\s*-\\s", _b, flags=_re.M)[1:] if _g else []:
-        _e = _re.search(r"\\bE:\\s*(\\d+)", _en)
-        if _e and not _re.search(r"ONOFF:\\s*\\[\\s*0\\s*\\]", _en):
-            _held |= _tn.get(("DNODE" if _g.group(1) == "POINT" else "DLINE", _e.group(1)), set())
-_hxy = [(float(_x), float(_y)) for _n, _x, _y in _re.findall(r'"NODE\\s+(\\d+)\\s+COORD\\s+(\\S+)\\s+(\\S+)\\s+\\S+"', _dt)
-        if int(_n) in _held]
+from openpaso_interface import fourc_held_nodes    # the deck's own text, as 4C reads it
+_dxyz, _dheld = fourc_held_nodes(_dt, ("", "TRANSPORT"))
+_hxy = [_dxyz[_n][:2] for _n, _f in _dheld.items() if any(_f) and _n in _dxyz]
+from openpaso_interface import box_pieces, held_boundary_reason, outer_data
+_pcs, _ong = box_pieces(((X0, X1), (Y0, Y1)), _GAMMA, CFG.get("print_digits"))
+try:
+    _OUT = outer_data(CFG["outer"], _pcs, key="outer", interface=_ong)
+except ValueError as _e:
+    sys.exit(f"{_e}. Nothing was exported")
+_hk = {_key(*p) for p in _hxy}                 # the deck's held nodes, by coordinate at the deck's own digits
+_hn = [any((_i + a, _j + b) in _hk for a in (0, -1, 1) for b in (0, -1, 1))
+       for _i, _j in (_key(x, y) for (x, y) in nodes)]
+_why = held_boundary_reason(nodes, _hn, _OUT, ((X0, X1), (Y0, Y1)), _qt, _GAMMA, SIDE == "dirichlet", values=u,
+                            cfg=CFG, rel=_crel(CFG.get("print_digits")))
+if _why:
+    raise SystemExit(f"OUTER BOUNDARY: {_why}. A held node is one a DIRICH condition of your deck reaches, at the "
+                     f"value the solved field carries there: the deck must hold exactly the nodes of the edges "
+                     f"config.json's outer data hold, each with VAL its data there, printed with the digits "
+                     f"config.json declares ({_PD})"
+                     + (", and the interface's nodes (interface_conditions adds them)" if COUPLED and
+                        SIDE == "dirichlet" else ", and no node of the interface between its ends (a held node "
+                        "takes no load)" if COUPLED else "") + ". Nothing was exported.")
+from openpaso_interface import refuse_non_finite
+refuse_non_finite(u)   # served: a solved field that is not finite stops every side here, with one code too
 _E = {"left": (0, X0), "right": (0, X1), "bottom": (1, Y0), "top": (1, Y1)}
 _tl = _qt                                  # the read-back's step: the deck's own digits
 def _on(p, e):                             # p on box edge e; _mid: strictly between its two ends
@@ -3744,77 +4076,70 @@ def _on(p, e):                             # p on box edge e; _mid: strictly bet
 def _mid(p, e):
     _r = (Y0, Y1) if _E[e][0] == 0 else (X0, X1)
     return _on(p, e) and _r[0] + _tl < p[1 - _E[e][0]] < _r[1] - _tl
-if "iface" in CFG and IF in _E:
-    try:
-        _o = float(CFG["outer"]) if "outer" in CFG else None
-    except (TypeError, ValueError):
-        _o = None
-    _pk = max((abs(_v) for _v in u), default=0.0)
-    for _ed in [e for e in _E if e != IF and _o is not None and any(_mid(p, e) for p in _hxy)]:
-        _nn = sum(1 for p in nodes if _on(p, _ed))           # its nodes, both ends included
-        _hn = sum(1 for p in _hxy if _on(p, _ed))
-        _all = [k for k, p in enumerate(nodes) if _on(p, _ed) and not _on(p, IF)]   # judged against "outer"
-        _bad = [k for k in _all if abs(u[k] - _o) > 1e-5 * max(abs(_o), _pk)]
-        if _bad or _hn < _nn:
-            raise SystemExit(
-                f"OUTER BOUNDARY: your deck holds the {_ed} edge ({'xy'[_E[_ed][0]]} = {_E[_ed][1]:g}), config.json "
-                f"states outer = {_o:g}, and its DIRICH conditions reach {_hn} of the {_nn} nodes of that edge, "
-                f"both ends included" + (f"; the other {_nn - _hn} carr{'ies' if _nn - _hn == 1 else 'y'} none (natural, zero flux, in 4C)"
-                                         if _hn < _nn else "")
-                + (f"; {len(_bad)} of the {len(_all)} off the interface hold{'s' if len(_bad) == 1 else ''} another value in the solved field "
-                   f"(the first at ({nodes[_bad[0]][0]:g}, {nodes[_bad[0]][1]:g}): {u[_bad[0]]:.6g})" if _bad else "")
-                + ("; so the deck's VAL there or config.json's outer is not your problem's"
-                   if _bad and _hn >= _nn else "")
-                + ". Hold every node of that edge. Nothing was exported.")
-    _iv = [(k, p) for k, p in enumerate(nodes) if _mid(p, IF)]
-    if SIDE == "dirichlet" and _iv and any(isinstance(_d, dict) and _d.get("coordinates") and _d.get("values") and
-                                           len(_d["values"]) == len(_d["coordinates"]) for _d in imp.values()):
-        _tr = [(k, p, partner_value(p[1 - _E[IF][0]])) for k, p in _iv]
-        _sc = max([abs(_t) for _, _, _t in _tr] + [abs(u[k]) for k, _ in _iv])
-        _off = [(k, p, _t) for k, p, _t in _tr if abs(u[k] - _t) > 1e-3 * _sc]
-        if _off:
-            _k, _p, _t = _off[0]
-            raise SystemExit(
-                f"INTERFACE TRACE: on this Dirichlet side {len(_off)} of the {len(_iv)} interior nodes of the {IF} "
-                f"edge do not hold the imported trace in the solved field (the first at ({_p[0]:g}, {_p[1]:g}): "
-                f"{u[_k]:.6g}, partner_value {_t:.6g})"
-                + (f"; they all hold one value, {u[_iv[0][0]]:.6g}" if len({round(u[k], 12) for k, _ in _iv}) == 1 else "")
-                + ". Give each interior interface node its own DESIGN POINT DIRICH with VAL = partner_value(its "
-                  "coordinate). Nothing was exported.")
-    _hi = [p for p in _hxy if _mid(p, IF)]
-    if SIDE == "neumann" and _hi:
+_iv = [(k, p) for k, p in enumerate(nodes) if _mid(p, IF)] if COUPLED else []
+if SIDE == "dirichlet" and _iv and any(isinstance(_d, dict) and _d.get("coordinates") and _d.get("values") and
+                                       len(_d["values"]) == len(_d["coordinates"]) for _d in imp.values()):
+    _tr = [(k, p, partner_value(p[0], p[1])) for k, p in _iv]
+    _sc = max([abs(_t) for _, _, _t in _tr] + [abs(u[k]) for k, _ in _iv])
+    _off = [(k, p, _t) for k, p, _t in _tr if abs(u[k] - _t) > _crel(CFG.get("print_digits")) * _sc]
+    if _off:
+        _k, _p, _t = _off[0]
         raise SystemExit(
-            f"INTERFACE HELD: on this Neumann side your deck's DIRICH conditions hold {len(_hi)} of the {len(_iv)} "
-            f"interior nodes of the {IF} edge (the first at ({_hi[0][0]:g}, {_hi[0][1]:g})), and a held node takes "
-            f"no load. A Neumann side leaves them free and loads each with its own DESIGN POINT NEUMANN. Nothing "
-            f"was exported.")
-# CONSISTENT flux = 4C's CALCFLUX_BOUNDARY output (assembly-consistent by
-# construction, from 4C's true residual -- the same reaction recovery every
-# other backend in this corpus uses). flux_boundary_phi_1 is the flux VECTOR;
-# dot it with THIS side's outward normal at the interior interface nodes.
-# (CALCFLUX_DOMAIN -- the L2-projected -D grad(phi) -- is only order ~1 on the
-# boundary trace and drags the measured order down; do not use it.)
-fbname = next((da for da in _m.point_data if "flux_boundary" in da), None)
-if fbname is None:
-    raise SystemExit("no flux_boundary field in the VTU -- set CALCFLUX_BOUNDARY "
-                     "'diffusive' and add a SCATRA FLUX CALC condition on the interface")
-fb = _m.point_data[fbname]
-nrm = {"left": (-1, 0), "right": (1, 0), "bottom": (0, -1), "top": (0, 1)}[IF]
-fbmap = {}
-for (x, y), vec in zip(vpts, fb):
-    fbmap[_key(x, y)] = float(vec[0] * nrm[0] + vec[1] * nrm[1])
-q_own = [_at(fbmap, *nodes[n-1]) for n in interior]
-co = [list(nodes[n-1]) for n in interior]
-vals = [u[n-1] for n in interior]
-# exports.json LAST, only after the solve succeeded (the driver takes its
-# existence as proof of success): YOUR interface trace as values, YOUR consistent
-# outward flux as normal_fluxes.
+            f"INTERFACE TRACE: on this Dirichlet side {len(_off)} of the {len(_iv)} interior nodes of the {IF} "
+            f"edge do not hold the imported trace in the solved field (the first at ({_p[0]:g}, {_p[1]:g}): "
+            f"{u[_k]:.6g}, partner_value {_t:.6g}, {abs(u[_k] - _t) / _sc:.1e} of the trace's size apart)"
+            + (f"; they all hold one value, {u[_iv[0][0]]:.6g}" if len({u[k] for k, _ in _iv}) == 1 else "")
+            + ". Give each interior interface node its own DESIGN POINT DIRICH with VAL = partner_value(x, y) "
+              f"at its own (x, y), printed with the digits config.json declares ({_PD}). Nothing was exported.")
+# CONSISTENT flux (one rule at every degree): the residual r = A u_h - b of the solved field on 4C's own cells (as
+# its VTU holds them, VTK order, its repeated points collapsed by coordinate; A the stiffness plus the reaction's
+# c M, as a deck with REACOEFF assembles it: at its interior nodes at most 1.5e-14 of the residual's scale, measured
+# on QUAD4 and QUAD9 decks; the source as its nodal interpolant) is
+# f_i = int q phi_i ds = -r_i at every interface node; the exported flux is the density of this side's own trace
+# space with that functional (openpaso_density.trace_density), the ends an outer Dirichlet condition also holds
+# dropped from it. Every interface node is exported, with the interface cells.
+from openpaso_interface import OwnElements
+from openpaso_density import trace_density
+_uid, _ux = {}, []                         # the VTU's points, one per coordinate
+for (x, y) in vpts:
+    _uid.setdefault(_key(x, y), len(_ux))
+    if len(_ux) < len(_uid):
+        _ux.append((x, y))
+_pid = [_uid[_key(x, y)] for (x, y) in vpts]
+_uphi = [0.0] * len(_ux)
+for _p, _v in zip(_pid, phi):
+    _uphi[_p] = _v
+_cells = [[_pid[i] for i in c] for b in _m.cells if b.type in ("quad", "quad9", "triangle", "triangle6") for c in b.data]
+_own = OwnElements(_ux, _cells, DEGREE)
+_ns = {k: getattr(np, k) for k in ("sin", "cos", "tan", "exp", "log", "sqrt", "sinh", "cosh", "tanh", "pi")}
+_ns.update(fabs=np.abs, atan=np.arctan, asin=np.arcsin, acos=np.arccos, t=0.0, z=0.0)
+_f = lambda x, y: float(eval(SRC_EXPR.replace("^", "**"), dict(_ns, x=x, y=y))) if HAS_SRC else 0.0
+_fn = F_SRC if CFG.get("regions") is not None else [_f(x, y) for (x, y) in _ux]   # per region: each cell's own
+_r = _own.residual(_uphi, KV, _fn, reaction=CV)
+if COUPLED:                                # the n = 1 case recovers no interface flux
+    _onif = lambda i: abs(_ux[i][1 - _ALONG] - _ON) <= _qt
+    _fc = _own.facets(_onif)                   # the interface cells, as node ids of _ux
+    _iface = sorted({i for c in _fc for i in c}, key=lambda i: _ux[i][_ALONG])
+    _pos = {i: n for n, i in enumerate(_iface)}
+    iface_cells = [[_pos[i] for i in c] for c in _fc]
+    _hk = {_key(*p) for p in _hxy}
+    _held = [n in (0, len(_iface) - 1) and _key(*_ux[i]) in _hk for n, i in enumerate(_iface)]
+    q_own = [float(v) for v in trace_density([(_ux[i][_ALONG],) for i in _iface], iface_cells,
+                                             [-_r[i] for i in _iface], _held)]
+    co = [list(_ux[i]) for i in _iface]
+    vals = [_uphi[i] for i in _iface]
+else:
+    _iface, iface_cells, _held, q_own, co, vals = [], [], [], [], [], []
+# exports.json, written LAST (below, after the level's dumps and its interface file): YOUR interface trace as values,
+# YOUR consistent outward flux as normal_fluxes.
 # ── EXPORT SELF-CHECK ─ keep this block. It stops the three exports that look
-#    fine and are worthless: a non-finite field; a Neumann side whose imported
-#    load never entered the assembled system (it returns the no-load answer and
-#    a flux of ~0 against a nonzero partner); and a flux that is the partner's
+#    fine and are worthless: a non-finite field; a Neumann side whose recovered
+#    load is zero in floating point where one was imported (the no-load answer,
+#    a flux of ~0); and a flux that is the partner's
 #    array negated instead of a recovery from THIS side's own system.
 # (json, numpy and Path are the imports at the top of this file)
+if not COUPLED:                            # the n = 1 case: no interface, so no export to check
+    print(NO_INTERFACE)
 _chk_vals = np.asarray(vals, float).ravel()
 _chk_flux = np.asarray(q_own, float).ravel()
 if not (np.isfinite(_chk_vals).all() and np.isfinite(_chk_flux).all()):
@@ -3825,112 +4150,110 @@ _chk_imp = (json.loads(Path("imports.json").read_text() or "{}")
 _chk_qin = (np.concatenate([np.asarray(_d.get("normal_fluxes") or [], float).ravel()
                              for _d in _chk_imp.values()])
             if _chk_imp else np.zeros(0))
-if SIDE == "neumann" and _chk_qin.size and np.abs(_chk_qin).max() > 0 and (
-        np.abs(_chk_flux).max() < 1e-9 * np.abs(_chk_qin).max()):
-    raise SystemExit("EXPORT SELF-CHECK: the recovered interface flux is ~0 against a "
-                     "nonzero imported flux: the imported load never entered the "
-                     "assembled system (the condition that integrates it is missing). "
-                     "Fix the application; do not couple on")
+# THE IMPORTED LOAD ENTERED THE SYSTEM. A COMPUTED residual is zero when |r_i| <= REL_FLOOR (sum over the cells of
+# |A_c||u_c| + |b_c|)_i, the scale of a residual assembled as element sums (openpaso_interface's residual_scale;
+# Higham 2002, eq. 3.5; REL_FLOOR openPASO's floating-point zero): its round-off scales with the cells' |A_c||u_c|,
+# not with the flux. On the interface nodes no outer value
+# holds, r = A u - b_vol (re-assembled above on 4C's own cells) is the load the import made there. Zero at every such
+# node, while the import's own load on this side's interface cells, int g phi_i ds, is not zero by the same rule: A u
+# equals the volume load there, and the stop says what its vectors show (a deck that holds the condition with VAL 0
+# reaches it as a deck without it does). An import whose own load is zero by that rule cannot be told from
+# round-off, and nothing is said. It decides only where r is zero in floating point: where the source's load
+# re-assembled here (its nodal interpolant) differs from 4C's (its FUNCT at 4C's own Gauss points), or the solve
+# is iterative, r carries that difference and this check says nothing.
+if SIDE == "neumann" and _chk_qin.size:
+    from openpaso_interface import REL_FLOOR
+    from openpaso_density import trace_load
+    _chk_on = [n for n in range(len(_iface)) if not _held[n]]          # the interface nodes no outer value holds
+    _chk_zs = _own.residual_scale(_uphi, KV, _fn, rows=[_iface[n] for n in _chk_on], reaction=CV)
+    _chk_zr = [REL_FLOOR * _chk_zs[_iface[n]] for n in _chk_on]
+    _chk_ri = [abs(_r[_iface[n]]) for n in _chk_on]
+    _chk_gl = trace_load([(_ux[i][_ALONG],) for i in _iface], iface_cells, [partner_flux(*_ux[i]) for i in _iface])
+    _chk_fi = [abs(_chk_gl[n]) for n in _chk_on]
+    if _chk_on and all(a <= z for a, z in zip(_chk_ri, _chk_zr)) and any(g > z for g, z in zip(_chk_fi, _chk_zr)):
+        raise SystemExit(f"EXPORT SELF-CHECK: the recovered interface load r = A u - b_vol is zero in floating "
+                         f"point at the {len(_chk_on)} interface nodes no outer value holds (within its floating-"
+                         f"point zero, REL_FLOOR times the sum over the cells of |A_c||u_c| + |b_c|: |r_i| at most "
+                         f"{max(_chk_ri):.1e}), while the "
+                         f"imported flux makes a load int g phi_i ds there of up to {max(_chk_fi):.1e}, above that "
+                         f"zero: at those nodes A u equals the volume load b_vol. Do not couple on")
 if SIDE == "dirichlet" and _chk_qin.shape == _chk_flux.shape and _chk_flux.size and (
         np.array_equal(_chk_flux, -_chk_qin)):
     raise SystemExit("EXPORT SELF-CHECK: the exported flux is the partner's array "
                      "negated, bit for bit: a copy, not a recovery from this side's "
                      "own assembled system")
-# NEUMANN LOAD CONSISTENCY (served). A Neumann side's recovered outward flux at
-# the interface reproduces the load it applied, with the opposite sign: a
-# validated deck gives max|q_own + q_imported| / max|q_imported| = 1.6% at
-# h = 0.1. A load put in VAL as the density, or on the wrong nodes, runs and
-# exports without a word and is 10x off; the coupling then stalls for the rest
-# of the budget. Measured on a trial deck that ran clean and was 60% wrong.
+# NEUMANN LOAD CONSISTENCY (served): the recovered outward flux reproduces the applied load with the opposite
+# sign (a validated deck: 1.6 % at h = 0.1); a load in the wrong form runs silently 10x off (measured).
 if SIDE == "neumann" and q_own:
     _ax = 1 if IF in ("left", "right") else 0
-    _q_applied = [partner_flux(float(nodes[n - 1][_ax])) for n in interior]
+    _q_applied = [partner_flux(float(x), float(y)) for (x, y) in co]
     _scale = max(abs(x) for x in _q_applied) if _q_applied else 0.0
     if _scale > 0:
         _per_node = [abs(a + b) / _scale for a, b in zip(q_own, _q_applied)]
         _mis = max(_per_node)
         _worst = _per_node.index(_mis)
-        if _mis > 0.3:
-            # IT REPORTS, IT DOES NOT EXIT. This check cannot run during the
-            # standalone smoke test the served text prescribes -- that test
-            # writes an imports.json of zeros, which makes _scale 0 and skips
-            # it -- so it first speaks when the driver hands it real data, on
-            # iteration 1, after the solve has already succeeded. Exiting there
-            # threw the level away: measured on one run, three identical dead
-            # couple() calls and about fourteen minutes, and the agent
-            # eventually commented this block out and inverted the sign
-            # convention while doing it. The defect it names is real and worth
-            # saying loudly; it is not worth a finished solve.
-            print(f"EXPORT SELF-CHECK WARNING: the recovered interface flux does not match the load you "
-                  f"applied -- check the point-load formula and the node coordinates. Ratio "
-                  f"max|q_own + q_imported| / max|q_imported| = {_mis:.2f}, worst at interior node "
-                  f"{_worst} ({co[_worst] if _worst < len(co) else '?'}), while a correct Neumann side "
-                  f"reproduces its load to a few percent. The imported flux may have entered the deck wrongly "
-                  f"scaled or at the wrong nodes -- check the point-load formula "
-                  f"VAL = (h/6)*(q(y-h) + 4q(y) + q(y+h)) and the node coordinates. NOTE the two END nodes of "
-                  f"the interior list: their outer neighbour is the excluded corner and is never imported, so "
-                  f"the three-point rule is undefined there -- use VAL = (h/2)*q at those two, and expect "
-                  f"flux_boundary there to carry the corner reaction as well. The export CONTINUES so this "
-                  f"level is not lost; the coupling's own residual history is the evidence that decides it.",
-                  file=sys.stderr)
-json.dump({"field_name": "u", "coordinates": co, "values": (vals if SIDE == "neumann" else []),
-           "normal_fluxes": q_own, "n_points": len(co)},
-          open("exports.json", "w"))
-# PER-LEVEL PERSISTENCE. Each mesh level writes its OWN field file named by the
-# config level, so levels 1->2->3 leave THREE files instead of the finest
-# overwriting the coarse ones. Build the per-level field file for each side,
-# named as your task prescribes, from THESE (interpolated to the task's probe
-# points), NEVER from one output the next level overwrites -- that overwrite is
-# the top cause of identical-across-levels runs whose three levels were
-# byte-identical.
+        # REPORTED, NOT JUDGED: it first speaks on real data, after the solve succeeded (measured: exiting here cost
+        # dead couple() calls and a commented-out, sign-flipped block), and no declared number bounds it; the interface checks of the coupled result judge it
+        print(f"EXPORT SELF-CHECK (reported): the recovered interface flux against the load you applied: "
+              f"max|q_own + q_imported| / max|q_imported| = {_mis:.2e}, largest at interface node "
+              f"{_worst} ({co[_worst] if _worst < len(co) else '?'}); a correct Neumann side reproduces its "
+              f"load to a few percent. If it does not, check the point-load formula above (the end nodes' rule "
+              f"included: their edge to the corner carries load too) and the node coordinates. The export CONTINUES; "
+              f"the coupling's residual history decides.",
+              file=sys.stderr)
+# PER-LEVEL PERSISTENCE: each level its OWN files, named by the config level; build what your task
+# hands in from THESE, never from a file the next level overwrites (measured: byte-identical levels).
 _LVL = CFG.get("level", "X")
-with open(f"field_level{_LVL}.csv", "w") as _f:
-    _f.write("x,y,u\\n")
-    for (_px, _py), _u in zip(nodes, u):
-        _f.write(f"{_px:.11e},{_py:.11e},{float(_u):.11e}\\n")
-# and its own interface trace and flux at THIS level's interface nodes:
-# exports.json is overwritten by the next level, this file is not (measured:
-# a run that rebuilt level 1's interface file from exports.json after level 2
-# handed in two byte-identical levels).
-with open(f"interface_level{_LVL}.csv", "w") as _f:
-    _f.write("x,y,u,qn\\n")
-    for (_px, _py), _n, _q in zip(co, interior, q_own):
-        _f.write(f"{_px:.11e},{_py:.11e},{float(u[_n - 1]):.11e},{float(_q):.11e}\\n")
+from openpaso_interface import number_format       # the digits config.json declares (17 where none)
+_num = number_format(CFG.get("print_digits"))
+with open(f"field_level{_LVL}.csv", "w") as _fh:
+    _fh.write("x,y,u\\n")
+    for (_px, _py), _u in zip(_ux, _uphi):
+        _fh.write(f"{_num(_px)},{_num(_py)},{_num(_u)}\\n")
+# and THE LEVEL'S CELLS beside it: 4C's own cells, VTK order, as rows of the field file
+from openpaso_interface import write_cells
+write_cells(f"cells_level{_LVL}.json", _cells, DEGREE)
+# and THE INTERFACE FILE: its own trace and own-element outward flux at config.json "interface_points" (else
+# every node of its interface cells), from its own cells as 4C wrote them -- not what it exports or receives.
+from openpaso_interface import write_side_interface
+if COUPLED:                                # the n = 1 case writes no interface file
+    _leg = {"left": ((X0, Y0), (X0, Y1)), "right": ((X1, Y0), (X1, Y1)), "bottom": ((X0, Y0), (X1, Y0)),
+            "top": ((X0, Y1), (X1, Y1))}[IF]
+    write_side_interface(f"interface_level{_LVL}.csv", _own, _uphi, [_leg], CFG, k=KV)
+# exports.json LAST, after the level's dumps and its interface file: the driver takes its existence as the proof
+# of a finished run, so a run that stops in a dump writes none (measured: written before them, it stood beside a run
+# that had stopped in the interface writer, and the side was read as having exported)
+if COUPLED:                                # the n = 1 case writes no exports.json
+    from openpaso_interface import refuse_empty_interface
+    json.dump(refuse_empty_interface({"field_name": "u", "coordinates": co, "values": (vals if SIDE == "neumann" else []),
+               "normal_fluxes": q_own, "n_points": len(co), "degree": DEGREE,
+               "cells": iface_cells, "cell_dim": 1}),   # the interface cells: node index lists into coordinates, VTK order
+              open("exports.json", "w"))
 # THE RUN-LOG CONTRACT LINE: `NDOF = <integer>` on a line of its own -- the
-# audit reads that exact shape (measured: three otherwise complete coupled
-# runs lost their evidence to logs whose only NDOF sat inside a prose
-# line). The descriptive line follows it.
+# audit reads that exact shape (measured: a log whose only NDOF sits inside a
+# prose line is not read). The descriptive line follows it.
 print(f"NDOF = {len(nodes)}")
-print(f"4C {SIDE} participant: NDOF = {len(nodes)}  "
-      f"max|u| = {max(abs(t) for t in vals) if vals else 0:.6e}")
+print(f"4C {SIDE if COUPLED else 'single-code'} participant: NDOF = {len(nodes)}  "
+      f"max|u| = {max(abs(t) for t in (vals if COUPLED else _uphi)) if (vals if COUPLED else _uphi) else 0:.6e}")
+_DONE.append(True)                         # the end: the at-exit check has nothing to say
 
 # ── WHAT YOUR SOLVE MUST LEAVE BEHIND ──────────────────────────────────────
 # The recovery and export above use these names; the elided deck-and-solve block
 # has to define every one, or the rest will not run:
 #
-#     nodes      every mesh node as (x, y), indexed by 4C node id via
-#                nodes[gid-1]; the recovery maps 4C's VTU points back onto it
-#     interior   the interior interface node ids -- the points you export. DROP
-#                the two endpoints: they also lie on the outer Dirichlet boundary
-#                and are a physically different quantity there
-#     DECK       (optional) the path of the deck you ran, and FOURC_BIN the
-#                binary -- the finish check above reads them to name a deck
-#                defect; without them it globs *.4C.yaml and config fourc_bin
+#     <the names the holes' Leaves lines state>
 #
-# and YOUR deck must have produced out-vtk-files/*.vtu carrying phi_1 and
-# flux_boundary_phi_1. openPASO does not serve the solve, but it will not make you
-# guess which variables the hole was filling.
+# Each one is stated in words in the hole's Leaves line. YOUR deck must have produced out-vtk-files/*.vtu
+# carrying phi_1 (every interface node is exported, with its cells). openPASO does not serve the solve, but it will
+# not make you guess which variables the hole was filling.
 ```
 
-* USE THE BOUNDARY FLUX, NOT THE DOMAIN FLUX, ON THE DIRICHLET SIDE. Set
-  `CALCFLUX_BOUNDARY: "diffusive"` in `SCALAR TRANSPORT DYNAMIC` and give the
-  interface line a `SCATRA FLUX CALC LINE CONDITIONS` entry (`- E: <line>`;
-  the SURF variant in 3D) -- that spelling is the one in the binary's own
-  grammar (`4C -p`), verified by execution; an earlier revision of this file
-  said `DESIGN SURF/LINE TRANSPORT FLUX CALCULATION`, which is not a valid
-  section name. 4C then reports the CONSISTENT (Gresho) boundary flux,
-  computed from its true residual exactly as the reaction recovery is derived
-  for every other backend in this corpus.
+* THE EXPORTED FLUX IS THE CONSISTENT ONE: the scaffold re-assembles phi_1's
+  residual on 4C's own cells and exports the density of its functional on the
+  interface cells, as the reaction recovery is derived for every other backend
+  in this corpus. 4C's own `CALCFLUX_BOUNDARY` output (with a `SCATRA FLUX CALC
+  LINE CONDITIONS` entry, the spelling in the binary's own grammar, `4C -p`) is
+  not read.
 
   `CALCFLUX_DOMAIN: "diffusive"` is a DIFFERENT quantity: the L2 projection of
   `-D grad(phi)` over the whole subdomain, sampled at the interface. The
@@ -3938,8 +4261,7 @@ print(f"4C {SIDE} participant: NDOF = {len(nodes)}  "
   superconvergence points are interior — and the boundary trace is exactly
   what the coupling reads. Measured on a manufactured solution: the projected
   flux converges at order ~1.1 and drags the measured field order to ~1.75
-  against a band that ends at 1.6, while the consistent flux gives ~2.05. This
-  file used to recommend the domain flux; it was setting the answer.
+  against a band that ends at 1.6, while the consistent flux gives ~2.05. The projected domain flux sets the order of the answer.
 
   Computing the flux yourself from `phi_1` differences is worse still.
 * A 4C VTU repeats every node once per element (QUAD4 -> 4 copies of each
@@ -3966,12 +4288,10 @@ def _ngsolve() -> str:
   region, so setting the outer Dirichlet value and then the interface value
   loses one of them — and the run finishes with a plausible, WRONG answer, not
   an error. Put every Dirichlet value into ONE `mesh.BoundaryCF({...})`.
-* On an x = const interface, `Integrate(grad(gfu)[0], mesh,
-  definedon=mesh.Boundaries("..."))` RETURNS EXACTLY 0.0: on boundary elements
-  an H1 GridFunction's `grad(gfu)` is the TANGENTIAL (surface) gradient, with
-  no normal component. `BoundaryFromVolumeCF(grad(gfu))` gives the volume
-  gradient there. Use the reaction/residual method — `a.mat * gfu.vec - f.vec`
-  restricted to the interface DOFs — which is also the more accurate flux.
+* `Integrate(grad(gfu)[0], mesh, definedon=mesh.Boundaries("..."))` RETURNS
+  EXACTLY 0.0. An H1 GridFunction's gradient has no boundary trace. Use the
+  reaction/residual method — `a.mat * gfu.vec - f.vec` restricted to the
+  interface DOFs — which is also the more accurate flux.
 * `SplineGeometry.AddRectangle(..., bcs=(...))` names the edges in the order
   bottom, right, top, left. Getting that order wrong silently puts the
   interface condition on the wrong edge.
@@ -4000,8 +4320,9 @@ def _skfem() -> str:
 * This is the lightest participant of the set: pure Python, numpy + scipy, no
   compilation and no JIT. If you are prototyping a coupling and do not care
   which code solves a side, start here.
-* `MeshTri.init_tensor(x, y)` builds the structured subdomain mesh directly
-  from your NX/NY, so the interface node set is exactly predictable.
+* `MeshTri.init_tensor(x, y)` (P1) or `MeshQuad.init_tensor(x, y)` with
+  `ElementQuad2` (Q2) builds the structured subdomain mesh directly from your
+  NX/NY, so the interface node set is exactly predictable.
 * `facets_satisfying(...)` defaults to `boundaries_only=False` in current
   scikit-fem, so it can return INTERIOR facets that happen to satisfy your
   predicate. That is harmless when the interface is a domain edge (as here) and
@@ -4011,8 +4332,10 @@ def _skfem() -> str:
   `LinearForm` assembled on a `FacetBasis` restricted to the interface facets.
 * Getting the outgoing flux: the residual `K @ x - f` at the CONSTRAINED
   interface DOFs is the consistent nodal flux and needs no differentiation.
-  Divide by the tributary length if you export a density, and keep whichever
-  convention you chose consistent with the partner.
+  Its density solves M q = -r with the interface trace mass matrix, at P1 and
+  Q2 alike (openpaso_density.trace_density, the rows an outer Dirichlet
+  condition also holds dropped); keep the convention consistent with the
+  partner.
 * scikit-fem gives you the assembled matrices, so it is the easiest backend in
   which to check a coupling by hand: assemble the two subdomains and the
   monolithic problem and compare. That is the strongest verification available
@@ -4035,12 +4358,11 @@ def _fsi() -> str:
         "things, and the two scripts below are one worked pair that has all "
         "four.\n\n"
         "1. **The exchange is VECTOR-valued.** `values` is an (N, 2) or (N, 3) "
-        "list: a traction one way, a displacement the other. The driver handles "
-        "that already — it relaxes the flattened vector and judges each "
-        "FIELD on its own (`block_residuals`). Name the columns in "
-        "`components`, e.g. [\"ux\", \"uy\", \"uz\"], so the vector is one "
-        "field; traction and displacement are exported by different "
-        "participants, so each settles in its own units.\n"
+        "list: a traction one way, a displacement the other. The driver relaxes "
+        "the flattened vector; its stop test is one norm per physical field "
+        "the partner receives, each relative to its own norm, so a traction and a "
+        "displacement many orders apart are each converged on their own scale "
+        "(each field's change is in `block_residuals`).\n"
         "2. **The two participants exchange DIFFERENT quantities.** A "
         "Dirichlet-Neumann heat coupling passes temperature one way and flux "
         "the other; FSI passes traction one way and displacement the other, and "
@@ -4069,8 +4391,9 @@ def _fsi() -> str:
         "-p I` with `p > 0` gives `t = +p n_f`, the fluid pushing the wall away "
         "from itself.\n\n"
         "Both participants ALSO export `normal_fluxes`, each with respect to "
-        "ITS OWN outward normal, so the driver's conservation check can run and "
-        "the two must sum to zero. Be clear about what that check then buys: it "
+        "ITS OWN outward normal, so the two must sum to zero; compare them "
+        "yourself, because couple()'s verdict judges only that they are finite. "
+        "Be clear about what that comparison buys: it "
         "measures the FORCE TRANSFER across two non-matching interface "
         "discretisations. It cannot see a convention flipped on both sides.\n\n"
         "## Interface parametrisation\n\n"
@@ -4081,10 +4404,10 @@ def _fsi() -> str:
         "something that moves with the answer.\n\n"
         "## THE FLUID PARTICIPANT (FEniCSx) — contract, solve elided; edit the marked block and write the solve\n\n"
         "write_participant_contract(solver='fenics', variant='fsi_fluid', path=...) writes it.\n\n"
-        f"```python\n{_script('fsi_fluid_fenics')}```\n\n"
+        + _file_fence("python", _script('fsi_fluid_fenics'), "fenics", "fsi_fluid") + "\n\n"
         "## THE STRUCTURE PARTICIPANT (scikit-fem) — contract, solve elided; edit the marked block and write the solve\n\n"
         "write_participant_contract(solver='skfem', variant='fsi', path=...) writes it.\n\n"
-        f"```python\n{_script('fsi_solid_skfem')}```\n\n"
+        + _file_fence("python", _script('fsi_solid_skfem'), "skfem", "fsi_solid") + "\n\n"
         "TWO MORE STRUCTURE PARTICIPANTS ship with the same contract, and both "
         "have been run as real coupled FSI on this install: "
         "`participant_fsi_solid_fenics.py` (FEniCSx, same interpreter as the "
@@ -4095,8 +4418,7 @@ def _fsi() -> str:
         "the VTU back, so it runs under an ordinary python with numpy and "
         "meshio, not under 4C). Running the pair once with each is how you find "
         "out whether an answer depends on one structure code. Two things worth "
-        "knowing before you use the 4C one: its QUAD4 (WALL before 4C "
-        "2026.2.0, SOLID from 2026.2.0 on) is bilinear and "
+        "knowing before you use the 4C one: its WALL QUAD4 is bilinear and "
         "shear-locks in bending, so a plate a few elements thick comes out too "
         "stiff and the mesh has to be refined until that bias is below whatever "
         "you are asserting; and a spatially varying surface traction goes in as "
@@ -4105,13 +4427,13 @@ def _fsi() -> str:
         "shipped participant emits the piecewise-linear interpolant exactly, "
         "using `heaviside`, and reports the deviation every iteration.\n\n"
         "## Wiring them\n\n"
-        "```python\ncouple(participants=json.dumps([\n"
+        "```python\ncouple(participants=[\n"
         '  {"name":"fluid","command":["<fenicsx python>","participant_fluid.py"],\n'
         '   "work_dir":"/abs/fluid","imports_from":["solid"]},\n'
         '  {"name":"solid","command":["<python>","participant_solid.py"],\n'
-        '   "work_dir":"/abs/solid","imports_from":["fluid"]}]),\n'
-        "  max_iter=60, tol=1e-9, accelerator='aitken', theta=0.5,\n"
-        "  monolithic=json.dumps({...}), probe=True)\n```\n\n"
+        '   "work_dir":"/abs/solid","imports_from":["fluid"]}],\n'
+        "  tol=<the coupling_tol your sides' config.json declare>, window=5, theta=0.5,\n"
+        "  monolithic={...}, probe=True)\n```\n\n"
         "`probe=True` is not optional for FSI. The interface-sensitivity probe "
         "is the ONLY check that separates a real two-way coupling from a fluid "
         "that never moves its mesh.\n\n"
@@ -4205,6 +4527,12 @@ _PARTICIPANT_LABELS = {
   # cell; one fluid side was built on it, and a restore step overwrote a cell's fluid file with it).
   "fsi_fluid": "fluid-structure FLUID-side",
   "fsi_solid": "fluid-structure STRUCTURE-side",
+  # THE WHOLE-BODY THERMO-STRUCTURAL CONTRACTS are named the same way, participant_tsi_<role>_<code>.py: both
+  # sides occupy the whole body and exchange volume fields (a field coupling, not a domain decomposition). Before
+  # they were served, the coupling gate judged each of them against the code's nearest served contract and refused
+  # all six.
+  "tsi_thermal": "whole-body thermo-structural THERMAL-side",
+  "tsi_mech": "whole-body thermo-structural MECHANICAL-side",
 }
 # Words a request may carry that choose no variant: the parts door's own words, words that name no
 # physics, and the Dirichlet role, which no code ships a file of its own for (the base contract is
@@ -4233,12 +4561,16 @@ def _request_word(request: str) -> tuple:
       found.append("fsi_fluid" if "fluid" in rest else
                    "fsi_solid" if ("solid" in rest or "structur" in rest) else "fsi")
       continue
-    hit = next((c for c in _PARTICIPANT_LABELS if not c.startswith("fsi") and c in tok), None)
+    if tok in ("tsi-thermal", "tsi-mech"):
+      found.append(tok.replace("-", "_"))
+      continue
+    hit = next((c for c in _PARTICIPANT_LABELS if not c.startswith(("fsi", "tsi")) and c in tok), None)
     if hit is not None:
       found.append(hit)
     elif not all(_REQUEST_FILLER.fullmatch(w) for w in tok.replace("-", " ").split()):
       unknown.append(tok)
-  order = ["fsi_fluid", "fsi_solid", "fsi"] + [c for c in _PARTICIPANT_LABELS if not c.startswith("fsi")]
+  order = (["fsi_fluid", "fsi_solid", "fsi", "tsi_thermal", "tsi_mech"]
+           + [c for c in _PARTICIPANT_LABELS if not c.startswith(("fsi", "tsi"))])
   word = min(found, key=order.index) if found else ""
   return word, unknown
 
@@ -4261,6 +4593,9 @@ def _variant_path(key: str, word: str):
   """The contract file of `key` a resolved variant word names, or None."""
   if word.startswith("fsi_"):
     return _fsi_paths(key).get(word)
+  if word.startswith("tsi_"):
+    path = _PARTICIPANT_DIR / f"participant_tsi_{word[4:]}_{key}.py"
+    return path if path.is_file() else None
   path = _PARTICIPANT_DIR / f"participant_{key}{'_' + word if word else ''}.py"
   return path if path.is_file() else None
 
@@ -4316,6 +4651,22 @@ def resolve_participant(solver: str, request: str = "") -> tuple:
                          if both else "")
                       + f"The variant words {key} has: {_variant_listing(key)}.")
   return path, _PARTICIPANT_LABELS.get(word, "base"), ""
+
+
+# THE MODEL A SERVED CONTRACT'S CODE SOLVES, where it is not the small-strain default (decision D6, 7 Nov 2026; the
+# third review's T5, 12 Nov 2026): contract file -> the "kinematics" its config.json declares. FEBio's solid elements
+# solve at finite strain (the deck's `isotropic elastic` is St. Venant-Kirchhoff), so the prepared config.json of the
+# FEBio solid contract declares it: the model is fixed by the deck openPASO serves, not by the task, and leaving its
+# declaration to the agent left a correct FB2 result through openPASO's own path NOT VERIFIED (the residual's rate 1.03
+# against 1.60, SPEC 10.9). The scalar FEBio contract solves a scalar equation, whose checks read no kinematics.
+CONTRACT_KINEMATICS = {"participant_febio_elastic.py": "finite_strain"}
+
+
+def contract_kinematics(solver: str, request: str = "") -> str | None:
+  """The "kinematics" the served contract a request names declares (CONTRACT_KINEMATICS); None for the default
+  (small strain) or when no contract is named."""
+  path, _label, _err = resolve_participant(solver, request)
+  return CONTRACT_KINEMATICS.get(path.name) if path is not None else None
 
 
 def _base_takes_both_sides(key: str) -> bool:
@@ -4395,6 +4746,26 @@ def participant_companions(solver: str, request: str = "") -> tuple:
   if err:
     return [], f"[openPASO WITHHOLDS {name}] {err}; refusing rather than serving it."
   return [(name, text), ("CMakeLists.txt", _dealii_cmake(name))], ""
+
+
+# THE REFERENCE TEXTS A CODE'S CONTRACTS CARRY AS FILES (decision D4: code is delivered as files): the deck
+# skeletons of a code run from a deck, written beside every contract of that code. Only 4C serves skeletons.
+_REFERENCE_FILES = {"fourc": ("backends.fourc.deck_grammar", "FOURC_DECK_SKELETON_FILES")}
+
+
+def participant_references(solver: str, request: str = "") -> list:
+  """[(file name, text), ...]: the reference texts write_participant_contract writes beside the contract a
+  request names (they hold no hole and are never filled); [] when the code serves none."""
+  path, _label, _err = resolve_participant(solver, request)
+  key = _ALIAS_CANON.get((solver or "").strip().lower(), "")
+  where = _REFERENCE_FILES.get(key)
+  if path is None or where is None:
+    return []
+  try:
+    files = getattr(__import__(where[0], fromlist=[where[1]]), where[1])
+  except Exception:                                   # noqa: BLE001
+    return []
+  return [(name, text) for name, text in files if isinstance(text, str) and text.strip()]
 
 
 def participant_contract_text(solver: str, request: str = "") -> tuple:
@@ -4509,6 +4880,46 @@ def _program_part(key: str, companions: list, part: int, role: str = "") -> str:
           f"```cpp\n{chunks[part - 1]}```\n{tail}\n")
 
 
+def _symbol_in_contracts(key: str, needles: list) -> str:
+    """Where the first needle that a contract of `key` (or a file written beside it) carries sits: the file, the
+    call that writes it and the lines, as a reply; '' when none carries one. A `def` needle spans its function."""
+    texts = []
+    for word in participant_variants().get(key, []):
+        text, err = participant_contract_text(key, word)
+        if text and not err:
+            path, label, _e = resolve_participant(key, word)
+            texts.append((word, path.name if path is not None else "", label, text))
+            companions, _cerr = participant_companions(key, word)
+            texts.extend((word, nm, f"{label} contract's program", tx) for nm, tx in companions
+                         if nm.endswith(".cc"))
+    for needle in needles:
+        for word, fname, label, text in texts:
+            lines = text.splitlines()
+            at = next((i for i, ln in enumerate(lines) if needle in ln), None)
+            if at is None:
+                continue
+            end = at
+            if needle.startswith("def "):
+                indent = len(lines[at]) - len(lines[at].lstrip())
+                for j in range(at + 1, len(lines)):
+                    ln = lines[j]
+                    if ln.strip() and not ln.lstrip().startswith("#") and len(ln) - len(ln.lstrip()) <= indent:
+                        break
+                    if ln.strip():
+                        end = j
+            symbol = needle.removeprefix("def ")
+            variant = f", variant='{word}'" if word else ""
+            where = (f"lines {at + 1}-{end + 1}" if end > at else f"line {at + 1}")
+            beside = "" if fname.startswith("participant_") else " beside the wrapper"
+            return (f"# `{symbol}` is in {key}'s {label}\n\n"
+                    f"{fname}, {where} of the file as write_participant_contract writes it{beside}. The file "
+                    f"is not printed in this reply: write_participant_contract(solver='{key}', path=<the side's "
+                    f"folder>/participant_<side>.py{variant}) writes it whole, comments kept, and prepare_coupling "
+                    f"writes it for each side it is served for; read {where} there. That call's reply maps each hole and "
+                    f"carries {key}'s measured facts and traps.\n")
+    return ""
+
+
 def coupling_knowledge(solver: str = "", signal: str = "") -> str:
     """knowledge(topic='coupling', solver=..., signal=...) — the core payload,
     one backend's participant script, or the failure entries matching a symptom.
@@ -4524,16 +4935,13 @@ def coupling_knowledge(solver: str = "", signal: str = "") -> str:
 
       key = _ALIAS_CANON.get(solver.strip().lower())
       symbols = re.findall(r"\b[A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]+\b", sig)
-      paths = sorted(_PARTICIPANT_DIR.glob(f"participant_{key}*.py")) if key else []
       needles = [f"def {symbol}" for symbol in symbols] + symbols
-      for needle in needles:
-        for path in paths:
-          variant = path.stem.removeprefix(f"participant_{key}").lstrip("_")
-          role = f":{variant}" if variant else ""
-          for part, chunk in enumerate(_participant_chunks(path.read_text()), 1):
-            if needle in chunk:
-              return coupling_participant(
-                solver, f"participant{role}:part{part}")
+      # A SYMBOL OF A CONTRACT IS ANSWERED WITH ITS FILE AND ITS LINES (decision D4: code is delivered as files).
+      # Searched in the texts the writer puts on disk, so the lines are the file's and an elided solve is never
+      # searched.
+      found = _symbol_in_contracts(key, needles) if key in _BACKEND_ORDER else None
+      if found:
+        return found
     if sig:
         hits = coupling_signal_search(sig)
         if hits:
@@ -4542,9 +4950,10 @@ def coupling_knowledge(solver: str = "", signal: str = "") -> str:
                     f"---\nThese are the coupling failure modes whose symptom "
                     f"matches what you described. The full contract, the "
                     f"relaxation guidance and the whole failure table are in "
-                    f"`knowledge(topic='coupling')`; a complete runnable "
-                    f"participant script for one backend is "
-                    f"`knowledge(topic='coupling', solver='<name>')`.")
+                    f"`knowledge(topic='coupling')`; a backend's participant "
+                    f"contract is the file write_participant_contract(solver='<name>', "
+                    f"path=...) writes, and `knowledge(topic='coupling', "
+                    f"solver='<name>')` names it with that backend's traps.")
         # Deliberately NOT followed by the whole core payload. Returning 40 kB
         # on a miss makes a failed search indistinguishable from a hit for
         # anything that only checks whether some word came back — which is
@@ -4626,12 +5035,14 @@ For an IMPLICIT scheme it additionally emits:
   * `<max-iterations value="20" />`        — argument `max_iterations`
   * `<relative-convergence-measure limit="1e-6" />` on the exchanged data
                                            — argument `convergence_tol`
-  * `<acceleration:aitken>` with `<initial-relaxation value="0.5" />`
+  * `<acceleration:IQN-ILS>` (preCICE's interface quasi-Newton, the Anderson
+    family couple() runs) with `<initial-relaxation value="0.5" />`
                                            — argument `relaxation`
+    and `<max-used-iterations value="5" />` — argument `window`; written out
+    with it: `<time-windows-reused value="0" />`, `<filter type="QR2"
+    limit="1e-2" />` and `<preconditioner type="residual-sum" />`
 and the read mapping takes `mapping` (`nearest-neighbor` |
-`nearest-projection`). Those four ARE forwarded — this note used to say they
-were not, which was true of an earlier version of the tool and false of this
-one. Checked by generating a config with non-default values and reading them
+`nearest-projection`). Those five ARE forwarded. Checked by generating a config with non-default values and reading them
 back out of the XML.
 
 What is still NOT reachable through the tool: a different acceleration TYPE and
@@ -4721,28 +5132,15 @@ checkpoint calls, always.
   * `pyprecice` must match `libprecice`'s major version. A mismatch shows up as
     an ImportError or an immediate segfault, not as a helpful message.
   * The participant NAME, the MESH name and the DATA names in your script must
-    match the spec EXACTLY, character for character. A wrong participant name
-    aborts in the `Participant` constructor and a wrong mesh name at
-    `set_mesh_vertices`, both at once and without the partner (`... is not
-    defined in the preCICE configuration` / `The mesh named "X" is unknown to
-    preCICE`). Only a wrong DATA name surfaces after both sides have connected,
-    at the first `read_data` / `write_data` that uses it (`The given data "X"
-    is unknown to preCICE mesh "M"`).
-  * A stale `precice-run/` directory in `work_dir` from a killed run breaks the
-    next one: the participant that publishes the connection file (the m2n
-    `connector=`) aborts at once with `Unable to establish connection as a
-    connection file already exists at "./precice-run/..."`, and its partner,
-    if launched by hand, blocks in `initialize()`. Delete it before re-running.
-  * A PARTICIPANT THAT NEVER CONNECTS MAKES THE OTHER BLOCK. preCICE has no
-    connect timeout; openPASO watches all participants against ONE shared
-    `timeout`. A `command` that exits at once (a missing module, exit 1) gets
-    the others killed within a second, and the error names it. A `command` that
-    runs but never reaches preCICE leaves the partner in `initialize()` until
-    `timeout`, then both are killed (one timeout, not one per participant). A
-    `command` that cannot start at all (an interpreter path that does not
-    exist) fails the call at once with "No such file or directory", naming
-    the participant and the path, and the participants already started are
-    killed. Run each participant's command by
+    match the spec EXACTLY, character for character. preCICE aborts on a
+    mismatch, but only after both sides have connected.
+  * A stale `precice-run/` directory in `work_dir` from a killed run makes the
+    next run hang on connect. Delete it before re-running.
+  * A PARTICIPANT THAT NEVER STARTS MAKES THE OTHER BLOCK FOREVER. preCICE has
+    no connect timeout. If one `command` is wrong — bad interpreter, missing
+    module — the partner sits in `initialize()` until openPASO's `timeout` fires,
+    and because the orchestrator waits on the participants one after another
+    the real wall-clock cost is N x timeout. Run each participant's command by
     hand once (it will block at initialize; that is the correct symptom) before
     coupling.
   * `mapping="rbf"` generates INVALID XML — preCICE v3 needs a
@@ -4754,10 +5152,7 @@ checkpoint calls, always.
     returns only a short tail, so your solver's own prints are usually NOT in
     the returned `logs`. Write your diagnostics to a file in `work_dir`.
   * `set_mesh_vertices` expects an (N, dimensions) array. Passing 3-column
-    coordinates to a `dimensions=2` config fails at once in
-    `set_mesh_vertices`, before initialize: `AssertionError: Dimensions of
-    vertex coordinates in set_mesh_vertices does not match with dimensions in
-    problem definition. Provided dimensions: 3, expected dimensions: 2`.
+    coordinates to a `dimensions=2` config is a shape error at initialize time.
 
 ## 4. WHAT preCICE DOES THAT `couple` DOES NOT
 
@@ -4773,11 +5168,10 @@ preCICE adapter at all, which on this install is most of them.
 ## 5. ADAPTER REALITY CHECK
 
 preCICE's own adapter ecosystem (OpenFOAM, CalculiX, SU2, FEniCS via
-`fenicsprecice`, deal.II via the official `precice/dealii-adapter`) is
-separate from whether a backend can be driven as a plain participant here.
-What matters for `couple_precice` is only whether `import precice` works in
-that backend's interpreter and whether you can drive that backend's time loop
-from Python.
+`fenicsprecice`, deal.II via a community adapter) is separate from whether a
+backend can be driven as a plain participant here. What matters for
+`couple_precice` is only whether `import precice` works in that backend's
+interpreter and whether you can drive that backend's time loop from Python.
 Per-backend verdicts: `knowledge(topic='precice', solver='<name>')`.
 '''
 
@@ -4885,18 +5279,10 @@ avoided in the participant that fixture couples:
     interface value ends up with one of them gone — and the run completes with
     a plausible, wrong answer. Put every Dirichlet value into ONE
     `mesh.BoundaryCF({...})` and `Set` once.
-  * On an x = const interface, `Integrate(grad(gfu)[0], mesh,
-    definedon=mesh.Boundaries("..."))` RETURNS EXACTLY 0.0: on boundary
-    elements an H1 GridFunction's `grad(gfu)` is the TANGENTIAL (surface)
-    gradient, with no normal component, so this silently reports zero flux.
-    `BoundaryFromVolumeCF(grad(gfu))` gives the volume gradient there. Use the
-    reaction/residual method instead: form `a.mat * gfu.vec - f.vec` and sum it
-    over the boundary's VERTEX DOFs (`fes.GetDofNrs(NodeId(VERTEX, v))`). At
-    order 1 those are all of its DOFs. From order 2 on, the boundary also
-    carries edge DOFs of NGSolve's hierarchical basis, and their residuals are
-    not part of the flux: adding them shifted the total by the same amount at
-    every mesh size, while the vertex-DOF sum matched an exactly representable
-    flux to round-off at orders 2 and 3.
+  * `Integrate(grad(gfu)[0], mesh, definedon=mesh.Boundaries("..."))` RETURNS
+    EXACTLY 0.0. An H1 GridFunction's gradient has no boundary trace, so this
+    silently reports zero flux. Use the reaction/residual method instead: form
+    `a.mat * gfu.vec - f.vec` and sum it over the boundary DOFs.
   * Applying an incoming flux is a `LinearForm` term `g * v * ds("interface")`,
     with `g` a `CoefficientFunction`; build it by fitting or interpolating the
     incoming samples, since preCICE hands you values at YOUR vertices.
@@ -4944,17 +5330,21 @@ at all:
     the DUNE interpreter imports both. Verify with a one-line
     `python -c "import precice, dune.fem"` BEFORE coupling — a failed import
     leaves the partner blocking in `initialize()` with no error.
-    That whole-site-packages form works HERE because the DUNE environment has
-    no package the openPASO venv would shadow badly. It is not universal: see the
-    Kratos entry, where the same recipe shadows the good install and has to be
-    narrowed to a directory of symlinks.
+    That whole-site-packages form needs THE SAME PYTHON VERSION (major.minor) in
+    both interpreters: pyprecice's compiled module, cyprecice, loads only in the
+    Python it was built for. Measured on this host: the openPASO
+    venv's pyprecice is built for Python 3.12; the DUNE interpreter openPASO
+    resolves runs 3.13 and stops on "No module named 'cyprecice'", while a DUNE
+    environment on 3.12 imports both. Where the versions match it works because
+    the DUNE environment has no package the openPASO venv would shadow badly. It is
+    not universal: see the Kratos entry, where the same recipe shadows the good
+    install and has to be narrowed to a directory of symlinks.
   * DUNE-fem JIT-COMPILES EACH DISTINCT SCHEME. Measured on a cold cache here
-    that is MINUTES, not the "about a minute" this note used to claim — the two
+    that is MINUTES, not about a minute — the two
     schemes of a Dirichlet-Neumann heat participant took about seven. Build and
-    COMPILE the scheme ONCE, BEFORE `precice.Participant(...)` — constructing it
-    is what compiles: `galerkin(...)` builds its JIT modules inside the
-    constructor and the first `scheme.solve(...)` builds none, so no throw-away
-    solve is needed — or the partner blocks on connect while you wait.
+    COMPILE the scheme ONCE, BEFORE `precice.Participant(...)` — a throw-away
+    `scheme.solve(...)` is what actually triggers the compile, so constructing
+    the scheme is not enough — or the partner blocks on connect while you wait.
     Make the coupled boundary datum a `dune.ufl.Constant` (or a discrete
     function) and MUTATE it each window instead of rebuilding the scheme, or
     you pay that compile on every coupling iteration.''',
@@ -4970,8 +5360,9 @@ scikit-fem Python participant end to end, non-matching interface meshes,
 serial-implicit, interface temperature and flux checked against a closed form.
 No solver is served for it: the program is yours to write. Its finite element
 part can start from the `couple` participant's served program scaffold
-(knowledge(topic='coupling', solver='dealii'): the mesh, assembly, boundary
-data and solve are holes you fill; the consistent flux recovery is served),
+(write_participant_contract(solver='dealii', path=...) writes it beside its wrapper:
+the mesh, assembly, boundary data and solve are holes you fill; the consistent flux
+recovery is served),
 with the file exchange replaced by the preCICE calls below.
 
   * Build through CMake with `DEAL_II_SETUP_TARGET` and add
@@ -4996,9 +5387,8 @@ with the file exchange replaced by the preCICE calls below.
   * The C++ API mirrors the Python one: `precice::Participant`,
     `setMeshVertices`, `readData`, `writeData`, `advance`,
     `requiresWritingCheckpoint` / `requiresReadingCheckpoint`.
-  * An official preCICE deal.II adapter (github.com/precice/dealii-adapter)
-    exists upstream, but none is needed for this: linking the library directly
-    is what was proven here.''',
+  * Community deal.II preCICE adapters exist upstream, but none is needed for
+    this: linking the library directly is what was proven here.''',
     },
     "kratos": {
         "title": "Kratos Multiphysics",
@@ -5026,10 +5416,9 @@ part, and it is harder than for any other backend here:
       - breaks `cyprecice`, which is a compiled extension built against ONE
         numpy ABI — import it next to a different numpy and it fails with
         `numpy.core.multiarray failed to import`.
-    What works is a NARROW shim: a directory of symlinks to exactly the
-    `precice` package, the `cyprecice.cpython-*.so` extension module (there is
-    no `cyprecice` package), `numpy`, `numpy.libs` and `mpi4py`, and that
-    directory on `PYTHONPATH`. preCICE then gets the numpy it was built
+    What works is a NARROW shim: a directory of symlinks to exactly `precice`,
+    `cyprecice` (package and `.so`), `numpy`, `numpy.libs` and `mpi4py`, and
+    that directory on `PYTHONPATH`. preCICE then gets the numpy it was built
     against and Kratos keeps everything else of its own.
   * PROBE THE WHOLE GATE, not half of it. `import KratosMultiphysics` alone
     picks the wrong interpreter: this host has a system Python that imports
@@ -5139,8 +5528,9 @@ is why it is worded as absence.
 
 USE `couple` INSTEAD. 4C works well as a participant in openPASO's file-handshake
 driver — it has been run there on BOTH the Dirichlet and the Neumann side of a
-cross-code coupling. Call `knowledge(topic='coupling', solver='fourc')` for a
-complete runnable 4C participant.''',
+cross-code coupling. write_participant_contract(solver='fourc', path=...) writes
+its participant contract, and `knowledge(topic='coupling', solver='fourc')` names it
+with 4C's traps.''',
     },
     "febio": {
         "title": "FEBio",
@@ -5166,13 +5556,9 @@ as an XML-writing / log-parsing wrapper. Call
 def _febio() -> str:
     return _payload(
         "FEBio",
-        "**Either side — on the ELASTIC analogue, not heat.** FEBio 4 has no "
-        "heat module (FEBioHeat was removed upstream and survives only as a "
-        "plugin), but conduction is still possible: the thermo-fluid module "
-        "with every fluid velocity DOF fixed solves Fourier conduction (the "
-        "heat_3d_bar template), and per-node `prescribed fluid temperature` "
-        "maps and per-face `fluid heat flux` maps carry interface data. The "
-        "shipped script does not use that route; it solves "
+        "**Either side — but NOT for heat.** FEBio 4 has no heat module "
+        "(FEBioHeat was removed upstream and survives only as a plugin), so a "
+        "conduction participant is impossible here. The shipped script solves "
         "the exact linear analogue instead: a uniaxial-strain elastic bar, "
         "where displacement plays the role of temperature and the P-wave "
         "modulus the role of conductivity. Both roles were run as a real "
@@ -5180,7 +5566,7 @@ def _febio() -> str:
         "and converged.",
         "febio", _launch_py(_interp_wrapper("FEBio", "FEBIO"),
                             _step2_block(_RIGHT_BLOCK_FEBIO,
-                                         "the placeholder ELASTIC problem")),
+                                         "the shipped settings of the ELASTIC bar")),
         '''\
 * NO SCRIPTING API. FEBio is XML-in, plot/log-out. A participant is therefore a
   wrapper: write a complete `.feb` deck with the imported data baked in, run
@@ -5263,8 +5649,9 @@ def _sparta() -> str:
   iterates, so the driver's relative residual has a FLOOR at the noise level and
   a `tol` below that floor can never be met — the run ends as "did not
   converge", which is honest and useless.
-  PASS `noise_replicates=5` (four or more; the floor is itself an estimate and
-  three samples is a bad one). The driver then runs each participant that many
+  PASS `noise_replicates=5` (a setting of yours, 2 or more: the floor is the
+  largest of the replicate residuals, and the more replicates, the less often an
+  iterate's noise exceeds it). The driver then runs each participant that many
   times on the same imports, MEASURES the residual across independent
   replicates, and judges convergence against max(tol, that floor)
   over a block mean. It returns `noise_floor`; every tolerance you or anyone
@@ -5333,7 +5720,8 @@ def _kratos() -> str:
   them from the partner's exported `normal_fluxes` AND create one interface
   flux condition per interface edge, corners included (`FluxCondition2D2N`,
   or `ThermalFace2D2N`, through `mp.CreateNewCondition(name, id, [n1, n2],
-  props)` -- by NAME through the factory, never as a Python attribute). A
+  props)`; a Q2 edge: `FluxCondition2D3N` on [n1, n2, midpoint] -- by NAME
+  through the factory, never as a Python attribute). A
   nodal FACE_HEAT_FLUX is only ever integrated BY a condition: with none,
   Kratos runs, converges, exits 0 and returns exactly the no-flux field
   (measured on one mesh: with the flux on the nodes and no condition the
@@ -5377,10 +5765,8 @@ def _dune() -> str:
   interpolating the coordinate functions into the same space and reading
   `.as_numpy` — `space.interpolate(x[0]).as_numpy` gives the x of every dof, in
   dof order.
-* `structuredGrid` CARRIES ONLY ITS GEOMETRIC BOUNDARY IDS: in 2-D 1 = x-min,
-  2 = x-max, 3 = y-min, 4 = y-max, usable as `ds(k)` and as
-  `DirichletBC(space, g, k)`, and no user-assigned tags. Select a boundary that
-  is not a whole side of the box with a coordinate predicate,
+* `structuredGrid` CARRIES NO BOUNDARY IDS. Select the outer and interface
+  boundaries with a coordinate predicate,
   `conditional(lt(abs(x[0] - X_IFACE), 1e-8), 1, 0)`, and use the same
   indicator both for the Dirichlet BC and to MASK the Neumann `ds` term. An
   unmasked `ds` puts the interface flux on the whole boundary.
@@ -5392,40 +5778,53 @@ def _dune() -> str:
 * DUNE usually lives in its own conda environment. Use the interpreter
   `discover(query='list')` reports for it, not openPASO's own.
 
-* THE DUNE-fem DIRICHLET-SIDE PARTICIPANT SCAFFOLD (config-driven). The
-  handshake mapped onto your dofs, the vertex-ordered mesh access, the P1
-  consistent flux-recovery FORMULA and the exports schema are served in the
-  block below. THE SIMPLEX MESH, THE WEAK FORM AND THE SOLVE ARE ELIDED, as TWO
-  marked holes: (1) the simplex grid and the P1 space, leaving `gridView`,
-  `space`, `x`; (2) the form, material, source, boundary conditions and solve,
-  leaving `uh` and `F_SRC`. Write them from `prepare_simulation(solver='dune',
-  physics='<your physics>')` and the measured facts above, and drop them into
-  the marked regions; everything between and after the holes is served and
-  measured working (a manufactured solution recovers the interface flux to
-  2e-2 at h = 0.1). Traps the served part encodes: the dof->vertex map goes
-  through interpolated coordinate fields (never assume dof order equals vertex
-  order), and the two interface ENDPOINTS keep the outer Dirichlet value (corner
-  rule; the flux export drops them).
+* THE DUNE-fem DIRICHLET-SIDE PARTICIPANT SCAFFOLD (config-driven; the element
+  config.json declares, degree 1 or 2: P1/P2 triangles or Q1/Q2 quadrilaterals).
+  The handshake mapped onto your dofs, the mesh access through the space's own
+  dof map, the consistent flux density of that degree and the exports schema
+  are served in the scaffold. THE MESH, THE WEAK FORM AND THE SOLVE ARE ELIDED,
+  as TWO marked holes: (1) the grid and the Lagrange space of the declared
+  degree, leaving `gridView`, `space`, `x`; (2) the form, material, source,
+  boundary conditions and solve, leaving `uh` and `F_SRC`. Write them from
+  `prepare_simulation(solver='dune', physics='<your physics>')` and the measured
+  facts above, and drop them into the marked regions; everything between and
+  after the holes is served and measured working (a manufactured solution
+  with a reaction term: the exported flux density's largest error 6.6e-2,
+  9.4e-3, 1.2e-3 on 3 x 5, 6 x 10, 12 x 20 Q2 quadrilaterals, order 2.8, 2.9;
+  on P1 triangles 0.87, 0.14, 0.036, order 2.6, 2.0; a field the Q2 space
+  holds, to round-off). Traps the served part encodes: each dof's position
+  comes from interpolated coordinate fields and each cell's dofs from the
+  space's mapper (never assume dof order equals vertex order), and the two
+  interface ENDPOINTS keep the outer Dirichlet value (corner rule; their rows are
+  dropped from the flux density, their values the degree-k polynomial through
+  the next k + 1 nodes).
 
 ```python
-"""DUNE-fem as the DIRICHLET side of a partitioned coupling (CG P1).
+"""DUNE-fem as the DIRICHLET side of a partitioned coupling (CG of degree 1 or 2: P1/P2, Q1/Q2).
 
 Reads ./config.json {"level":..,"nx":..,"ny":..,"x0":..,"x1":..,"y0":..,"y1":..,
-"k":..,"reaction":..,"outer":<value on the NON-interface boundary, when your
-problem prescribes one -- openPASO checks the delivered field against it, and
-the equation check cannot: its test function makes every boundary term vanish>,
+"k":<one number or the 2 x 2 matrix>,"reaction":<only where the equation has one>,"outer":<the outer data: a number
+or an expression for every outer edge, or per edge {"left": .., "bottom": null, ..} with null for a natural edge
+-- openPASO checks the delivered field against them, and the equation check cannot:
+its test function makes every boundary term vanish>,
 "source_expr":"<f(x, y) as a Python expression, e.g.
-'2*pi**2*sin(pi*x)*sin(pi*y)'; '0.0' when there is none>","iface":"left|right|bottom|top"}
-("source_const": <number> is still accepted for a constant source).
+'-10*x**3*y**3/3 + 16*x**2*y/5 - 2'; '0.0' when there is none>","iface":"left|right|bottom|top",
+"element":<the element, e.g. Q2_quad, or "degree": 1|2>}; or "regions" (a union of boxes, k, the source and c per
+region) for the box.
+The problem's data come from config.json alone: this file holds no value of the problem.
 Contract: reads ./imports.json (partner's interface FIELD values at its points),
 imposes them as the interface Dirichlet trace, solves -div(k grad u) + c*u = f,
 and exports values: [] (the trace is imposed, not owned) plus its OWN consistent
-outward flux at the interior interface nodes.
+outward flux density at every interface node, with the interface cells it declares.
+THE INTERFACE IS DECLARED ONCE, IN config.json ("iface", "interface" or "interface_legs", one whole edge of the
+box). NO DECLARATION IS THE n = 1 CASE: one code through this same contract, no imports.json, no exports.json and
+no interface file, the outer condition on the whole boundary; field_level<k>.csv and cells_level<k>.json at every
+level.
 
-WHAT IS SERVED HERE is the handshake (config + imports + trace mapping), the P1
-consistent flux-recovery FORMULA, and the exports schema. THE MESH, THE WEAK
-FORM AND THE SOLVE ARE YOURS to write -- see the banner. Get the DUNE-fem API
-and a runnable P1 pattern from prepare_simulation(solver='dune',
+WHAT IS SERVED HERE is the handshake (config + imports + trace mapping), the
+consistent flux-recovery FORMULA of the declared degree, and the exports schema.
+THE MESH, THE WEAK FORM AND THE SOLVE ARE YOURS to write -- see the banner. Get
+the DUNE-fem API and a runnable pattern from prepare_simulation(solver='dune',
 physics='<your physics>').
 """
 import json
@@ -5439,20 +5838,95 @@ CFG = json.loads(Path("config.json").read_text())
 # A multi-level coupling call hands this level's keys in the environment
 # (OPENPASO_CONFIG_JSON, a JSON object) instead of writing this file.
 CFG.update(json.loads(os.environ.get("OPENPASO_CONFIG_JSON") or "{}"))
+from openpaso_interface import retired_stop      # one name per datum: a datum under a retired key stops the script
+if retired_stop(CFG):
+    sys.exit(retired_stop(CFG))
 NX, NY = CFG["nx"], CFG["ny"]
-X0, X1, Y0, Y1 = CFG["x0"], CFG["x1"], CFG["y0"], CFG["y1"]
-KV, CV, FV = CFG["k"], CFG.get("reaction", 0.0), CFG.get("source_const", 0.0)
-IF = CFG.get("iface", "right")
+# THE PROBLEM'S DATA COME FROM config.json ALONE (served): openpaso_interface.problem_data is the one reader, each
+# datum under the problem file's key, in its form; a datum this contract needs that config.json does not state stops it
+# here, naming the key. It sets X0, X1, Y0, Y1 (the box), KV (k: one number or the 2 x 2 matrix, the served recovery
+# takes either), CV (the reaction: 0 where config.json states no "reaction", the equation's term absent, as openPASO's
+# checks read it; a coefficient under another key, "c" say, is read by nothing, and the audit names it) and SRC_EXPR
+# (source_expr, below). A domain stated by "regions" (a union of boxes, k, the source and c per region) is read too:
+# X0 .. Y1 are then the box around the union, KV, CV and F_SRC give each region's own value at a point (Regional;
+# openpaso_interface.coefficient_at reads the same: the first declared box that holds the point), K_UFL and C_UFL
+# below take each region's value by its box, and the load of your form takes each region's own source_expr.
+# A DATUM'S FUNCTION MADE FROM AN EXPRESSION OF config.json (the source, a coefficient, an outer piece's datum)
+# EVALUATES ON THE COORDINATES IT IS GIVEN: on numbers and NumPy arrays with NumPy's functions, returning their shape;
+# on a code's own symbolic coordinates (NGSolve's x, y; the components of UFL's SpatialCoordinate) with that code's
+# functions, returning the datum in that code's symbolic type. A datum stated per region chooses its region by the
+# point and takes numbers and arrays only.
+from openpaso_interface import problem_data
+try:
+    _D = problem_data(CFG, k_forms=("number", "matrix"), k_needed=True, need=("box", "k", "source_expr", "outer"),
+                      regions=True)
+except ValueError as _e:
+    sys.exit(f"PROBLEM DATA: config.json {_e}. Nothing was solved")
+(X0, X1), (Y0, Y1) = _D["box"]
+KV, CV, FV = _D["k"], _D["reaction"], 0.0     # FV: the source where source_expr states none ("0")
+print(_D["said"] + ("" if CFG.get("reaction") is not None else
+                    "; no \\"reaction\\": the equation's c u term is absent (its coefficient goes under \\"reaction\\")"))
+# THE ELEMENT IS DECLARED IN config.json ("element", or "degree"), read as openPASO's checks read it, with no default;
+# this contract's served recovery is that of the Lagrange elements of degree 1 and 2 (P1/P2 triangles, Q1/Q2
+# quadrilaterals: the cells openpaso_interface.OwnElements reads), and your hole 1 builds the space of that degree
+from openpaso_interface import declared_degree
+DEGREE, _why = declared_degree(CFG)
+if DEGREE is None:
+    sys.exit(f"ELEMENT: {_why}. Nothing was solved")
+if DEGREE not in (1, 2):
+    sys.exit(f"ELEMENT: config.json declares degree {DEGREE}; this contract's served flux recovery is that of "
+             f"degrees 1 and 2 (P1/P2 triangles, Q1/Q2 quadrilaterals), and a degree-{DEGREE} element is not "
+             f"served by it. Nothing was solved")
+from openpaso_interface import refuse_unserved_element
+refuse_unserved_element(CFG)
+# ── THE INTERFACE IS DECLARED ONCE, IN config.json (served) ─ keep this block. "interface" (a chain of vertices
+#    [x, y], the format of "boundary"), "interface_legs" ([axis, position, from, to]) or "iface" (a face of the box
+#    config.json states) names it, and openPASO's checks judge the same declaration (openpaso_interface.
+#    interface_geometry, the one reader). This side couples on one whole edge of its box (box_edge). NO DECLARATION
+#    IS THE n = 1 CASE: a single-code result run through this same contract. It reads no imports.json and writes no
+#    exports.json and no interface file; its export self-check does not apply and prints NO_INTERFACE in its place;
+#    it writes field_level<k>.csv and cells_level<k>.json at every level, and every other self-check runs as on a
+#    coupled side.
+from openpaso_interface import NO_INTERFACE, box_edge, interface_geometry
+try:
+    _GAMMA = interface_geometry(CFG)
+except ValueError as _e:
+    sys.exit(f"INTERFACE: config.json declares an interface that cannot be read: {_e}. Nothing was solved")
+COUPLED = _GAMMA is not None
+if COUPLED:                                        # IF: the box edge the interface lies on
+    try:
+        _bax, _bval = box_edge(_GAMMA, ((X0, X1), (Y0, Y1)), CFG.get("print_digits"))
+    except ValueError as _e:
+        sys.exit(f"{_e}. Nothing was solved")
+    IF = {(0, X0): "left", (0, X1): "right", (1, Y0): "bottom", (1, Y1): "top"}[(_bax, _bval)]
+else:
+    IF = None                                      # the n = 1 case: no interface edge
+# ── THE OUTER DATA (served) ─ keep this block. config.json "outer" in the problem file's form: a number or an
+#    expression in x and y holds every outer edge of this side, its box's edges less the interface; per edge
+#    {"left": .., "bottom": null, ..}, null a natural edge (zero flux). openpaso_interface.outer_data is the one
+#    reader: OUTER maps each outer edge (left, right, bottom, top; FACE_OF gives its axis and end) to a function of
+#    (x, y), or to None where the edge is natural; no outer data, or an edge the per-edge data do not name, stops this
+#    script: it is never guessed. Your solve holds exactly the edges OUTER holds, each at its data OUTER[edge](x, y).
+#    END_HELD says whether the outer data hold each end of the interface (the edges it ends on, in order along it).
+from openpaso_interface import FACE_OF, box_pieces, outer_data
+OUTER_PIECES, _ON_GAMMA = box_pieces(((X0, X1), (Y0, Y1)), _GAMMA, CFG.get("print_digits"))
+try:
+    OUTER = outer_data(CFG.get("outer"), OUTER_PIECES, key="outer", interface=_ON_GAMMA)
+except ValueError as _e:
+    sys.exit(f"{_e}. Nothing was solved")
+print("OUTER DATA IN USE: " + "; ".join(f"{_p} " + ("natural" if _g is None else "held") for _p, _g in OUTER.items()))
+END_HELD = (tuple(OUTER.get(_p) is not None for _p in (("bottom", "top") if IF in ("left", "right")
+                                                         else ("left", "right"))) if COUPLED else (False, False))
 HX, HY = (X1 - X0) / NX, (Y1 - Y0) / NY
 # THE SOURCE STRING COMES FROM config source_expr (the task's f(x, y) as a Python
 # expression in x, y: '**' for powers, sin/cos/exp/sqrt/pi allowed). It is
 # evaluated here ONLY for the consistent load of the served flux recovery
 # (F_SRC below); the source term of YOUR form is yours to write in UFL, from the
-# same expression. Measured: a run that carried the task's polynomial source
-# nowhere (config source_const 0.0, the same zero in its form) converged at
-# every level to a smooth field that stayed off the answer, order 0.00; the check
-# after the recovery now refuses a form that disagrees with this string. A
-# constant 'source_const' still works; when both are absent the source is zero.
+# same expression. Measured: a source carried nowhere (a zero source in config.json,
+# the same zero in the form) converges at every level to a smooth field that is not
+# the problem's; the check after the recovery reports a form that disagrees with this
+# string (on stderr; the export continues).
+# source_expr is required ("0" when there is none; a number is an expression).
 SRC_EXPR = str(CFG.get("source_expr", "")).strip().replace("^", "**")
 import math as _math
 _SRC_CODE = compile(SRC_EXPR, "<source_expr>", "eval") if SRC_EXPR and SRC_EXPR not in ("0", "0.0") else None
@@ -5462,170 +5936,270 @@ def F_SRC(px, py):
         return float(FV)
     return float(eval(_SRC_CODE, {"__builtins__": {}}, {"x": float(px), "y": float(py), "sin": _math.sin, "cos": _math.cos,
                                                        "exp": _math.exp, "sqrt": _math.sqrt, "pi": _math.pi, "abs": abs}))
+if CFG.get("regions") is not None:                 # per region: each region's own source_expr at a point (Regional)
+    F_SRC = _D["source"]
 
 # ---- the partner's interface samples, mapped onto THIS side (handshake) ----
 imp = {}
-if Path("imports.json").is_file():
+if COUPLED and Path("imports.json").is_file():          # the n = 1 case reads no imports
     imp = json.loads(Path("imports.json").read_text())
 ax = 1 if IF in ("left", "right") else 0
-pts_q = []
-for _n, d in imp.items():
-    co = d.get("coordinates") or []
-    va = d.get("values") or []
-    if co and va and len(va) == len(co):
-        pts_q = sorted(zip([c[ax] for c in co], [float(v) for v in va]))
-        break
-def trace(t):
-    """The partner's field value interpolated onto one of THIS side's interface
-    points. The driver does NOT interpolate between meshes -- each participant
-    maps the partner's samples onto its own points, here. Empty on iteration 1,
-    so fall back to 0.0. Impose trace(coordinate) on the interface edge in the
-    solve below."""
-    if not pts_q:
-        return 0.0
-    xs = [p[0] for p in pts_q]; vs = [p[1] for p in pts_q]
-    t = min(max(t, xs[0]), xs[-1])
-    for a, b, va_, vb in zip(xs, xs[1:], vs, vs[1:]):
-        if a <= t <= b:
-            w = 0.0 if b == a else (t - a) / (b - a)
-            return va_ + w * (vb - va_)
-    return vs[-1]
+_PARTNER = next(((_n, d) for _n, d in imp.items() if d.get("coordinates") and d.get("values")
+                 and len(d["values"]) == len(d["coordinates"])), None)
+if _PARTNER is not None and ("degree" not in _PARTNER[1] or "cells" not in _PARTNER[1]):
+    sys.exit(f"the partner {_PARTNER[0]}'s exports.json states no \\"degree\\" and \\"cells\\": its data are read "
+             f"on its own declared interface cells only")
+def trace(ts):
+    """The partner's field at THIS side's interface points `ts` (positions along the interface, in order): the
+    partner's own field on its declared interface cells, evaluated there (openpaso_interface.apply_trace; the driver
+    does NOT interpolate between meshes, and nothing is interpolated linearly or extrapolated). 0.0 on iteration 1.
+    Impose it on the interface edge in the solve below."""
+    if _PARTNER is None:
+        return [0.0] * len(ts)
+    from openpaso_interface import apply_trace
+    d = _PARTNER[1]
+    return apply_trace(list(ts), [c[ax] for c in d["coordinates"]], [float(v) for v in d["values"]], DEGREE,
+                       d["degree"], True, [[j, j + 1] for j in range(len(ts) - 1)], d["cells"])
 # SIGN CONVENTION: this is the DIRICHLET side -- it IMPORTS the partner's field
 # VALUE, imposes it as the interface trace, and exports its OWN outward flux. The
 # two sides' fluxes carry OPPOSITE normals; export yours w.r.t. THIS side's
 # outward normal and never write the partner's negated number.
 
 # ── SOLVE ─ openPASO DOES NOT SERVE THIS ─────────────────────────────────────
-# HOLE 1 OF 2: THE MESH AND THE P1 SPACE ARE YOURS AND ARE NOT SERVED HERE.
-# Build the SIMPLEX grid of this subdomain (X0..X1, Y0..Y1, NX x NY cells -- the
-# P1 recovery below is exact on triangles, and a structuredGrid makes
-# quadrilaterals) and the P1 space, from the DUNE-fem API and the measured
-# gotchas in prepare_simulation(solver='dune', physics='<your physics>') and
-# knowledge(topic='coupling', solver='dune'). Leave behind exactly these names:
-#     gridView   the simplex grid view of this subdomain
-#     space      the P1 Lagrange space on it
-#     x          the SpatialCoordinate of that space
+# HOLE 1 OF 2: THE MESH AND THE LAGRANGE SPACE OF DEGREE `DEGREE` ARE YOURS AND ARE NOT SERVED HERE.
+# Build them from the DUNE-fem API and the measured gotchas in prepare_simulation(solver='dune', physics='<your
+# physics>') and write_participant_contract's reply for this file.
+# Uses: the box X0..X1 by Y0..Y1, NX, NY and DEGREE.
+# Leaves:
+#   `gridView`  the grid view of this subdomain, the box with NX by NY cells (with "regions", their union), its cells
+#     the element config.json declares: triangles for P1 and P2 (a simplex grid), quadrilaterals for Q1 and Q2 (a
+#     structuredGrid makes quadrilaterals). The served lines read its elements.
+#   `space`  the Lagrange space of order DEGREE on gridView: the served lines interpolate into it and read each
+#     cell's dofs through its mapper.
+#   `x`  the SpatialCoordinate of space: the served lines take every dof's coordinates and the edges' predicates
+#     from its two components.
+# The lines after it make no stop.
 # ── SOLVE ─ openPASO DOES NOT SERVE THIS ─────────────────────────────────────
 
 # ── HANDSHAKE MAPPED ONTO YOUR SPACE (served: the partner's samples on THIS
 #    side's interface dofs -- not the solve) ────────────────────────────────
 # A discrete function carries the imposed interface datum: its dofs are run-time
-# data, so the form text never changes between iterations (no re-JIT). The two
-# interface ENDPOINTS keep the outer value (corner rule: they lie on the outer
-# Dirichlet boundary, where trace() clamps; imposing the partner trace there is
-# O(h)-wrong and caps the whole side at order 1).
+# data, so the form text never changes between iterations (no re-JIT). An
+# interface ENDPOINT on an edge the outer data hold (END_HELD) keeps the outer value
+# (corner rule: it lies on the outer Dirichlet boundary; imposing the partner trace
+# there is O(h)-wrong and caps the whole side at order 1). gtrace holds 0 there: give
+# such an endpoint dof its outer value, so both conditions agree at the corner
+# (measured: with both on the corner vertices, DUNE-fem took one corner from gtrace).
 _xd = np.array(space.interpolate(x[0], name="_xc").as_numpy)     # every dof's x, in dof order
 _yd = np.array(space.interpolate(x[1], name="_yc").as_numpy)
-_EPS = 1e-9 * max(X1 - X0, Y1 - Y0)
-IF_COORD, IF_VAL = {"left": (0, X0), "right": (0, X1), "bottom": (1, Y0), "top": (1, Y1)}[IF]
+# THE COORDINATE IDENTITY of the digits config.json declares (print_digits; openpaso_interface.coord_tol): a dof on
+# the interface or an edge within it
+from openpaso_interface import coord_tol as _ctol
+_EPS = _ctol(CFG.get("print_digits"), max(X1 - X0, Y1 - Y0), [(X0, Y0), (X1, Y1)])
+_PD = (f"print_digits {CFG.get('print_digits')}" if CFG.get("print_digits") else "no print_digits: full precision")
+IF_COORD, IF_VAL = ({"left": (0, X0), "right": (0, X1), "bottom": (1, Y0), "top": (1, Y1)}[IF] if COUPLED
+                    else (0, None))                                 # n = 1: no interface edge
 _along = _yd if IF_COORD == 0 else _xd                              # the coordinate that runs along the interface
 _across = _xd if IF_COORD == 0 else _yd
 _lo, _hi = (Y0, Y1) if IF_COORD == 0 else (X0, X1)
-on_iface = np.abs(_across - IF_VAL) < _EPS                          # dof mask of the interface edge
-_endpoint = (np.abs(_along - _lo) < _EPS) | (np.abs(_along - _hi) < _EPS)
+on_iface = (np.abs(_across - IF_VAL) < _EPS if COUPLED            # dof mask of the interface edge
+            else np.zeros(len(_across), bool))
+_endpoint = (((np.abs(_along - _lo) < _EPS) & END_HELD[0])
+             | ((np.abs(_along - _hi) < _EPS) & END_HELD[1]))   # the interface's ends the outer data hold
 gtrace = space.interpolate(0, name="gtrace")                        # the imposed interface datum
 _gd = gtrace.as_numpy
 _gd[:] = 0.0
-for _i in np.where(on_iface & ~_endpoint)[0]:
-    _gd[_i] = trace(float(_along[_i]))
+_ifd = np.where(on_iface & ~_endpoint)[0]
+_ifd = _ifd[np.argsort(_along[_ifd])]
+_gd[_ifd] = trace([float(_along[_i]) for _i in _ifd])
 # THE COEFFICIENTS AS UFL CONSTANTS (served: API plumbing, not the form). A bare
 # Python float in a form is folded by UFL: `0.0 * u * v * dx` for a zero reaction
 # becomes a domainless Zero and dies with "This integral is missing an
-# integration domain" (measured in two of six worker trials). Use these in your
+# integration domain" (measured in worker trials). Use these in your
 # form, never KV / CV themselves.
 from dune.ufl import Constant as _Constant
-K_UFL = _Constant(KV, name="k")
-C_UFL = _Constant(CV, name="c")
-# In your solve below: impose gtrace on the interface edge and the task's outer
-# condition on the rest of the boundary. The interface edge as a UFL predicate:
+def _by_region(_R, _make):                 # per region: each region's constant where x lies in its box, the first
+    import ufl as _u                       # declared box first (the regions' rule; quadrature points lie inside cells)
+    _out = _make(_R.values[-1], len(_R.values) - 1)
+    for _i in range(len(_R.values) - 2, -1, -1):
+        (_a0, _a1), (_b0, _b1) = _R.boxes[_i]
+        _out = _u.conditional(_u.And(_u.And(_u.ge(x[0], _a0), _u.le(x[0], _a1)), _u.And(_u.ge(x[1], _b0),
+                                                                                       _u.le(x[1], _b1))),
+                              _make(_R.values[_i], _i), _out)
+    return _out
+if getattr(KV, "regional", False):
+    _kc = lambda _a, _b: (lambda _v, _i: _Constant(_v[_a][_b], name=f"k{_a}{_b}_{_i}"))   # one entry, per region
+    K_UFL = (_by_region(KV, lambda _v, _i: _Constant(_v, name=f"k_{_i}")) if np.ndim(KV.values[0]) == 0 else
+             __import__("ufl").as_matrix([[_by_region(KV, _kc(_a, _b)) for _b in range(2)] for _a in range(2)]))
+else:
+    K_UFL = (_Constant(KV, name="k") if np.ndim(KV) == 0 else       # k a 2 x 2 matrix: a matrix of constants (K_UFL *
+             __import__("ufl").as_matrix([[_Constant(KV[_i][_j], name=f"k{_i}{_j}") for _j in range(2)]  # grad(u))
+                                          for _i in range(2)]))
+C_UFL = (_by_region(CV, lambda _v, _i: _Constant(_v, name=f"c_{_i}")) if getattr(CV, "regional", False)
+         else _Constant(CV, name="c"))
+# In your solve below: impose gtrace on the interface edge and the outer data
+# OUTER on the outer edges they hold, each at OUTER[edge](x, y); an edge OUTER maps
+# to None is natural. The interface edge as a UFL predicate:
 #     conditional(lt(abs(x[IF_COORD] - IF_VAL), _EPS), 1, 0)
-# (conditional, lt from ufl; abs is the Python built-in).
+# (conditional, lt from ufl; abs is the Python built-in), an outer edge e the same
+# with its own axis and coordinate. FACE_OF[e] = (axis, end): `end` is an INDEX, 0
+# the lower and 1 the upper end of the box along `axis`, and the edge lies at the
+# coordinate ((X0, X1), (Y0, Y1))[axis][end]:
+#     conditional(lt(abs(x[axis] - ((X0, X1), (Y0, Y1))[axis][end]), _EPS), 1, 0)
+# The index is not the coordinate (measured: a predicate at x[axis] = end holds no
+# node of an edge that does not lie there, and every node of that edge is then
+# free). Such a predicate is the third argument of a DirichletBC, after the space
+# and the value, and it is a UFL expression: a Python function in its place stops
+# with AttributeError: 'function' object has no attribute 'ufl_shape' (measured). The
+# n = 1 case (COUPLED False) has no interface edge: every edge of the box is an
+# outer edge, held or natural as OUTER says.
 
 # ── SOLVE ─ openPASO DOES NOT SERVE THIS ─────────────────────────────────────
 # HOLE 2 OF 2: THE WEAK FORM, THE MATERIAL, THE SOURCE, THE BOUNDARY CONDITIONS
 # AND THE LINEAR SOLVE ARE YOURS AND ARE NOT SERVED HERE. Write them for the
 # problem you were given (-div(k grad u) + c*u = f on this subdomain, with the
-# served UFL constants K_UFL and C_UFL as k and c -- never the bare floats),
-# impose gtrace on the interface edge and the task's outer condition elsewhere,
-# and solve. Leave behind exactly these names:
-#     uh       the solved P1 function (uh = space.interpolate(0, name="uh");
-#              scheme.solve(target=uh))
-#     (F_SRC is ALREADY DEFINED above from config source_expr for the served
-#      recovery; YOUR form's load is yours to write in UFL from the same
-#      expression, with x = SpatialCoordinate(space) and ufl.sin/cos/exp.
-#      Redefine F_SRC only when the task's source cannot be written as one
-#      expression string -- and keep the form and F_SRC the same f: the
-#      recovery below integrates F_SRC and refuses a field whose interior
-#      residual against it is not small)
+# served UFL constants K_UFL and C_UFL as k and c -- never the bare floats; K_UFL is
+# a 2 x 2 matrix where config.json's k is one: inner(K_UFL * grad(u), grad(v)); with
+# "regions" each region's own, and your load each region's own source_expr),
+# impose gtrace on the interface edge and the outer data OUTER on the outer edges
+# they hold, and solve.
+# Uses: space, x and gridView from hole 1, K_UFL and C_UFL, gtrace (the interface's datum), OUTER and FACE_OF,
+#   IF_COORD and IF_VAL (the interface's line), _EPS, and F_SRC (the source as a Python function of (x, y), from
+#   config source_expr: the recovery integrates it and reports a field whose interior residual against it is not
+#   small, so the form's load is the same f).
+# Leaves:
+#   `uh`  the solved discrete function of space, its dofs in space's order: the served lines read its values at
+#     every dof.
+#   `scheme`  the scheme you solved with: the served lines read which dofs its DirichletBCs hold, its
+#     dirichletBlocks.
+# The lines after it stop when a node is held or free otherwise than the data say, or held at another value than the
+# outer data there, when a value of the solved field is not finite, when a cell holds another count of dofs of space
+# than the Lagrange element of degree DEGREE on its shape, when uh holds another count of values than space has dofs,
+# when two dofs lie within one step of the coordinate identity of the print digits config.json declares, when an
+# exported value or flux is not finite, when on the Dirichlet role the exported flux is the partner's array negated, bit
+# for bit, or when the export's coordinates are empty.
 # ── SOLVE ─ openPASO DOES NOT SERVE THIS ─────────────────────────────────────
 
-# ── VERTEX-ORDERED ARRAYS FROM YOUR MESH (served: mesh access, not the solve) ──
-_idx = gridView.indexSet
-node_coords = np.zeros((gridView.size(2), 2))
-for _v in gridView.vertices:
-    node_coords[_idx.index(_v)] = _v.geometry.center
-elements = [[_idx.subIndex(_e, _i, 2) for _i in range(len(_e.geometry.corners))]
-            for _e in gridView.elements]
-if any(len(_e) != 3 for _e in elements):
-    raise SystemExit("the P1 recovery below needs a SIMPLEX grid (triangles); this grid has "
-                     f"cells with {sorted({len(_e) for _e in elements})} corners")
-_key = {(round(float(_xd[_i]), 9), round(float(_yd[_i]), 9)): _i for _i in range(len(_xd))}
-_d2v = np.array([_key[(round(float(_px), 9), round(float(_py), 9))] for _px, _py in node_coords])
-u_vert = np.array(uh.as_numpy, float)[_d2v]                          # the solution in VERTEX order
-f_vals = np.array([F_SRC(float(_px), float(_py)) for _px, _py in node_coords], float)
-_if_nodes = [_n for _n in range(len(node_coords)) if abs(node_coords[_n][IF_COORD] - IF_VAL) < _EPS]
+# WHAT THESE LINES READ IS A CONTINUOUS SPACE (served): what the solve holds from the dofs its DirichletBCs hold, a
+#   cell's dofs as the Lagrange element's, and one node per point. A space none of whose dofs is shared between cells
+#   is a discontinuous one. Measured on dune-fem with dglagrange and an interior-penalty form, whose outer data stand in
+#   the form: scheme.dirichletBlocks is None, a DirichletBC on such a space does not compile, a cell holds as many dofs
+#   as the Lagrange element, and the dofs of neighbouring cells lie on the same points. Each of the three stops below
+#   that such a space can meet (the held boundary, a cell's count of dofs, two dofs on one point) then says so and
+#   names the route that remains; for another space it adds nothing.
+def _discontinuous_space(_after=""):
+    _n = sum(len(list(space.mapper()(_e))) for _e in gridView.elements)
+    if gridView.size(0) < 2 or space.size != _n:
+        return ""
+    return (f"{_after} `space` holds {space.size} dofs, as many as its {gridView.size(0)} cells hold one by one: no "
+            f"dof is shared between cells, a discontinuous space. This contract's served lines read a continuous "
+            f"Lagrange space, the dofs its DirichletBCs hold and one node per point, so they do not serve a "
+            f"discontinuous one: write this side from the code's own template, as a side no served contract solves "
+            f"(prepare_simulation gives it).")
+# WHAT THE SOLVE HOLDS IS WHAT THE DATA SAY (openpaso_interface.held_boundary_reason, one rule for every field held on
+#   outer data config.json states): a node is held when it lies on a piece that is held, and free otherwise. An outer
+#   piece the outer data hold is held, with its corners and with an end of the interface on it; the interface is held on
+#   the Dirichlet role and free on the Neumann role; a node that lies only on pieces the outer data state natural, or
+#   inside the domain, is free. Every component of a vector field follows its node's piece. With no interface declared
+#   (the n = 1 case) every piece of the boundary is an outer piece. Read here, after the hole that builds the scheme and
+#   solves, and before anything is recovered, exported or written, from the scheme itself: DUNE-fem keeps the dofs a
+#   scheme's DirichletBCs hold in scheme.dirichletBlocks, one block per node with one entry per component, above 0 where
+#   held (measured on dune-fem 2.12.0: there from the scheme's construction on, the same after the solve; a scheme with
+#   no DirichletBC has none), and a held dof carries the value the solved field has there. Held values are imposed
+#   values: a dof held on an outer edge carries that edge's data at its own point, to the floating-point zero.
+from openpaso_interface import held_boundary_reason
+_blk = getattr(scheme, "dirichletBlocks", None)
+_why = held_boundary_reason(np.column_stack([_xd, _yd]), [[_c > 0 for _c in _b] for _b in _blk] if _blk is not None
+                            else [[False]] * len(_xd), OUTER, ((X0, X1), (Y0, Y1)), _EPS, _GAMMA, COUPLED,
+                            values=np.asarray(uh.as_numpy, float), cfg=CFG)
+if _why:
+    raise SystemExit(f"OUTER BOUNDARY: {_why}. A held dof is one a DirichletBC of your scheme holds "
+                     f"(scheme.dirichletBlocks): its DirichletBCs must hold exactly the edges the outer data hold"
+                     + (", and the interface" if COUPLED else "") + "." + _discontinuous_space()
+                     + " Nothing was exported or written.")
+from openpaso_interface import refuse_non_finite
+refuse_non_finite(uh.as_numpy)   # served: a solved field that is not finite stops every side here, with one code too
+
+# ── THE CELLS AND THE NODES FROM YOUR SPACE (served: mesh access, not the solve) ──
+# Each cell's dofs in VTK order: DUNE-fem's Lagrange space numbers an element's dofs at the lattice points (i/k, j/k)
+# of its reference element -- the square [0, 1]^2, or the triangle (0, 0), (1, 0), (0, 1) (i + j <= k) --
+# lexicographically, x fastest (dune/fem/space/lagrange/genericlagrangepoints.hh), and vtk_permutation puts that order
+# into VTK's. Every dof is a node, at its interpolated coordinates (_xd, _yd above), in dof order: no vertex map.
+from openpaso_interface import OwnElements, vtk_permutation
+_lex = {_s: vtk_permutation([(_i / DEGREE, _j / DEGREE) for _j in range(DEGREE + 1) for _i in range(DEGREE + 1)
+                             if not _s or _i + _j <= DEGREE]) for _s in (False, True)}   # a square, a triangle
+_map = space.mapper()
+elements = []
+for _e in gridView.elements:
+    _m = [int(_d) for _d in _map(_e)]
+    if len(_m) != len(_lex[_e.type.isSimplex]):
+        _shape = "triangle" if _e.type.isSimplex else "quadrilateral"
+        raise SystemExit(f"ELEMENT: a cell of this grid holds {len(_m)} dofs of `space`, and the Lagrange element of "
+                         f"degree {DEGREE} (config.json's element) on a {_shape} holds {len(_lex[_e.type.isSimplex])}: "
+                         f"build space = lagrange(gridView, order=DEGREE)" + _discontinuous_space("."))
+    elements.append([_m[_a] for _a in _lex[_e.type.isSimplex]])
+node_coords = np.column_stack([_xd, _yd])                            # every dof's (x, y), in dof order
+if len(np.asarray(uh.as_numpy)) != len(node_coords):
+    raise SystemExit(f"uh holds {len(np.asarray(uh.as_numpy))} values and `space` {len(node_coords)} dofs: uh must "
+                     f"be the solved function of `space` (uh = space.interpolate(0, name='uh'))")
+# THE IDENTITY MUST SEPARATE THE DOFS: no two within one step of the coordinate identity of the digits config.json
+# declares (keys in steps of _EPS, the steps around each tried), or two nodes print as one in the field file
+_kk = lambda _px, _py: (round(float(_px) / _EPS), round(float(_py) / _EPS))      # noqa: E731
+_key = {_kk(_xd[_i], _yd[_i]): _i for _i in range(len(_xd))}
+if len(_key) < len(_xd) or any((_c[0] + a, _c[1] + b) in _key for _c in _key
+                               for a in (-1, 0, 1) for b in (-1, 0, 1) if a or b):
+    raise SystemExit(f"two dofs lie within one step of the coordinate identity of the digits config.json declares "
+                     f"({_PD}, a step of {_EPS:.3g}): those digits do not resolve this mesh. Declare the digits your "
+                     f"files print their numbers with" + _discontinuous_space("."))
+u_vert = np.array(uh.as_numpy, float)                               # the solution at the nodes, in dof order
+_own = OwnElements(node_coords.tolist(), elements, DEGREE)
+f_vals = (F_SRC if getattr(F_SRC, "regional", False)                # per region: each cell's own (its centroid)
+          else np.array([F_SRC(float(_px), float(_py)) for _px, _py in node_coords], float))
+_if_nodes = ([_n for _n in range(len(node_coords)) if abs(node_coords[_n][IF_COORD] - IF_VAL) < _EPS]
+             if COUPLED else [])                                     # the n = 1 case has no interface nodes
 _if_nodes.sort(key=lambda _n: node_coords[_n][1 - IF_COORD])
-interior = _if_nodes[1:-1]                                           # endpoints dropped (corner rule)
+_ifpos = {_n: _j for _j, _n in enumerate(_if_nodes)}
+iface_cells = [[_ifpos[_i] for _i in _f] for _f in _own.facets(lambda _i: _i in _ifpos)]   # VTK order [end, end, mid]
 
 # ── CONSISTENT OUTWARD FLUX + EXPORTS -- the served recovery FORMULA ────────
 # ONE formula, every backend, both sides. Your solve leaves an assembled operator
 # K (the stiffness KV*grad(u).grad(v) plus any reaction CV*u*v) and a VOLUME load
-# b_vol -- the P1-CONSISTENT element load (the source in the load as Me @ f_el,
+# b_vol -- the CONSISTENT element load (the source in the load as M @ f_el,
 # NOT a lumped nodal f), reaction and source in the load, with NO Dirichlet
-# lifting and the constrained rows NOT zeroed. On the FREE interface rows the
+# lifting and the constrained rows NOT zeroed. On the interface rows the
 # residual r = K u - b_vol then equals the interface functional, so
 #
-#     q_i = -r_i / w_i        w_i = interface nodal weight  (= h_if, uniform P1)
+#     int_Gamma q phi_i ds = -r_i,   solved with the trace mass matrix (M q = -r)
 #
-# is the consistent outward flux density at interface node i. It is mesh- and
-# material-agnostic -- the same expression the Dirichlet and Neumann sides both
-# use, and exactly what the interface check compares; keep the P1 consistent load
-# or the recovery loses an order (a projected -k grad(u) on the boundary is only
-# order ~1 there).
+# gives the consistent outward flux density q at every interface node
+# (openpaso_density.trace_density); the two endpoints, which the outer condition
+# also holds, are dropped from it, their values the degree-k polynomial through the
+# next k + 1 nodes. It is mesh- and material-agnostic -- the same rule the Dirichlet
+# and Neumann sides of every code use; keep the consistent load or the recovery
+# loses an order (a projected -k grad(u) on the boundary is only order ~1 there).
 #
-# Formed here over YOUR mesh with the standard P1 element matrices (Ke, Me below
-# are the same for every P1 triangle -- they are not tied to any served mesh):
-resid = np.zeros(len(node_coords))
-_ku_part = np.zeros(len(node_coords))      # the operator side K u + c M u, for the served check below
-_bv_part = np.zeros(len(node_coords))      # the served consistent load M f
-for el in elements:                       # el = the 3 vertex ids of one triangle
-    P = node_coords[list(el)]
-    area = 0.5 * abs((P[1,0]-P[0,0])*(P[2,1]-P[0,1]) - (P[1,1]-P[0,1])*(P[2,0]-P[0,0]))
-    gr = np.array([[P[1,1]-P[2,1], P[2,0]-P[1,0]],
-                   [P[2,1]-P[0,1], P[0,0]-P[2,0]],
-                   [P[0,1]-P[1,1], P[1,0]-P[0,0]]]) / (2.0 * area)
-    Ke = KV * area * (gr @ gr.T)                       # element stiffness
-    Me = area / 12.0 * (np.ones((3, 3)) + np.eye(3))   # CONSISTENT mass, not lumped
-    ue = u_vert[list(el)]
-    _ku_part[list(el)] += Ke @ ue + CV * (Me @ ue)
-    _bv_part[list(el)] += Me @ f_vals[list(el)]
+# Formed here over YOUR mesh's own cells (openpaso_interface.OwnElements: the Lagrange element of the declared
+# degree on each cell, triangle or quadrilateral; f_h the source's nodal interpolant; with "regions", each cell's k, c
+# and source those of the region its centroid lies in): K u + c M u and M f_h, apart, for the check below.
+_zero = [0.0] * len(node_coords)
+_ku = _own.residual(u_vert.tolist(), KV, _zero, reaction=CV)          # K u + c M u
+_mf = _own.residual(_zero, KV, f_vals if callable(f_vals) else f_vals.tolist(), reaction=CV)   # - M f_h
+_ku_part = np.array([_ku.get(_n, 0.0) for _n in range(len(node_coords))])   # the operator side K u + c M u
+_bv_part = -np.array([_mf.get(_n, 0.0) for _n in range(len(node_coords))])  # the served consistent load M f
 resid = _ku_part - _bv_part
-h_if = HY if IF in ("left", "right") else HX
 # THE FORM AND THE SERVED LOAD MUST AGREE (served check). On the free interior
 # vertices r = K u - b_vol is only the quadrature difference between DUNE's
 # integration of the source and the P1-consistent load, a few percent of the
 # interface functional at most; a source or coefficient that is in config but
 # not in your form (or the reverse) leaves an O(1) interior residual.
 _ifset = set(_if_nodes)
-_outer_set = {_n for _n, (_px, _py) in enumerate(node_coords)
-              if (abs(_px - X0) < _EPS or abs(_px - X1) < _EPS or abs(_py - Y0) < _EPS or abs(_py - Y1) < _EPS)
-              and _n not in _ifset}
+_outer_set = {_n for _n in _own.boundary_nodes() if _n not in _ifset}   # the mesh's boundary less the interface
 _free = [_n for _n in range(len(node_coords)) if _n not in _ifset and _n not in _outer_set]
 _r_in = max((abs(float(resid[_n])) for _n in _free), default=0.0)
 _scale_in = max(max((abs(float(_ku_part[_n])) for _n in _free), default=0.0),
                 max((abs(float(_bv_part[_n])) for _n in _free), default=0.0))
-if _scale_in > 0 and _r_in > 0.25 * _scale_in:
-    # IT REPORTS, IT DOES NOT EXIT. The ratio below is a function of the
+if _scale_in > 0:
+    # IT REPORTS, IT DOES NOT EXIT, AND NO NUMBER OF ITS OWN DECIDES WHETHER IT SPEAKS. The ratio below is a function of the
     # COUPLING ITERATE, not of the form: the same file, untouched, passed this
     # check on 79 consecutive solves and converged two levels to ~9e-7, then
     # tripped it at level 3 iteration 13 -- and the message named the form.
@@ -5633,25 +6207,30 @@ if _scale_in > 0 and _r_in > 0.25 * _scale_in:
     # is built for is real (a source in the config but not in the form leaves an
     # O(1) interior residual), so it still speaks, on stderr, in the console the
     # driver keeps.
-    print(f"EXPORT SELF-CHECK WARNING: on the interior vertices your solution's operator side K u + c M u and the "
+    print(f"EXPORT SELF-CHECK (reported): on the interior vertices your solution's operator side K u + c M u and the "
           f"served consistent load M f differ by {_r_in:.3e}, {_r_in / _scale_in:.2f} of their size (a form "
-          f"that integrates the same f, k and c leaves a few percent). IF THIS FIRES ON EVERY ITERATION "
+          f"that integrates the same f, k and c leaves a few percent). IF IT STAYS LARGE ON EVERY ITERATION "
           f"your form and config disagree on k ({KV}), the reaction ({CV}) or source_expr ({SRC_EXPR!r}), "
-          f"and the load of your form must integrate the same source with the same numbers. If it fires only "
+          f"and the load of your form must integrate the same source with the same numbers. If it is large only "
           f"at some iterates, it is measuring the partner's current trace and not your form -- read the "
           f"coupling's residual history instead. The export CONTINUES so this level is not lost.",
           file=sys.stderr)
-q_own = [float(-resid[n] / h_if) for n in interior]    # interior = interface ids[1:-1]
-co_out = [[float(node_coords[n][0]), float(node_coords[n][1])] for n in interior]
-# exports.json LAST (the driver takes its existence as proof of success).
-# values: [] -- the DIRICHLET side does not OWN a value, it IMPOSED one; echoing
-# the imposed trace back trips the driver's per-block change checks.
-# ── EXPORT SELF-CHECK ─ keep this block. It stops the three exports that look
-#    fine and are worthless: a non-finite field; a Neumann side whose imported
-#    load never entered the assembled system (it returns the no-load answer and
-#    a flux of ~0 against a nonzero partner); and a flux that is the partner's
-#    array negated instead of a recovery from THIS side's own system.
+from openpaso_density import trace_density
+q_own = [float(_q) for _q in trace_density([(float(node_coords[n][1 - IF_COORD]),) for n in _if_nodes], iface_cells,
+                                           [-float(resid[n]) for n in _if_nodes],
+                                           [(_j == 0 and END_HELD[0]) or (_j == len(_if_nodes) - 1 and END_HELD[1])
+                                            for _j in range(len(_if_nodes))])]
+co_out = [[float(node_coords[n][0]), float(node_coords[n][1])] for n in _if_nodes]
+# exports.json, written LAST (below, after the level's dumps and its interface file): values: [] -- the DIRICHLET
+# side does not OWN a value, it IMPOSED one, so it exports only its flux.
+# ── EXPORT SELF-CHECK ─ keep this block. It stops the exports that look fine
+#    and are worthless: a non-finite field; a flux that is the partner's array
+#    negated instead of a recovery from THIS side's own system; and, on a
+#    Neumann side (not this one: see below), a recovered load that is zero in
+#    floating point where one was imported (the no-load answer, a flux of ~0).
 # (json, numpy and Path are the imports at the top of this file)
+if not COUPLED:                            # the n = 1 case: no interface, so no export to check
+    print(NO_INTERFACE)
 _chk_vals = np.asarray([], float).ravel()
 _chk_flux = np.asarray(q_own, float).ravel()
 if not (np.isfinite(_chk_vals).all() and np.isfinite(_chk_flux).all()):
@@ -5662,52 +6241,59 @@ _chk_imp = (json.loads(Path("imports.json").read_text() or "{}")
 _chk_qin = (np.concatenate([np.asarray(_d.get("normal_fluxes") or [], float).ravel()
                              for _d in _chk_imp.values()])
             if _chk_imp else np.zeros(0))
-if False and _chk_qin.size and np.abs(_chk_qin).max() > 0 and (
-        np.abs(_chk_flux).max() < 1e-9 * np.abs(_chk_qin).max()):
-    raise SystemExit("EXPORT SELF-CHECK: the recovered interface flux is ~0 against a "
-                     "nonzero imported flux: the imported load never entered the "
-                     "assembled system (the condition that integrates it is missing). "
-                     "Fix the application; do not couple on")
+# (A NEUMANN side's check that its imported load entered its system -- the recovered load r = A u - b_vol zero in
+#  floating point at its interface nodes, |r_i| <= REL_FLOOR (sum over the cells of |A_c||u_c| + |b_c|)_i
+#  (openpaso_interface's residual_scale; Higham 2002, eq. 3.5), while the import's own load int g phi_i ds is above
+#  that zero -- does not apply here:
+#  this side imposes its partner's trace and integrates no imported load.)
 if True and _chk_qin.shape == _chk_flux.shape and _chk_flux.size and (
         np.array_equal(_chk_flux, -_chk_qin)):
     raise SystemExit("EXPORT SELF-CHECK: the exported flux is the partner's array "
                      "negated, bit for bit: a copy, not a recovery from this side's "
                      "own assembled system")
-json.dump({"field_name": "u", "coordinates": co_out, "values": [],
-           "normal_fluxes": q_own, "n_points": len(co_out)},
-          open("exports.json", "w"))
 # PER-LEVEL PERSISTENCE. Each level writes its own field file (named by the
 # config level) so the coarse levels are not overwritten by the finest. Assemble
 # the per-level field file for each side, named as your task prescribes, from
 # THESE per-level files (interpolated to the task's probe points), never from
 # one output the next level overwrites.
 _LVL = CFG.get("level", "X")
+from openpaso_interface import number_format       # the digits config.json declares (17 where none)
+_num = number_format(CFG.get("print_digits"))
 with open(f"field_level{_LVL}.csv", "w") as _f:
     _f.write("x,y,u\\n")
     for (_px, _py), _u in zip(node_coords, u_vert):
-        _f.write(f"{_px:.11e},{_py:.11e},{float(_u):.11e}\\n")
-# and its own interface trace and flux at THIS level's interface vertices
-# (exports.json is overwritten by the next level; this file is not).
-_uv = {(round(float(_px), 10), round(float(_py), 10)): float(_u) for (_px, _py), _u in zip(node_coords, u_vert)}
-with open(f"interface_level{_LVL}.csv", "w") as _f:
-    _f.write("x,y,u,qn\\n")
-    for (_px, _py), _q in zip(co_out, q_own):
-        _f.write(f"{_px:.11e},{_py:.11e},{_uv.get((round(float(_px), 10), round(float(_py), 10)), float('nan')):.11e},{float(_q):.11e}\\n")
+        _f.write(f"{_num(_px)},{_num(_py)},{_num(_u)}\\n")
+# and THE LEVEL'S CELLS beside it: the cells as rows of the field file (VTK order, above)
+from openpaso_interface import write_cells, write_side_interface
+write_cells(f"cells_level{_LVL}.json", elements, DEGREE)
+# and THE INTERFACE FILE: its own trace and own-element outward flux at config.json "interface_points" (else every
+# node of its interface cells), from its own cells -- not what it exports (exports.json is overwritten by the next
+# level).
+if COUPLED:                                # the n = 1 case writes no interface file
+    _leg = {"left": ((X0, Y0), (X0, Y1)), "right": ((X1, Y0), (X1, Y1)), "bottom": ((X0, Y0), (X1, Y0)),
+            "top": ((X0, Y1), (X1, Y1))}[IF]
+    write_side_interface(f"interface_level{_LVL}.csv", _own, u_vert.tolist(), [_leg], CFG, k=KV)
+# exports.json LAST, after the level's dumps and its interface file: the driver takes its existence as the proof of a
+# finished run, so a run that stops in a dump writes none (measured on the 4C scaffold, the same order)
+if COUPLED:                                # the n = 1 case writes no exports.json
+    from openpaso_interface import refuse_empty_interface
+    json.dump(refuse_empty_interface({"field_name": "u", "coordinates": co_out, "values": [],
+               "normal_fluxes": q_own, "n_points": len(co_out),
+               "cells": iface_cells, "degree": DEGREE, "cell_dim": 1}),   # the interface cells: rows of coordinates
+              open("exports.json", "w"))
 # THE RUN-LOG CONTRACT LINE: `NDOF = <integer>` on a line of its own (the
 # audit reads that exact shape); the descriptive line follows.
 print(f"NDOF = {len(u_vert)}")
-print(f"DUNE Dirichlet participant: NDOF = {len(u_vert)}  "
+print(f"DUNE {'Dirichlet' if COUPLED else 'single-code'} participant: NDOF = {len(u_vert)}  "
       f"max|u| = {float(np.abs(u_vert).max()) if len(u_vert) else 0:.6e}")
 
 # ── WHAT YOUR TWO HOLES MUST LEAVE BEHIND ──────────────────────────────────
 # The served code above uses these names; the elided blocks have to define
 # every one, or the rest will not run:
 #
-#     hole 1:  gridView (a simplex grid view), space (P1 Lagrange on it),
-#              x (SpatialCoordinate(space))
-#     hole 2:  uh (the solved P1 function), F_SRC (your source as a Python
-#              function of (x, y))
+#     <the names the holes' Leaves lines state>
 #
+# Each one is stated in words in the Leaves line of the hole that leaves it.
 # openPASO does not serve the solve, but it will not make you guess which names
 # the holes were filling.
 ```''')
@@ -5744,11 +6330,12 @@ def _dealii_sources() -> str:
         "Served, and running as it stands once the holes are filled: reading the "
         "wrapper's input; `NDOF = <n>` and `VOLUME_SOURCE on` on the console; the "
         "interface nodes in order along the interface; the CONSISTENT outward flux "
-        "q_i = -(A u - b_volume)_i / w_i, from the matrix and volume load your holes "
-        "assembled with no boundary condition in them (w_i = the integral of phi_i "
-        "over the interface; an interface end that the outer condition also holds "
-        "takes its nearest interior neighbour's value), the same recovery every "
-        "served contract uses; and the two output files the wrapper turns into "
+        "functional q_i = -(A u - b_volume)_i = int q phi_i ds, from the matrix and volume "
+        "load your holes assembled with no boundary condition in them, whose density the "
+        "wrapper solves with the trace mass matrix (an interface end that the outer "
+        "condition also holds drops its row, its value the degree-k polynomial through the "
+        "next k + 1 nodes), the same recovery every served contract uses; and the output "
+        "files the wrapper turns into "
         "exports.json and the per-level dumps. Between the holes the program checks "
         "your fills and stops with the reason: interface boundary ids that are not "
         "exactly the interface line; a `source` that is not the source the wrapper "
@@ -5772,8 +6359,8 @@ def _dealii_program_head(program: str = "dealii_side.cc") -> str:
 
 _DEALII_PROGRAM_HEAD = (
     "## THE PROGRAM THE WRAPPER RUNS: dealii_side.cc and its CMakeLists.txt\n\n"
-    "The same write_participant_contract call writes both beside the wrapper, "
-    "byte for byte as shown here (for a client that truncates long replies they "
+    "The same write_participant_contract call writes both beside the wrapper "
+    "(for a client that cannot read files they "
     "are also `signal='participant:program:part1'` and on). The wrapper builds "
     "the program into ./build on its first run and whenever the .cc is newer "
     "than the binary, and prints the first compiler errors when the build fails. "
@@ -5873,7 +6460,8 @@ def _dealii() -> str:
     i = text.find("## PARTICIPANT CONTRACT")
     j = text.find("```python", i)
     k = text.find("```", j + 9) + 3
-    block = (f"```cpp\n{files[0][1]}```\n\n```cmake\n{files[1][1]}```\n" if files and not err
+    block = (_file_fence("cpp", files[0][1], "dealii", "", files[0][0]) + "\n\n"
+             + _file_fence("cmake", files[1][1], "dealii", "", files[1][0]) + "\n" if files and not err
              else f"[{err or 'the program scaffold is missing from the install'}]\n")
     return text[:k] + "\n\n" + _dealii_program_head() + block + text[k:]
 

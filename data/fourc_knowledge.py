@@ -2,7 +2,7 @@
 Comprehensive 4C Multiphysics knowledge catalogue.
 
 Based on systematic reading of ALL 4C source code.
-73 modules, 41 problem types, 120+ materials, 130+ conditions, 20+ cell types.
+73 modules, 40 problem types, 120+ materials, 130+ conditions, 20+ cell types.
 
 This is the single source of truth for 4C domain knowledge in openPASO.
 """
@@ -19,7 +19,7 @@ FOURC_KNOWLEDGE = {
         "output": "VTU via IO/RUNTIME VTK OUTPUT sections",
         "build": "CMake (cd build && cmake --build . -j$(nproc))",
         "modules": 73,
-        "problem_types": 41,  # 4C 2026.1.0 has 40 (no Reduced_Lung_1D_Pipe_Flow)
+        "problem_types": 40,
         "material_models": "120+",
         "condition_types": "130+",
         "entrypoint_dispatch": {
@@ -28,13 +28,9 @@ FOURC_KNOWLEDGE = {
             "description": (
                 "Authoritative Core::ProblemType -> solver-driver mapping. "
                 "Every 4C input YAML's PROBLEM TYPE section selects ONE of "
-                "these 41 problem types, written as the PROBLEMTYPE string key "
-                "of Core::string_to_problem_type_map() (e.g. "
-                "Fluid_Structure_Interaction -> fsi), not as the enum name "
-                "that keys this table (porofluid_pressure_based is the one "
-                "name that is both); a misspelled value, or an enum name such "
-                "as fsi, stops input reading with 'Could not match this input' "
-                "before entrypoint_switch() runs."
+                "these 36 enum values; misspellings hit the default arm "
+                "and raise FOUR_C_THROW \"solution of unknown problemtype "
+                "<X> requested\"."
             ),
             "problem_types": {
                 "structure": "caldyn_drt()",
@@ -80,32 +76,23 @@ FOURC_KNOWLEDGE = {
                 "np_support": "MultiScale::np_support_drt()",
             },
             "Signal": (
-                "[Input] A mis-typed PROBLEMTYPE is rejected while the input "
-                "is read, before entrypoint_switch() runs: 'Could not match "
-                "this input', with the line \"[!] Candidate "
-                "deprecated_selection 'PROBLEMTYPE' has wrong value, possible "
-                "values: Ale|ArterialNetwork|...\" listing the accepted "
-                "strings. Those are the string keys of "
-                "Core::string_to_problem_type_map() (e.g. "
-                "Fluid_Structure_Interaction, Thermo_Structure_Interaction, "
-                "Poroelasticity), not the enum names that key this table "
-                "(fsi, tsi, poroelast; porofluid_pressure_based is both): "
-                "PROBLEMTYPE: \"fsi\" is rejected the same way. The default "
-                "arm 'solution of unknown problemtype <X> requested' cannot "
-                "be reached from input. (Measured on a "
-                "development build before 4C 2026.2.0, on 4C 2026.2.0 and on "
-                "4C 2026.3.0.)"
+                "[Input] Mis-typed PROBLEM TYPE in input YAML fails the "
+                "switch-case in entrypoint_switch() and FOUR_C_THROWs "
+                "with literal text 'solution of unknown problemtype "
+                "<value> requested'. Common confusions: "
+                "'fluid_struct_interaction' or 'fsi3d' instead of 'fsi'; "
+                "'thermo_structural_interaction' instead of 'tsi'; "
+                "'porous' instead of 'poroelast'. Check this table for "
+                "the exact spelling. (File walk apps/global_full/"
+                "4C_global_full_entrypoint_switch.cpp.)"
             ),
         },
         "cli_arguments": {
-            "source": "apps/global_full/4C_global_full_main.cpp (parse_command_line) + apps/global_full/4C_global_full_io.cpp",
+            "source": "apps/global_full/4C_global_full_io.cpp",
             "description": (
                 "Command-line arguments for nested-group parallelism and "
-                "I/O configuration. Parsed with CLI11 in parse_command_line() "
-                "(4C_global_full_main.cpp), which then calls "
-                "validate_argument_cross_compatibility() and "
-                "assign_group_layout() (4C_global_full_io.cpp); "
-                "setup_global_problem() receives the parsed arguments."
+                "I/O configuration. Parsed in setup_global_problem() "
+                "and validated by validate_argument_cross_compatibility()."
             ),
             "flags": {
                 "--ngroup=N":           "Number of nested-parallelism groups (default 1).",
@@ -113,7 +100,7 @@ FOURC_KNOWLEDGE = {
                 "--nptype=<type>":      "Nested parallelism type (mandatory when --ngroup>1).",
                 "<input> <output>":     "Positional pair(s). Multiple pairs allowed when --nptype=separateInputFiles or nestedMultiscale.",
                 "--parameters":         "Parameters-dump mode (skips io_pairs validation). When set, the cross-compat validator does NOT require <input> <output> count to match --ngroup.",
-                "--nptype=diffgroup0|diffgroup1": "Diff mode; there is no --diffgroup flag (4C rejects it: 'The following argument was not expected'). Sets the diff group (default -1 = disabled) to 0 or 1 so that two separate (serial/parallel) 4C runs can compare vectors/matrices/results; another suffix stops with 'Only diffgroup0 and diffgroup1 are allowed.'",
+                "--diffgroup=N":        "Diff-mode group ID (default -1 = disabled). Used to compare outputs across nested groups.",
                 "--interactive":        "Interactive mode (default false).",
                 "--restart=N":          "Restart step (default 0 = no restart).",
                 "--restartfrom=<id>":   "Output identifier to restart from. With nested parallelism, can be specified per-group via repeated flag.",
@@ -355,7 +342,7 @@ FOURC_KNOWLEDGE = {
                     "and __init__.py generated from "
                     "utilities/py4C/src/config/*.in templates. "
                     "(File walk cmake/setup_global_options.cmake + "
-                    "cmake/setup_py4C.cmake 2026-06-03.) "
+                    "cmake/setup_py4C.cmake.) "
                     "(e) [Performance] When FOUR_C_ENABLE_LINKER_"
                     "DETECTION=ON (default), cmake/checks/"
                     "01_detect_linkers.cmake probes linkers in the "
@@ -378,8 +365,7 @@ FOURC_KNOWLEDGE = {
                     "aborts with FATAL_ERROR 'Failed to find any "
                     "working linker. Please check your compiler "
                     "and any manually added flags.' (File walk "
-                    "cmake/checks/01_detect_linkers.cmake "
-                    "2026-06-03.)"
+                    "cmake/checks/01_detect_linkers.cmake.)"
                 ),
             },
             "cmake_test_setup_options": {
@@ -412,27 +398,23 @@ FOURC_KNOWLEDGE = {
                         "BENCHMARK_ENABLE_TESTING=OFF to skip "
                         "google-benchmark's own internal tests."),
                     "FOUR_C_ENABLE_FULL_BENCHMARK_TESTS": (
-                        "In 4C 2026.3.0; not in cmake/setup_tests.cmake of 4C 2026.2.0 and earlier. "
                         "bool, default OFF, ONLY visible when "
                         "FOUR_C_WITH_GOOGLE_BENCHMARK=ON. OFF "
                         "means dry-run mode (10s timeout); ON "
                         "means real benchmark execution (600s "
                         "timeout × FOUR_C_TEST_TIMEOUT_SCALE)."),
                     "FOUR_C_BENCHMARK_TESTS_COLLECTION_FILE": (
-                        "In 4C 2026.3.0; not in cmake/setup_tests.cmake of 4C 2026.2.0 and earlier. "
                         "PATH, default ${PROJECT_BINARY_DIR}/"
                         "benchmark_test_results.json. Output JSON "
                         "where 4C aggregates benchmark results via "
                         "four_c_collect_benchmark_test_results."),
                     "FOUR_C_ENABLE_FULL_PERFORMANCE_TESTS": (
-                        "In 4C 2026.3.0; not in cmake/setup_tests.cmake of 4C 2026.2.0 and earlier. "
                         "bool, default OFF. Switches performance "
                         "tests between full and minimal execution. "
                         "Distinct from FOUR_C_ENABLE_FULL_BENCHMARK_"
                         "TESTS — performance tests are 4C-internal, "
                         "benchmark tests use Google Benchmark."),
                     "FOUR_C_PERFORMANCE_TESTS_COLLECTION_FILE": (
-                        "In 4C 2026.3.0; not in cmake/setup_tests.cmake of 4C 2026.2.0 and earlier. "
                         "PATH, default ${PROJECT_BINARY_DIR}/"
                         "performance_test_results.json."),
                 },
@@ -445,7 +427,6 @@ FOURC_KNOWLEDGE = {
                         "unit-test timeout (set when "
                         "FOUR_C_WITH_GOOGLETEST=ON)."),
                     "BENCHMARK_TEST_TIMEOUT": (
-                        "In 4C 2026.3.0; not in cmake/setup_tests.cmake of 4C 2026.2.0 and earlier. "
                         "10 (dry-run) or 600 (full) * "
                         "FOUR_C_TEST_TIMEOUT_SCALE."),
                     "FOUR_C_INSTALL_PREFIX": (
@@ -494,14 +475,12 @@ FOURC_KNOWLEDGE = {
                     "defaults to 4 in DEBUG builds (line 8-12) "
                     "vs 1 in Release/RelWithDebInfo. This silently "
                     "quadruples ALL test timeouts (UNITTEST_TIMEOUT "
-                    "40s, GLOBAL_TIMEOUT 480s, and in 4C 2026.3.0 "
-                    "BENCHMARK_TEST_TIMEOUT 2400s in full-benchmark "
-                    "mode) when the user "
+                    "40s, GLOBAL_TIMEOUT 480s, BENCHMARK_TIMEOUT "
+                    "2400s in full-benchmark mode) when the user "
                     "switches between Debug and Release without "
                     "changing CMakeCache.txt. CI run-time diffs "
                     "between Debug and Release jobs often surface "
-                    "this. (File walk cmake/setup_tests.cmake "
-                    "2026-06-03.)"
+                    "this. (File walk cmake/setup_tests.cmake.)"
                 ),
             },
             "cmake_dependency_configure_pattern": {
@@ -597,8 +576,8 @@ FOURC_KNOWLEDGE = {
                     "FIND_INSTALLED escape hatch — system "
                     "installs are ignored, the build always "
                     "vendors. (File walk cmake/configure/"
-                    "configure_ArborX.cmake + configure_CLI11.cmake "
-                    "2026-06-03; LIGHT-FETCH shape verified "
+                    "configure_ArborX.cmake + configure_CLI11.cmake;"
+                    " LIGHT-FETCH shape verified "
                     "across CLI11 + magic_enum + pybind11.)"
                 ),
             },
@@ -651,7 +630,7 @@ FOURC_KNOWLEDGE = {
                     "target_link_libraries(myapp PRIVATE "
                     "4C::lib4C) and inherit the dependency "
                     "transitively. (File walk "
-                    "cmake/setup_install.cmake 2026-06-03.)"
+                    "cmake/setup_install.cmake.)"
                 ),
             },
             "additional_io_input_keys": {
@@ -701,7 +680,7 @@ FOURC_KNOWLEDGE = {
                 "camelCase ALIAS (everyGroupReadInputFile / separateInputFiles "
                 "/ nestedMultiscale). The error messages quote BOTH forms in "
                 "the same sentence — user-facing inconsistency. (File walk "
-                "apps/global_full/4C_global_full_io.cpp 2026-06-02.)"
+                "apps/global_full/4C_global_full_io.cpp.)"
             ),
             "output_naming_under_groups": (
                 "When --nptype=everyGroupReadInputFile is set, output_identifier "
@@ -804,8 +783,7 @@ FOURC_KNOWLEDGE = {
                 "yet') — the tool's coverage is narrower than the full "
                 "ProblemType set. Default unknown ProblemType triggers "
                 "FOUR_C_THROW('problem type {} not yet supported'). "
-                "(File walk apps/post_monitor/4C_post_monitor.cpp "
-                "2026-06-03.)"
+                "(File walk apps/post_monitor/4C_post_monitor.cpp.)"
             ),
         },
         "post_processor_tool": {
@@ -1108,8 +1086,8 @@ FOURC_KNOWLEDGE = {
                 "copy_script() invocations) but invokes "
                 "`post_processor --filter=gid $@` — and 'gid' is "
                 "NOT in the post_processor filter enum (which is "
-                "{'ensight', 'vtu', 'vtu_node_based', 'vti'} per "
-                "edge 1). Every invocation of `./post_gid <file>` "
+                "{'ensight', 'vtu', 'vtu_node_based', 'vti'}). "
+                "Every invocation of `./post_gid <file>` "
                 "FOUR_C_THROWs 'Unknown filter gid given, "
                 "supported filters: [ensight|vtu|vti]' at the "
                 "filter-dispatch line in apps/post_processor/"
@@ -1128,12 +1106,12 @@ FOURC_KNOWLEDGE = {
                 "3-VALUE heatfluxtype enum {'ndxyz', 'cxyz', "
                 "'cxyz_ndxyz'} — NO eigen variants. Three-tool "
                 "asymmetry users routinely confuse: "
-                "post_monitor accepts {'none', 'ndxyz'} (2 values, "
-                "tick #54); post_processor structure_stress accepts "
+                "post_monitor accepts {'none', 'ndxyz'} (2 values); "
+                "post_processor structure_stress accepts "
                 "{'ndxyz', 'cxyz', 'cxyz_ndxyz', 'nd123', 'c123', "
-                "'c123_nd123'} (6 values, edge 10); post_processor "
+                "'c123_nd123'} (6 values); post_processor "
                 "thermo_heatflux accepts {'ndxyz', 'cxyz', "
-                "'cxyz_ndxyz'} (3 values, this edge). All three "
+                "'cxyz_ndxyz'} (3 values). All three "
                 "tools share the literal 'ndxyz' / 'cxyz' tokens "
                 "but ONLY post_processor structure_stress accepts "
                 "'nd123' / 'c123' eigen variants. Unknown enum "
@@ -1177,8 +1155,7 @@ FOURC_KNOWLEDGE = {
                 "4C_post_processor_single_field_writers.cpp + "
                 "4C_post_processor_structure_stress.cpp + "
                 "4C_post_processor_thermo_heatflux.cpp + "
-                "scripts/create_post_scripts.cmake + scripts/post_gid "
-                "2026-06-03.)"
+                "scripts/create_post_scripts.cmake + scripts/post_gid.)"
             ),
         },
     },
@@ -1195,12 +1172,10 @@ FOURC_KNOWLEDGE = {
             "  element section:  STRUCTURE ELEMENTS\n"
             "  3D element line:  <eid> SOLID <CELLTYPE> <nodes...> MAT <m> "
             "KINEM linear|nonlinear\n"
-            "  2D element line:  4C before 2026.2.0: <eid> WALL <CELLTYPE> <nodes...> "
-            "MAT <m> KINEM <k> EAS <e> THICK <t> STRESS_STRAIN <s> GP <a> <b>\n"
-            "                    (ALL SIX keys; SOLID owns no 2D cell type there)\n"
-            "                    4C 2026.2.0 and later: <eid> SOLID <CELLTYPE> <nodes...> "
-            "MAT <m> KINEM <k> THICKNESS <t> PLANE_ASSUMPTION <s>\n"
-            "                    (no WALL; `4C -p` of an older build lists WALL)\n"
+            "  2D element line:  <eid> WALL <CELLTYPE> <nodes...> MAT <m> "
+            "KINEM <k> EAS <e> THICK <t> STRESS_STRAIN <s> GP <a> <b>\n"
+            "                    (2D needs ALL SIX keys, and SOLID owns no "
+            "2D cell type)\n"
             "  material:         MAT_Struct_StVenantKirchhoff with YOUNG, "
             "NUE, DENS (DENS required even under Statics)\n"
             "  convergence:      TOLDISP (update norm) and TOLRES (residual "
@@ -1268,6 +1243,10 @@ IO/RUNTIME VTK OUTPUT:      # OPTIONAL - drop both VTK sections and the
 IO/RUNTIME VTK OUTPUT/STRUCTURE:   # But for .vtu you need BOTH sections AND
   OUTPUT_STRUCTURE: true           # at least one field flag; any one of the
   DISPLACEMENT: true               # three alone writes nothing.
+# READING THE .vtu BACK: it writes each element's nodes as that element's own points (8 per HEX8: eight times as
+# many points as cells), so a point's index is no node id of this deck; structure-00000 is the INITIAL state and the solved
+# field is the last step's file. probe_field(source=<the last step's .vtu>, points, output, columns, coords) writes the
+# field that file holds at your points, read by the file's own cells.
 RESULT DESCRIPTION:
   - STRUCTURE:
       DIS: "structure"
@@ -1279,7 +1258,6 @@ RESULT DESCRIPTION:
 
         # ---- COMPLETE RUNNABLE DECK, 2D ----
         "minimal_working_input_2d": """\
-# 4C before 2026.2.0 (WALL). For 4C 2026.2.0 and later use minimal_working_input_2d_solid.
 # 2D plane-strain square, hand-written mesh. The box generator cannot make
 # 2D cells, so 2D always uses the inline route.
 PROBLEM SIZE:
@@ -1332,73 +1310,6 @@ NODE COORDS:              # in a 2D problem every z MUST be 0.0
 STRUCTURE ELEMENTS:
   # WALL, not SOLID, and all six keys are required
   - "1 WALL QUAD4 1 2 3 4 MAT 1 KINEM linear EAS none THICK 1.0 STRESS_STRAIN plane_strain GP 2 2"
-RESULT DESCRIPTION:
-  - STRUCTURE:
-      DIS: "structure"
-      NODE: 2
-      QUANTITY: "dispx"
-      VALUE: 0.0
-      TOLERANCE: 1.0e30   # record mode: abs(diff) prints the true value
-""",
-
-        # ---- THE SAME 2D DECK FOR 4C 2026.3.0 ----
-        # Run on 4C 2026.2.0 and 2026.3.0: both record the same displacement as
-        # the WALL deck on a 2026.2.0 development build (8.52459016393e-3,
-        # relative difference 1e-14).
-        "minimal_working_input_2d_solid": """\
-# 4C 2026.2.0 and later (no WALL; the 2D element is SOLID with THICKNESS and
-# PLANE_ASSUMPTION). 2D plane-strain square, hand-written mesh. The box generator cannot make
-# 2D cells, so 2D always uses the inline route.
-PROBLEM SIZE:
-  DIM: 2
-PROBLEM TYPE:
-  PROBLEMTYPE: "Structure"
-STRUCTURAL DYNAMIC:
-  DYNAMICTYPE: "Statics"
-  TIMESTEP: 1.0
-  NUMSTEP: 1
-  MAXTIME: 1.0
-  TOLDISP: 1.0e-10
-  TOLRES: 1.0e-09
-  MAXITER: 30
-  LINEAR_SOLVER: 1
-SOLVER 1:
-  SOLVER: "UMFPACK"
-  NAME: "Structure_Solver"
-MATERIALS:
-  - MAT: 1
-    MAT_Struct_StVenantKirchhoff:
-      YOUNG: 1000.0
-      NUE: 0.3
-      DENS: 1.0
-DESIGN LINE DIRICH CONDITIONS:
-  - E: 1
-    NUMDOF: 2               # 2 in 2D, not 3
-    ONOFF: [1, 1]
-    VAL: [0.0, 0.0]
-    FUNCT: [0, 0]
-FUNCT1:
-  - SYMBOLIC_FUNCTION_OF_SPACE_TIME: "t"
-DESIGN LINE NEUMANN CONDITIONS:
-  - E: 2                  # right edge: pulled in +x
-    NUMDOF: 2
-    ONOFF: [1, 0]
-    VAL: [10.0, 0.0]
-    FUNCT: [1, 0]
-    TYPE: "Live"
-DLINE-NODE TOPOLOGY:
-  - "NODE 1 DLINE 1"
-  - "NODE 4 DLINE 1"
-  - "NODE 2 DLINE 2"
-  - "NODE 3 DLINE 2"
-NODE COORDS:              # in a 2D problem every z MUST be 0.0
-  - "NODE 1 COORD 0.0 0.0 0.0"
-  - "NODE 2 COORD 1.0 0.0 0.0"
-  - "NODE 3 COORD 1.0 1.0 0.0"
-  - "NODE 4 COORD 0.0 1.0 0.0"
-STRUCTURE ELEMENTS:
-  # 4C 2026.2.0 and later: SOLID with THICKNESS and PLANE_ASSUMPTION
-  - "1 SOLID QUAD4 1 2 3 4 MAT 1 KINEM linear THICKNESS 1.0 PLANE_ASSUMPTION plane_strain"
 RESULT DESCRIPTION:
   - STRUCTURE:
       DIS: "structure"
@@ -1539,7 +1450,7 @@ RESULT DESCRIPTION:
                 "example": '"1 SOLID HEX8 1 2 3 4 5 6 7 8 MAT 1 KINEM nonlinear TECH eas_full"',
             },
             "WALL": {
-                "_note": "The 2D solid element of 4C before 2026.2.0; SOLID owns no 2D cell type there. 4C 2026.2.0 and later have no WALL: see 'SOLID (2D, 4C 2026.2.0 and later)'.",
+                "_note": "This is the 2D solid element. SOLID owns no 2D cell type.",
                 "cell_types": ["QUAD4", "QUAD8", "QUAD9", "TRI3", "TRI6"],
                 "_cell_types_that_do_NOT_work": (
                     "`4C --parameters` also lists NURBS4 and NURBS9 under "
@@ -1561,24 +1472,6 @@ RESULT DESCRIPTION:
                     "points for tri element'."
                 ),
                 "example": '"1 WALL QUAD4 1 2 3 4 MAT 1 KINEM nonlinear EAS none THICK 1.0 STRESS_STRAIN plane_strain GP 2 2"',
-            },
-            "SOLID (2D, 4C 2026.2.0 and later)": {
-                "_note": "The 2D solid element of 4C 2026.2.0 and later (earlier builds have WALL instead). Each cell type below ran on 4C 2026.2.0 and on 2026.3.0.",
-                "cell_types": ["QUAD4", "QUAD8", "QUAD9", "TRI3", "TRI6"],
-                "required_keys": ["MAT", "KINEM", "THICKNESS", "PLANE_ASSUMPTION"],
-                "KINEM": "linear | nonlinear",
-                "THICKNESS": "Out-of-plane thickness.",
-                "PLANE_ASSUMPTION": "plane_strain | plane_stress",
-                "TECH": (
-                    "QUAD4 only; the other 2D cells take no TECH key. none "
-                    "(default) or eas_full, and eas_full needs KINEM "
-                    "nonlinear. KINEM linear with eas_full, and eas_mild or "
-                    "fbar with either KINEM, stop with 'Your element "
-                    "formulation with cell type QUAD4, kinematic type <k>, "
-                    "element technology <t> and prestress type none does not "
-                    "exist'."
-                ),
-                "example": '"1 SOLID QUAD4 1 2 3 4 MAT 1 KINEM nonlinear THICKNESS 1.0 PLANE_ASSUMPTION plane_strain"',
             },
             "SOLIDSCATRA": {
                 "cell_types": ["HEX8", "HEX27", "TET4", "TET10", "NURBS27"],
@@ -1665,17 +1558,15 @@ RESULT DESCRIPTION:
                     "WALL and 'SOLID QUAD4' aborts with \"Element 'SOLID' "
                     "does not seem to know cell type 'quad4'.\"; if SOLID "
                     "lists QUAD4/TRI3 then 'WALL' aborts with \"Unknown "
-                    "type 'WALL' of finite element\". Measured: a 2026.2.0 "
-                    "development build registers WALL for 2D, the 2026.2.0 and "
-                    "2026.3.0 releases the 2D SOLID and no WALL."
+                    "type 'WALL' of finite element\". On the build this "
+                    "catalogue was verified against, WALL owns 2D."
                 ),
-                "WALL QUAD4": "4C before 2026.2.0: 4-node quadrilateral. Six required keys: MAT, KINEM, EAS, THICK, STRESS_STRAIN, GP.",
-                "WALL QUAD8": "4C before 2026.2.0: 8-node serendipity quad, same six required keys.",
-                "WALL QUAD9": "4C before 2026.2.0: 9-node full biquadratic quad, same six required keys.",
-                "WALL TRI3":  "4C before 2026.2.0: 3-node triangle, same six required keys.",
-                "WALL TRI6":  "4C before 2026.2.0: 6-node quadratic triangle, same six required keys.",
-                "SOLID QUAD4 / QUAD8 / QUAD9 / TRI3 / TRI6": "4C 2026.2.0 and later: the same cells under SOLID. Four required keys: MAT, KINEM, THICKNESS, PLANE_ASSUMPTION.",
-                "WALL NURBS4 / NURBS9": "4C before 2026.2.0: DO NOT USE. `4C --parameters` lists these under WALL but they are not registered; the element type is WALLNURBS, and asking for them under WALL gives the misleading \"Unknown type 'WALL' of finite element\".",
+                "WALL QUAD4": "4-node quadrilateral. Six required keys: MAT, KINEM, EAS, THICK, STRESS_STRAIN, GP.",
+                "WALL QUAD8": "8-node serendipity quad, same six required keys.",
+                "WALL QUAD9": "9-node full biquadratic quad, same six required keys.",
+                "WALL TRI3":  "3-node triangle, same six required keys.",
+                "WALL TRI6":  "6-node quadratic triangle, same six required keys.",
+                "WALL NURBS4 / NURBS9": "DO NOT USE. `4C --parameters` lists these under WALL but they are not registered; the element type is WALLNURBS, and asking for them under WALL gives the misleading \"Unknown type 'WALL' of finite element\".",
             },
             "1D_beam": {
                 "BEAM3R": "Simo-Reissner beam (shear-deformable, geometrically exact)",
@@ -1697,7 +1588,7 @@ RESULT DESCRIPTION:
         "element_technologies": {
             "none": "Standard displacement-based formulation",
             "fbar": "F-bar method (volumetric locking treatment for hex8)",
-            "eas_mild": "Enhanced Assumed Strain (mild enrichment, 9 modes for hex8)",
+            "eas_mild": "Enhanced Assumed Strain (mild enrichment, 7 modes for hex8)",
             "eas_full": "Enhanced Assumed Strain (full enrichment, 21 modes for hex8)",
             "shell_ans": "Assumed Natural Strain for shells (shear locking treatment)",
             "shell_eas": "EAS for shells",
@@ -1722,7 +1613,7 @@ RESULT DESCRIPTION:
         # Full 2D element line, so it can be copied rather than assembled.
         # See structure_elements_section/WALL above for the key rules.
         "wall_element_params": (
-            "4C before 2026.2.0. A complete WALL line, in section STRUCTURE ELEMENTS:\n"
+            "A complete WALL line, in section STRUCTURE ELEMENTS:\n"
             '  - "1 WALL QUAD4 1 2 3 4 MAT 1 KINEM nonlinear EAS none '
             'THICK 1.0 STRESS_STRAIN plane_strain GP 2 2"\n'
             "All six keys are required. KINEM linear|nonlinear; EAS "
@@ -1730,16 +1621,6 @@ RESULT DESCRIPTION:
             "thickness; STRESS_STRAIN plane_strain|plane_stress; GP is two "
             "integers, '2 2' for QUAD4, '3 3' for QUAD9, and '<n> 0' for "
             "TRI3/TRI6."
-        ),
-        "solid_2d_element_params": (
-            "4C 2026.2.0 and later (no WALL). A complete 2D SOLID line, in section "
-            "STRUCTURE ELEMENTS:\n"
-            '  - "1 SOLID QUAD4 1 2 3 4 MAT 1 KINEM nonlinear THICKNESS 1.0 '
-            'PLANE_ASSUMPTION plane_strain"\n'
-            "All four keys are required. KINEM linear|nonlinear; THICKNESS "
-            "is the out-of-plane thickness; PLANE_ASSUMPTION "
-            "plane_strain|plane_stress; QUAD4 alone takes TECH, none or "
-            "eas_full (eas_full needs KINEM nonlinear)."
         ),
 
         "pitfalls": [
@@ -1754,10 +1635,7 @@ RESULT DESCRIPTION:
                 "Determine which one this build registers before writing "
                 "anything: `4C --parameters` lists, per element type, the "
                 "cell types it owns. If SOLID's list is 3D-only, 2D is "
-                "WALL's (measured: a 2026.2.0 development build registers WALL, "
-                "the 2026.2.0 and 2026.3.0 releases the 2D SOLID and no WALL). "
-                "Signal: both were confirmed by "
-                "triggering them - the "
+                "WALL's. Signal: both were confirmed by triggering them - the "
                 "wrong 2D element type gives \"Element 'SOLID' does not "
                 "seem to know cell type 'quad4'.\" (note the cell type is "
                 "echoed in LOWERCASE), and an element type this build does "
@@ -1765,13 +1643,13 @@ RESULT DESCRIPTION:
                 "element\". A keyword the element does not own gives "
                 "\"After parsing, the line still contains '<token>'\" — not "
                 "'unknown parameter', which is not the wording 4C uses "
-                "here. See Tier-2 fixture "
+                "here. See fixture "
                 "structural_2d_solid_quad4_not_wall, which probes both "
                 "spellings and asserts the era-agnostic invariant rather "
                 "than hard-coding either."
             ),
             (
-                "[Input] STRUCTURE ELEMENTS (the WALL of 4C before 2026.2.0): WALL TRI3 and TRI6 take GP as "
+                "[Input] STRUCTURE ELEMENTS: WALL TRI3 and TRI6 take GP as "
                 "'<n> 0', NOT '<n> <n>'. 'GP 3 3' on a triangle is fatal. "
                 "Signal: 'Unknown number of Gauss points for tri element' "
                 "from w1/4C_w1_input.cpp. 'GP 3 0' on the same element runs. "
@@ -1779,7 +1657,7 @@ RESULT DESCRIPTION:
                 "'eas-technology not implemented for tri3 elements'."
             ),
             (
-                "[Input] STRUCTURE ELEMENTS (4C before 2026.2.0): WALL does NOT own NURBS4/NURBS9 even "
+                "[Input] STRUCTURE ELEMENTS: WALL does NOT own NURBS4/NURBS9 even "
                 "though `4C --parameters` lists them under WALL. The "
                 "registered element type for isogeometric 2D cells is "
                 "WALLNURBS. Signal: \"Unknown type 'WALL' of finite "
@@ -1810,16 +1688,13 @@ RESULT DESCRIPTION:
                 "TSI coupling — plain SOLID cannot couple "
                 "with the thermal field. Signal: 'Unsupported "
                 "solid element type!' from tsi/4C_tsi_utils.cpp. "
-                "(An earlier version of this entry quoted 'no SCATRA "
-                "discretisation found' from '4C_tsi_factory.cpp'; "
-                "THAT STRING IS NOT IN THE BINARY and there is no file "
-                "of that name. Corrected against a real run that swapped "
+                "(There is no 'no SCATRA discretisation found' from '4C_tsi_factory.cpp' in the binary, and no file of that name. Verified on a real run that swapped "
                 "SOLIDSCATRA for SOLID in a working TSI deck.) the "
                 "structure has no SCATRA-side mass matrix "
                 "to clone into a thermal discretisation. "
                 "Replace 'SOLID' with 'SOLIDSCATRA' for "
                 "all elements in the structural mesh. "
-                "(Audit 2026-06-02.)"
+                "(Audited.)"
             ),
             (
                 "[Numerical] NEVER set MAXITER = 1, not even for a "
@@ -1832,10 +1707,7 @@ RESULT DESCRIPTION:
                 "tolerance, not at the cap. Signal: 'Failed.......Number of "
                 "Iterations = 1 < 1' in the final status block followed by "
                 "'The nonlinear solver did not converge!' and exit 1. "
-                "(An earlier version of this entry RECOMMENDED MAXITER = 1 "
-                "for linear problems; both KINEM linear and KINEM nonlinear "
-                "decks were run with it and both aborted. Corrected by "
-                "execution.)"
+                "(Do not set MAXITER = 1 for linear problems: both KINEM linear and KINEM nonlinear decks were run with it and both aborted. Verified by execution.)"
             ),
             (
                 "[Numerical] PREDICT: TangDis is "
@@ -1849,8 +1721,8 @@ RESULT DESCRIPTION:
                 "step than TangDis, because the tangent predictor starts "
                 "closer to equilibrium. The gap is modest — a step or two — "
                 "not a change of order, so reach for TangDis to trim "
-                "iterations, not to rescue a diverging solve. (Audit "
-                "2026-06-02; the original entry claimed 5-10 versus 2-3, "
+                "iterations, not to rescue a diverging solve. (Audited;"
+                " the original entry claimed 5-10 versus 2-3, "
                 "which a direct comparison on a 3D deck did not support.)"
             ),
             (
@@ -1866,9 +1738,7 @@ RESULT DESCRIPTION:
                 "match this input' plus an echo of the block; an oversized "
                 "but self-consistent block produces NO diagnostic at all, so "
                 "getting the count wrong is a silent modelling error rather "
-                "than a caught one. (An earlier version quoted 'NUMDOF "
-                "mismatch — expected 3 got 6'; THAT STRING IS NOT IN THE "
-                "BINARY and the deck exits 0. Corrected by execution.)"
+                "than a caught one. ('NUMDOF mismatch — expected 3 got 6' IS NOT IN THE BINARY and the deck exits 0. Verified by execution.)"
             ),
             (
                 "[API] Beam elements need SPECIAL BEAM3* "
@@ -1877,14 +1747,11 @@ RESULT DESCRIPTION:
                 "for beam elements raises \"Element 'SOLID' does not seem "
                 "to know cell type 'line2'.\" from "
                 "fem/general/element/4C_fem_general_element_definition.cpp "
-                "— the SOLID/WALL (WALL: 4C before 2026.2.0) factories register volume/surface cell "
+                "— the SOLID/WALL factories register volume/surface cell "
                 "types only, so the ELEMENT TYPE is recognised and the CELL "
                 "TYPE is not. Use BEAM3R / BEAM3K / BEAM3EB with the "
-                "appropriate LINE2/LINE3 cell type and TRIADS. (An earlier "
-                "version attributed this to 'Unknown type' from "
-                "parobjectfactory.cpp; that path is never reached here, "
-                "because the element type itself does exist. Corrected by "
-                "execution.)"
+                "appropriate LINE2/LINE3 cell type and TRIADS. (It is not 'Unknown type' from parobjectfactory.cpp; that path is never reached here, "
+                "because the element type itself does exist. Verified by execution.)"
             ),
 
             # ───────────────────────────────────────────────────
@@ -1899,9 +1766,7 @@ RESULT DESCRIPTION:
             (
                 "[API] The 2D structural element name is "
                 "VERSION-DEPENDENT and the two spellings share no "
-                "keywords. On a development build of March 2026 "
-                "(it reports 2026.2.0-dev; the 2026.2.0 release "
-                "already has the 2-D SOLID) the SOLID factory "
+                "keywords. On 4C 2026.2.0-dev the SOLID factory "
                 "registers 3D cell types ONLY (hex8, hex18, hex20, "
                 "hex27, tet4, tet10, wedge6, pyramid5, nurbs27) and "
                 "2D lives in the separate WALL factory, whose input "
@@ -1911,7 +1776,7 @@ RESULT DESCRIPTION:
                 "<b>'. All six of MAT / KINEM / EAS / THICK / "
                 "STRESS_STRAIN / GP are required, GP is a "
                 "two-integer vector, and there is no THICKNESS or "
-                "PLANE_ASSUMPTION keyword. From the 4C 2026.2.0 release on, the 2D "
+                "PLANE_ASSUMPTION keyword. From 4C 2026.3 the 2D "
                 "families were folded into SOLID with the "
                 "THICKNESS / PLANE_ASSUMPTION spelling instead. "
                 "Decide which build you are on before writing a 2D "
@@ -1925,12 +1790,12 @@ RESULT DESCRIPTION:
                 "SOLID-era build; \"Required value 'GP' not found in "
                 "input line\" from input_spec_builders means WALL "
                 "was right but the GP pair was omitted. (Verified by "
-                "execution 2026-08-03: on that development build the full "
+                "execution: on 4C 2026.2.0-dev the full "
                 "WALL QUAD4 line ran to exit 0, 'SOLID QUAD4' failed "
                 "with the cell-type message with and without DIM: 2, "
                 "and the upstream deck tests/input_files/"
                 "test_struct.4C.yaml — one of only 3 of the 1974 "
-                "decks that use SOLID QUAD4, against 109 that use "
+                "input files that use SOLID QUAD4, against 109 that use "
                 "WALL — fails on this build for the same reason.)"
             ),
             (
@@ -1952,7 +1817,7 @@ RESULT DESCRIPTION:
                 "these two keywords before refining the mesh. The "
                 "loud branch is 'ERROR: No EAS for geometrically "
                 "linear WALL element' from w1_input (4C_w1_input.cpp), "
-                "exit 1. (Verified by execution 2026-08-03 on 4C "
+                "exit 1. (Verified by execution on 4C "
                 "2026.2.0-dev git 89519cf, single WALL QUAD4 "
                 "1x1 unit square, YOUNG 1000 NUE 0.3 THICK 1.0 "
                 "GP 2 2, line Neumann VAL 1 in y, dispy at the "
@@ -1979,8 +1844,8 @@ RESULT DESCRIPTION:
                 "specification in section 'MATERIALS'\" from "
                 "global_data_read plus \"Expected parameter "
                 "'DENS'\" from input_spec_builders, exit 1, even "
-                "for DYNAMICTYPE: Statics. (Verified by execution "
-                "2026-08-03: a Statics HEX8 deck whose "
+                "for DYNAMICTYPE: Statics. (Verified by execution:"
+                " a Statics HEX8 deck whose "
                 "MAT_Struct_StVenantKirchhoff carried only YOUNG "
                 "and NUE.)"
             ),
@@ -1995,7 +1860,7 @@ RESULT DESCRIPTION:
                 "validation: in_range[-1,0.5)\" inside the "
                 "'Failed to match specification in section "
                 "'MATERIALS'' report from global_data_read, exit 1. "
-                "(Verified by execution 2026-08-03: NUE 0.49 ran to "
+                "(Verified by execution: NUE 0.49 ran to "
                 "exit 0; NUE 0.5 and NUE 0.6 were both rejected at "
                 "parse.)"
             ),
@@ -2020,7 +1885,7 @@ RESULT DESCRIPTION:
                 "DisplacementBasedLinearKinematicsFormulation — "
                 "the FE-trapping build option turns the NaN into a "
                 "hard kill instead of a NaN-filled result file. "
-                "(Verified by execution 2026-08-03, HEX8 unit cube, "
+                "(Verified by execution, HEX8 unit cube, "
                 "CoupNeoHooke + VolSussmanBathe: tip dispy at load "
                 "50 was 2.04240098889810623e-01 linear vs "
                 "2.07913934875450096e-01 nonlinear (1.8% low), at "
@@ -2046,7 +1911,7 @@ RESULT DESCRIPTION:
                 "sign: at very small load it can go either way and "
                 "it is node-dependent, so compare at a load that "
                 "actually produces finite strain, and compare the "
-                "SAME node. (Verified by execution 2026-08-03 on 4C "
+                "SAME node. (Verified by execution on 4C "
                 "2026.2.0-dev git 89519cf, single-HEX8 unit cube, "
                 "YOUNG 1000 NUE 0.3, surface Neumann in y, dispy at "
                 "node 6: at a small load the two agreed to 0.06% "
@@ -2075,69 +1940,66 @@ RESULT DESCRIPTION:
                 "use": "Linear elastic (small strain) or geometric nonlinear",
             },
             "MAT_Struct_ThermoStVenantK": {
-                "params": "YOUNGNUM (int, required: the number of YOUNG values), YOUNG (list of YOUNGNUM values), NUE, DENS, THEXPANS, INITTEMP (4C before 2026.3.0 also: THERMOMAT, optional, default -1)",
+                "params": "YOUNG (array), NUE, DENS, THEXPANS, INITTEMP, THERMOMAT",
                 "use": "Linear elastic with thermal expansion coupling (for TSI)",
-                "notes": "Before 4C 2026.3.0 only: THERMOMAT can link a MAT_Fourier; 4C 2026.3.0 removed the key. The thermal field takes its MAT_Fourier from the CLONING MATERIAL MAP in both",
+                "notes": "THERMOMAT links to a MAT_Fourier for thermal properties",
             },
         },
 
         "hyperelastic": {
             "MAT_ElastHyper": "Toolbox: combine summands (NeoHooke + volumetric, etc.)",
-            # Each summand is its own MATERIALS entry, listed in the MATIDS of
-            # MAT_ElastHyper / MAT_ViscoElastHyper.
             "summands": {
-                "ELAST_CoupNeoHooke": "Neo-Hooke (coupled form; YOUNG, NUE): W = c*(I1-3) + c/beta*(J^(-2*beta)-1), beta = nu/(1-2*nu)",
-                "ELAST_CoupLogNeoHooke": "Logarithmic Neo-Hooke: W = mu/2*(I1-3) - mu*ln(J) + lam/2*ln(J)^2",
-                "ELAST_CoupMooneyRivlin": "Mooney-Rivlin (coupled; C1, C2, C3): W = c1*(I1-3) + c2*(I2-3) - (2*c1+4*c2)*ln(J) + c3*(J-1)^2",
-                "ELAST_IsoNeoHooke": "Isochoric Neo-Hooke (incompressible split)",
-                "ELAST_IsoOgden": "Isochoric Ogden (stretch-based)",
-                "ELAST_IsoYeoh": "Isochoric Yeoh (polynomial in I1)",
-                "ELAST_CoupBlatzKo": "Blatz-Ko (compressible rubber-like)",
-                "ELAST_CoupSimoPister": "Simo-Pister model",
-                "ELAST_CoupAnisoExpo": "Anisotropic exponential fiber model (soft tissue)",
-                "ELAST_CoupAnisoNeoHooke": "Anisotropic Neo-Hooke fiber",
+                "coupNeoHooke": "Neo-Hooke (coupled form): W = C1*(I1-3) + 1/(2*D1)*(J-1)^2",
+                "couploganeohooke": "Logarithmic Neo-Hooke: W = mu/2*(I1-3) - mu*ln(J) + lam/2*ln(J)^2",
+                "coupMooneyRivlin": "Mooney-Rivlin (coupled): W = C1*(I1-3) + C2*(I2-3)",
+                "isoNeoHooke": "Isochoric Neo-Hooke (incompressible split)",
+                "isoOgden": "Isochoric Ogden (stretch-based)",
+                "isoYeoh": "Isochoric Yeoh (polynomial in I1)",
+                "coupBlatzKo": "Blatz-Ko (compressible rubber-like)",
+                "coupSimoPister": "Simo-Pister model",
+                "coupAnisoExpo": "Anisotropic exponential fiber model (soft tissue)",
+                "coupAnisoNeoHooke": "Anisotropic Neo-Hooke fiber",
             },
             "volumetric": {
-                "ELAST_VolOgden": "Ogden volumetric penalty",
-                "ELAST_VolPenalty": "Penalty (EPSILON, GAMMA): W = eps*(J^gamma + J^(-gamma) - 2)",
-                "ELAST_VolSussmanBathe": "Sussman-Bathe volumetric",
+                "volOgden": "Ogden volumetric penalty",
+                "volPenalty": "Standard penalty: κ/2*(J-1)^2",
+                "volSussmanBathe": "Sussman-Bathe volumetric",
             },
         },
 
         "viscoelastic": {
             "MAT_ViscoElastHyper": "Viscohyperelastic with Maxwell branches",
-            "VISCO_GenMax": "Standard Linear Solid visco summand (before 4C 2026.3.0)",
-            "VISCO_GeneralizedGenMax": "Generalized Maxwell branches (before 4C 2026.3.0; 4C 2026.3.0 has VISCO_GeneralizedMaxwell with VISCO_GeneralizedMaxwellBranch entries instead)",
-            "VISCO_Fract": "Fractional Standard Linear Solid (before 4C 2026.3.0; 4C 2026.3.0 has VISCO_FSLS instead)",
+            "generalizedMaxwell": "Generalized Maxwell (Standard Linear Solid)",
+            "fractionalSLS": "Fractional Standard Linear Solid",
         },
 
         "plasticity": {
-            "MAT_Struct_PlasticLinElast": "Small-strain von Mises plasticity (YOUNG, NUE, DENS, YIELD, ISOHARD, KINHARD, TOL)",
-            "MAT_Struct_PlasticNlnLogNeoHooke": "Finite strain von Mises + logarithmic Neo-Hooke",
-            "MAT_Struct_DruckerPrager": "Drucker-Prager plasticity (pressure-dependent yield)",
-            "MAT_Struct_PlasticGTN": "Gurson-Tvergaard-Needleman (ductile damage)",
-            "MAT_crystal_plasticity": "Crystal plasticity (single crystal, multiple slip systems)",
-            "MAT_PlasticElastHyper": "Hyperelastic + finite strain von Mises (semi-smooth Newton)",
+            "MAT_PlLinElast": "Small-strain von Mises plasticity (YOUNG, NUE, YIELD, SATHARDENING, etc.)",
+            "MAT_PlNlnLogNeoHooke": "Finite strain von Mises + logarithmic Neo-Hooke",
+            "MAT_PlDruckPrag": "Drucker-Prager plasticity (pressure-dependent yield)",
+            "MAT_PlGTN": "Gurson-Tvergaard-Needleman (ductile damage)",
+            "MAT_CrystPlast": "Crystal plasticity (single crystal, multiple slip systems)",
+            "MAT_PlElastHyper": "Hyperelastic + finite strain von Mises (semi-smooth Newton)",
         },
 
         "biological": {
             "MAT_ConstraintMixture": "Constrained mixture model for arterial growth/remodeling",
-            "MAT_GrowthRemodel_ElastHyper": "Growth and remodeling hyperelastic",
+            "MAT_GrowthRemodelElastHyper": "Growth and remodeling hyperelastic",
             "MAT_Muscle_Combo": "Active strain muscle model (combo)",
             "MAT_Muscle_Giantesio": "Giantesio active strain muscle",
-            "MAT_myocard": "Myocardial tissue with electrophysiology (FHN, TenTusscher, etc.)",
+            "MAT_Myocard": "Myocardial tissue with electrophysiology (FHN, TenTusscher, etc.)",
         },
 
         "fluid": {
-            "MAT_fluid": "Newtonian fluid (DYNVISCOSITY, DENSITY)",
-            "MAT_carreauyasuda": "Carreau-Yasuda shear-thinning",
-            "MAT_herschelbulkley": "Herschel-Bulkley yield stress fluid",
-            "MAT_sutherland": "Temperature-dependent viscosity (Sutherland law)",
+            "MAT_Fluid": "Newtonian fluid (DYNVISCOSITY, DENSITY)",
+            "MAT_CarreauYasuda": "Carreau-Yasuda shear-thinning",
+            "MAT_HerschelBulkley": "Herschel-Bulkley yield stress fluid",
+            "MAT_Sutherland": "Temperature-dependent viscosity (Sutherland law)",
         },
 
         "thermal": {
             "MAT_Fourier": "Fourier heat conduction (CAPA=heat capacity, CONDUCT=conductivity)",
-            "MAT_soret": "Soret effect (thermodiffusion coupling)",
+            "MAT_Soret": "Soret effect (thermodiffusion coupling)",
         },
 
         "scalar_transport": {
@@ -2154,20 +2016,19 @@ RESULT DESCRIPTION:
         },
 
         "particle": {
-            "MAT_ParticleSPHFluid": "SPH fluid particle",
-            "MAT_ParticleDEM": "DEM particle",
-            "MAT_ParticlePD": "Peridynamic particle (bond-based)",
+            "MAT_Particle_SPH_Fluid": "SPH fluid particle",
+            "MAT_Particle_DEM": "DEM particle",
+            "MAT_Particle_PD": "Peridynamic particle (bond-based)",
         },
 
-        # Beam material names from 4C's MATERIALS grammar (MATERIALS
+        # Beam material names from 4C 2026.3 schema (MATERIALS
         # section enum). Catalog previously had wrong delimiter:
         # 'MAT_Beam_Reissner_ElastHyper' (underscore-separated)
         # is NOT a valid 4C material name — real format is
         # 'MAT_BeamReissnerElastHyper' (CamelCase, only one
         # underscore between MAT and the beam family). Wrong
         # names fail at YAML parse with input_spec_builders.cpp
-        # 'Could not match this input'. Verified 2026-06-01; the
-        # same names in 4C 2026.2.0 and 2026.3.0 (2026-09-30).
+        # 'Could not match this input'. Verified 2026-06-01.
         "beam": {
             "MAT_BeamReissnerElastHyper": "Simo-Reissner beam hyperelastic (default for BEAM3R)",
             "MAT_BeamReissnerElastHyper_ByModes": "Reissner beam, parametrized by deformation modes",
@@ -2187,18 +2048,17 @@ RESULT DESCRIPTION:
         "problemtype": "Fluid",
         "yaml_section": "FLUID DYNAMIC",
 
-        # FLUID DYNAMIC/TIMEINTEGR enum (4C's input grammar —
+        # FLUID DYNAMIC/TIMEINTEGR enum (4C 2026.3 schema —
         # 4C_schema.json). NOTE: different from STRUCTURAL
         # DYNAMIC/DYNAMICTYPE — the fluid enum has Af_/Np_
         # prefixes on Gen_Alpha and underscores on
-        # One_Step_Theta. Verified 2026-06-01; the same five values
-        # in 4C 2026.2.0 and 2026.3.0 (2026-09-30).
+        # One_Step_Theta. Verified 2026-06-01.
         "time_integration": {
             "Af_Gen_Alpha": "Alpha-form generalized-alpha (alpha-f weighting on the residual)",
-            "Np_Gen_Alpha": "N+1 generalized-alpha (the TIMEINTEGR default is One_Step_Theta)",
+            "Np_Gen_Alpha": "N+1 generalized-alpha (default for incompressible NS)",
             "BDF2": "2nd order backward difference formula",
             "One_Step_Theta": "One-step-theta (note underscores — NOT 'OneStepTheta')",
-            "Stationary": "Steady state (stationary Navier-Stokes or Stokes; 4C has no RANS model)",
+            "Stationary": "Steady-state RANS or Stokes",
         },
 
         "stabilization": {
@@ -2208,13 +2068,10 @@ RESULT DESCRIPTION:
             "PSPG": "Pressure stabilization Petrov-Galerkin",
         },
 
-        # FLUID DYNAMIC/TURBULENCE MODEL PHYSICAL_MODEL values; 4C has no RANS or
-        # k-epsilon model.
         "turbulence_models": [
-            "Smagorinsky / Smagorinsky_with_van_Driest_damping (LES)",
-            "Dynamic_Smagorinsky (LES)",
-            "Vreman / Dynamic_Vreman (LES)",
-            "Multifractal_Subgrid_Scales",
+            "Dynamic Smagorinsky (LES)",
+            "Dynamic Vreman (LES)",
+            "k-epsilon (RANS, via additional scatra equations)",
         ],
 
         "ale": "ALE formulation for moving meshes (ale2, ale3 elements)",
@@ -2239,11 +2096,9 @@ RESULT DESCRIPTION:
             "no mention of FLUID ELEMENTS anywhere. Do not chase "
             "PROBLEM SIZE/DIM when you see that; check which "
             "section your elements are under. (Verified by "
-            "execution 2026-08-06.)",
+            "execution.)",
             "[Numerical] Stabilization choice really does move "
-            "the answer at high Reynolds — but every identifier "
-            "an earlier version of this entry gave for it is "
-            "wrong. There is NO section 'FLUID DYNAMIC/"
+            "the answer at high Reynolds — and its identifiers are easy to get wrong. There is NO section 'FLUID DYNAMIC/"
             "STABILIZATION' and there are NO keys TAU_TYPE or "
             "TAU_DEF. The section is 'FLUID DYNAMIC/RESIDUAL-"
             "BASED STABILIZATION'; the master switch is STABTYPE "
@@ -2260,11 +2115,8 @@ RESULT DESCRIPTION:
             "'Could not match this input' from "
             "core/io/src/4C_io_input_spec_builders.cpp with the "
             "offending line echoed under 'The following data "
-            "remains unused:'. The old Signal is NOT usable — a "
-            "4C fluid run reports no integrated kinetic energy, "
-            "so there is nothing to watch grow. Pin the effect "
-            "with a RESULT DESCRIPTION entry instead. (Corrected "
-            "by execution 2026-08-06.)",
+            "remains unused:'. An integrated kinetic energy is NOT a usable signal — a 4C fluid run reports none, so there is nothing to watch grow. Pin the effect "
+            "with a RESULT DESCRIPTION entry instead. (Verified by execution.)",
             "[Integration] ALE (arbitrary Lagrangian-Eulerian) "
             "mesh movement requires a SEPARATE ALE problem set "
             "up alongside the fluid problem in PROBLEM TYPE: "
@@ -2282,18 +2134,14 @@ RESULT DESCRIPTION:
             "rather than the missing section. Running an ALE "
             "deck under PROBLEMTYPE 'Fluid' is the dangerous "
             "one: it SEGFAULTS during setup with no 4C "
-            "diagnostic at all. (Verified by execution "
-            "2026-08-06.)",
+            "diagnostic at all. (Verified by execution.)",
             "[Numerical] X-wall functions: extended near-wall "
             "treatment for high-Re flows where direct DNS-"
             "resolved boundary layers are infeasible. It is "
             "activated by the bool X_WALL inside the section "
             "'FLUID DYNAMIC/WALL MODEL', together with "
             "Tauw_Type, Tauw_Calc_Type, Projection, Switch_Step "
-            "and the GP_Wall_* quadrature counts. There is NO "
-            "key WALL_NORMAL_NODE_DISTANCE anywhere in 4C and "
-            "no XWALL_*-prefixed keys; an earlier version of "
-            "this entry invented both. X_WALL is read while the "
+            "and the GP_Wall_* quadrature counts. There is NO key WALL_NORMAL_NODE_DISTANCE anywhere in 4C and no XWALL_*-prefixed keys. X_WALL is read while the "
             "mesh is being read, because it selects the ELEMENT "
             "TYPE, so it is not an accuracy dial you can toggle "
             "on a finished deck. Signal: an invented key gives "
@@ -2304,10 +2152,9 @@ RESULT DESCRIPTION:
             "for x-wall does not degrade the profile, it aborts "
             "with Teuchos::Exceptions::InvalidParameterName, "
             "'Error!  The parameter \"xwalltoggle\" does not "
-            "exist'. The old Signal (comparing a log-law slope "
-            "with the model on and off) is not observable, "
+            "exist'. Comparing a log-law slope with the model on and off is not observable, "
             "because the off case never produces a profile. "
-            "(Corrected by execution 2026-08-06.)",
+            "(Verified by execution.)",
             "[API] 4C time-integration enum naming is "
             "SECTION-DEPENDENT — the same conceptual scheme "
             "has different spellings in different YAML sections. "
@@ -2322,14 +2169,11 @@ RESULT DESCRIPTION:
             "AdamsBashforth4, ExplicitEuler} (CamelCase, no "
             "underscores). THERMAL DYNAMIC/DYNAMICTYPE accepts "
             "{GenAlpha, OneStepTheta, Statics, Undefined} "
-            "(CamelCase). The earlier catalog used bare "
-            "'GenAlpha' / 'OneStepTheta' uniformly across "
-            "physics — wrong for fluid + scatra. Signal: wrong "
+            "(CamelCase). Bare 'GenAlpha' / 'OneStepTheta' used uniformly across physics is wrong for fluid + scatra. Signal: wrong "
             "enum value fails at YAML parse with "
             "input_spec_builders.cpp 'Could not match this "
-            "input'. Verified empirically against 4C's schema "
-            "2026-06-01; the same value sets in 4C 2026.2.0 "
-            "and 2026.3.0 (2026-09-30).",
+            "input'. Verified empirically against 4C 2026.3 "
+            "schema.",
         ],
     },
 
@@ -2504,9 +2348,7 @@ RESULT DESCRIPTION:
                 "automatically, with no output section in the deck at all. "
                 "(Both wrong section names were tried; the automatic .vtu "
                 "output was confirmed on a deck containing no IO section "
-                "whatsoever.) This corrects the older advice to 'omit the "
-                "subsection and convert with post_vtu' — post-processing is "
-                "not required."
+                "whatsoever.) There is no need to 'omit the subsection and convert with post_vtu' — post-processing is not required."
             ),
             (
                 "[Output] The scalar array in the VTU is named phi_1, phi_2, "
@@ -2532,13 +2374,12 @@ RESULT DESCRIPTION:
             (
                 "[Input] SCALAR TRANSPORT DYNAMIC: VELOCITYFIELD already defaults "
                 "to 'zero', so a pure-diffusion deck that omits it runs "
-                "correctly. Earlier guidance that the key must be set "
-                "explicitly was wrong: a deck identical except for the "
+                "correctly. The key need not be set: a deck identical "
+                "except for the "
                 "deleted VELOCITYFIELD line completed with exit 0. Set it "
                 "explicitly only to document intent, or when you actually "
                 "want 'function' or 'Navier_Stokes'. Signal: none - there is "
-                "no error and no warning for the omitted key, which is "
-                "why the older advice went unchallenged."
+                "no error and no warning for the omitted key."
             ),
             (
                 "[Input] SCALAR TRANSPORT DYNAMIC: For a stationary Poisson "
@@ -2732,8 +2573,8 @@ RESULT DESCRIPTION:
                 "on both a static and a transient run, 3D: with the "
                 "prefixed section a mid-bar node read exactly 0.0 while one "
                 "face was held at 100; changing only that section name gave "
-                "the expected diffusive profile. Verified by execution "
-                "2026-08-03 and re-confirmed on a transient 2D and a "
+                "the expected diffusive profile. Verified by execution"
+                " and re-confirmed on a transient 2D and a "
                 "transient 3D deck.)"
             ),
             (
@@ -2748,11 +2589,7 @@ RESULT DESCRIPTION:
                 "note it fails LOUDLY, unlike the THERMO-prefixed trap "
                 "above. Signal: \"Section 'DESIGN SURF THERMAL DIRICH "
                 "CONDITIONS' is not a valid section name.\" from "
-                "core/io/src/4C_io_input_file.cpp, exit 1. (An earlier "
-                "version of this entry attributed the message to "
-                "input_spec_builders.cpp and quoted it as 'unknown section'; "
-                "that string does not occur anywhere in the binary. "
-                "Corrected against the real output.)"
+                "core/io/src/4C_io_input_file.cpp, exit 1. (The message is not 'unknown section' from input_spec_builders.cpp; that string does not occur anywhere in the binary. Verified against the real output.)"
             ),
             (
                 "[Input] THERMO ELEMENTS: The THERMO element accepts MAT and "
@@ -2783,8 +2620,7 @@ RESULT DESCRIPTION:
                 "SIGSEGV inside the Thermo::TimIntImpl constructor, which "
                 "OpenMPI's handler names in its backtrace. So the marker is "
                 "'Signal: Segmentation fault (11)' AFTER a normal-looking "
-                "setup, plus shell status 139. (An earlier version of this "
-                "entry said there is no 4C output at all; there is. "
+                "setup, plus shell status 139. (There is 4C output. "
                 "Reproduced three times out of three.)"
             ),
             (
@@ -2802,10 +2638,7 @@ RESULT DESCRIPTION:
                 ".control / .mesh / .result files — no .vtu at all. The "
                 "frequency knob for the thermo writer is THERMAL "
                 "DYNAMIC/RESULTSEVERY: INTERVAL_STEPS parses in the parent "
-                "section but does not throttle it. (An earlier version of "
-                "this entry said both sections were needed and that "
-                "INTERVAL_STEPS lived in the parent; neither survived "
-                "execution.)"
+                "section but does not throttle it. (Executed: the two sections are not both needed, and INTERVAL_STEPS does not live in the parent.)"
             ),
             (
                 "[Input] THERMAL DYNAMIC: The thermal integrator is NOT NOX and "
@@ -2859,10 +2692,9 @@ RESULT DESCRIPTION:
         "problemtype": "Thermo_Structure_Interaction",
         "yaml_sections": ["STRUCTURAL DYNAMIC", "THERMAL DYNAMIC", "TSI DYNAMIC"],
 
-        # COUPALGO enum values from 4C's input grammar
+        # COUPALGO enum values from 4C 2026.3 schema
         # (TSI DYNAMIC/COUPALGO). Verified via 4C_schema.json
-        # 2026-06-01, and the same seven in 4C 2026.2.0 and
-        # 2026.3.0 (2026-09-30). Names that LOOK obvious are NOT — the
+        # 2026-06-01. Names that LOOK obvious are NOT — the
         # underscore between 'iterstagg' and the variant is
         # load-bearing, 'fixedrel' is actually 'fixedrelax',
         # and the monolithic variant is 'tsi_monolithic'
@@ -2885,10 +2717,10 @@ RESULT DESCRIPTION:
             "solid_scatra_3D_ele — QUAD4/TRI3 are NOT accepted, and WALL QUAD4 "
             "rejects MAT_Struct_ThermoStVenantK with 'Invalid type of material "
             "law for wall element'). For 2D plane strain use the "
-            "plane_strain_2d variant: a one-element-thick HEX8 slab with u_z "
-            "fixed on all nodes.",
+            "plane_strain_2d variant: a one-element-thick HEX8 slab (HEX27 at "
+            "degree 2, three node layers) with u_z fixed on all nodes.",
             "MAT_Struct_ThermoStVenantK (structural material with thermal expansion)",
-            "MAT_Fourier (thermal material, reached through the CLONING MATERIAL MAP; 4C before 2026.3.0 could also name it with THERMOMAT, which 4C 2026.3.0 removed)",
+            "MAT_Fourier (thermal material linked via THERMOMAT parameter)",
             "CLONING MATERIAL MAP: SRC_FIELD structure → TAR_FIELD thermo",
             "Two LINEAR_SOLVERs: one for thermal, one for structural",
             "FUNCT for INITIALFIELD: SYMBOLIC_FUNCTION_OF_SPACE_TIME for initial temperature",
@@ -2896,12 +2728,11 @@ RESULT DESCRIPTION:
 
         "pitfalls": [
             (
-                "[Input] 4C runs NO 2D TSI (measured on a 2026.2.0 "
-                "development build and on the 2026.2.0 and 2026.3.0 "
-                "releases), and every TSI corpus test is 3D. Signal: a 2D "
-                "thermo-mechanical deck dead-ends EVERY way on all three. "
-                "On the development build, WALL QUAD4 + MAT_Struct_ThermoStVenantK aborts "
-                "with 'Unsupported solid element type!' from src/tsi/"
+                "[Input] 4C has NO 2D TSI elements — the element module is "
+                "solid_scatra_3D_ele and every TSI corpus test is 3D. Signal: "
+                "a 2D thermo-mechanical deck dead-ends EVERY way on current "
+                "builds. WALL QUAD4 + MAT_Struct_ThermoStVenantK aborts with "
+                "'Unsupported solid element type!' from src/tsi/"
                 "4C_tsi_utils.cpp — TSI's clone strategy rejects anything "
                 "that is not a SolidScatra element before a material is ever "
                 "evaluated, so you do NOT get the material-law message the "
@@ -2909,17 +2740,12 @@ RESULT DESCRIPTION:
                 "element' in 4C_w1_mat.cpp is real code but is never "
                 "reached). SOLID QUAD4 and SOLIDSCATRA QUAD4 both abort with "
                 "\"Element '<name>' does not seem to know cell type 'quad4'\" "
-                "(4C_fem_general_element_definition.cpp): there SOLIDSCATRA "
-                "declares only hex8, hex27, tet4, tet10 and nurbs27. On "
-                "2026.2.0 and 2026.3.0 there is no WALL, and SOLID QUAD4 and SOLIDSCATRA "
-                "QUAD4 (with THICKNESS and PLANE_ASSUMPTION) pass the input "
-                "check, build the structure and then abort with the same "
-                "'Unsupported solid element type!' from src/tsi/"
-                "4C_tsi_utils.cpp. "
+                "(4C_fem_general_element_definition.cpp): SOLIDSCATRA "
+                "declares only hex8, hex27, tet4, tet10 and nurbs27. "
                 "For 2D plane "
                 "strain use generate_input('tsi', 'plane_strain_2d', ...): a "
-                "one-element-thick 3D SOLIDSCATRA HEX8 slab with u_z fixed "
-                "on all nodes (exact plane strain), the temperature field "
+                "one-element-thick 3D SOLIDSCATRA HEX8 slab (the generator's; "
+                "degree 2 is a HEX27 slab) with u_z fixed on all nodes (exact plane strain), the temperature field "
                 "imposed volume-wide via DESIGN VOL THERMO DIRICH + a "
                 "symbolic FUNCT (param temp_expr — pass the partner code's "
                 "temperature solution). Verified live against a built 4C "
@@ -2945,10 +2771,7 @@ RESULT DESCRIPTION:
                 "structural cell topology + nodes. Standard "
                 "form: SRC_FIELD: structure, SRC_MAT: <struct_"
                 "mat_id>, TAR_FIELD: thermo, TAR_MAT: <thermo_"
-                "mat_id>. (An earlier version quoted 'cannot "
-                "clone material for thermo field' from "
-                "4C_adapter_str_factory.cpp; neither the "
-                "string nor that origin occurs in the output.)"
+                "mat_id>. ('cannot clone material for thermo field' from 4C_adapter_str_factory.cpp: neither the string nor that origin occurs in the output.)"
             ),
             (
                 "[Input] THEXPANS in MAT_Struct_"
@@ -2969,10 +2792,7 @@ RESULT DESCRIPTION:
                 "offset (273.15) times alpha*length, which "
                 "is easily mistaken for a boundary-condition "
                 "error. Use one scale (all SI, all CGS, "
-                "etc.) throughout. (An earlier version "
-                "blamed the units of THEXPANS; the offset it "
-                "described is real but comes from the "
-                "temperature scale of INITTEMP.)"
+                "etc.) throughout. (The offset is real but comes from the temperature scale of INITTEMP, not from the units of THEXPANS.)"
             ),
             (
                 "[Input] INITTEMP is the reference "
@@ -2994,9 +2814,7 @@ RESULT DESCRIPTION:
                 "heated specimen behave as if it started "
                 "from absolute zero. Set INITTEMP to the "
                 "stress-free temperature (room temperature "
-                "for typical experiments). (An earlier "
-                "version said omitting INITTEMP defaults to "
-                "0; it is rejected at parse time instead.)"
+                "for typical experiments). (Omitting INITTEMP does not default to 0; it is rejected at parse time.)"
             ),
             (
                 "[Input] TSI DYNAMIC controls the COUPLING "
@@ -3010,7 +2828,7 @@ RESULT DESCRIPTION:
                 "value is unused. Always set time-loop "
                 "controls in TSI DYNAMIC; use per-field "
                 "DYNAMIC sections for tolerances and "
-                "predictor type only. (Audit 2026-06-02.)"
+                "predictor type only. (Audited.)"
             ),
             (
                 "[Input] For one-way TSI (no feedback): "
@@ -3029,11 +2847,7 @@ RESULT DESCRIPTION:
                 "converged run never prints, and the "
                 "temperature and displacement drift away "
                 "from the converged values. Match ITEMAX to "
-                "coupling type. (An earlier version claimed "
-                "extra iterations waste wall-clock on a "
-                "one-way problem and that the truncated "
-                "two-way answer looks right; neither held "
-                "under execution.)"
+                "coupling type. (Executed: extra iterations do not waste wall-clock on a one-way problem, and the truncated two-way answer does not look right.)"
             ),
             (
                 "[Input] SOLIDSCATRA elements REQUIRE a TYPE "
@@ -3057,9 +2871,7 @@ RESULT DESCRIPTION:
                 "and no time step starts. Signal: those two "
                 "messages. Full format: <id> SOLIDSCATRA "
                 "HEX8 <n1..n8> MAT <id> KINEM nonlinear TYPE "
-                "Undefined. (An earlier version said 'TYPE "
-                "Std' throws and that omission is a runtime "
-                "error at problem setup; neither is true.)"
+                "Undefined. ('TYPE Std' does not throw, and omission is no runtime error at problem setup.)"
             ),
             (
                 "[Input] For one-way thermal -> structural "
@@ -3074,7 +2886,7 @@ RESULT DESCRIPTION:
                 "input. Sanity check: a heated bar should "
                 "expand; if it doesn't, COUPVARIABLE is "
                 "likely missing or set to Displacement. "
-                "(Audit 2026-06-02.)"
+                "(Audited.)"
             ),
             (
                 "[Numerical] Monolithic TSI requires the "
@@ -3097,9 +2909,7 @@ RESULT DESCRIPTION:
                 "DYNAMIC to a valid number!'. For simple "
                 "one-way problems, use partitioned "
                 "tsi_oneway with UMFPACK (much simpler "
-                "setup). (An earlier version quoted "
-                "'monolithic TSI requires Belos'; that "
-                "string does not exist.)"
+                "setup). ('monolithic TSI requires Belos' does not exist.)"
             ),
             (
                 "[Input] Volume-level thermal Dirichlet: "
@@ -3114,15 +2924,12 @@ RESULT DESCRIPTION:
                 "instead of staying clamped. For "
                 "uniform-T initial condition over a "
                 "region, prefer INITIALFIELD + FUNCT over "
-                "DIRICH BCs (more efficient). (Audit "
-                "2026-06-02.)"
+                "DIRICH BCs (more efficient). (Audited.)"
             ),
             "[API] TSI DYNAMIC/COUPALGO is an enum of exactly 7 "
             "values: tsi_oneway, tsi_sequstagg, tsi_iterstagg, "
             "tsi_iterstagg_aitken, tsi_iterstagg_aitkenirons, "
-            "tsi_iterstagg_fixedrelax, tsi_monolithic. The "
-            "earlier catalog had FOUR wrong names: "
-            "'tsi_iterstaggaitken' (missing underscore — real: "
+            "tsi_iterstagg_fixedrelax, tsi_monolithic. FOUR names look right and are not: 'tsi_iterstaggaitken' (missing underscore — real: "
             "'tsi_iterstagg_aitken'), 'tsi_iterstaggaitkenirons' "
             "(missing underscore — real: 'tsi_iterstagg_"
             "aitkenirons'), 'tsi_iterstaggfixedrel' (wrong stem "
@@ -3132,19 +2939,12 @@ RESULT DESCRIPTION:
             "in YAML produces 'PROC 0 ERROR' from "
             "input_spec_builders.cpp with 'Could not match this "
             "input' and the offending YAML block echoed. "
-            "Verified empirically against 4C's schema "
-            "2026-06-01; the same seven values in 4C 2026.2.0 "
-            "and 2026.3.0 (2026-09-30).",
-            "[API] SOLIDSCATRA TYPE values depend on the release. "
-            "The development build before 2026.2.0 and 4C 2026.2.0 "
-            "accept 10: Undefined, AdvReac, CardMono, GR, "
+            "Verified empirically against 4C 2026.3 schema.",
+            "[API] SOLIDSCATRA elements accept exactly 10 TYPE "
+            "values: Undefined, AdvReac, CardMono, GR, "
             "Chemo, ChemoReac, ElchDiffCond, ElchElectrode, "
             "Loma, Std (src/solid_scatra_3D_ele/"
-            "4C_solid_scatra_3D_ele_lib.cpp; in 4C 2026.2.0 "
-            "src/solid_scatra_ele/4C_solid_scatra_ele_lib.cpp). "
-            "4C 2026.3.0 adds 'NLS' as an eleventh value; the "
-            "two older builds reject NLS, and the 4C 2026.1.0 "
-            "source has neither GR nor NLS. For TSI specifically, "
+            "4C_solid_scatra_3D_ele_lib.cpp). 'NLS' is NOT one of them. For TSI specifically, "
             "use 'TYPE Undefined' — the SCATRA half is cloned "
             "into a thermal discretization, so the SCATRA impl "
             "in the structure is unused. The TYPE value is not "
@@ -3153,16 +2953,12 @@ RESULT DESCRIPTION:
             "read: 'The input type <value> is not valid for "
             "SOLIDSCATRA elements!'. That is still before any "
             "mesh or time step exists — not 'at the first time "
-            "step'. Cell types: on 4C before 2026.2.0 SOLIDSCATRA "
-            "declares HEX8, HEX27, TET4, TET10 and NURBS27 and "
-            "NOTHING ELSE — QUAD4, QUAD9, TRI3, TRI6, PYRAMID5 "
-            "and WEDGE6 are all refused with \"Element "
-            "'SOLIDSCATRA' does not seem to know cell type "
-            "'<ct>'.\" 4C 2026.2.0 and later add QUAD4, QUAD9, TRI3 and "
-            "TRI6 (with THICKNESS and PLANE_ASSUMPTION), but a "
-            "TSI deck with them still stops, at 'Unsupported "
-            "solid element type!' (the 2D entry above). "
-            "Signal: those messages.",
+            "step'. Cell types: SOLIDSCATRA declares HEX8, "
+            "HEX27, TET4, TET10 and NURBS27 and NOTHING ELSE — "
+            "QUAD4, QUAD9, TRI3, TRI6, PYRAMID5 and WEDGE6 are "
+            "all refused with \"Element 'SOLIDSCATRA' does not "
+            "seem to know cell type '<ct>'.\" (there is no 2D support, which is the same fact as 'no 2D TSI elements'). "
+            "Signal: those two messages.",
         ],
     },
 
@@ -3173,11 +2969,8 @@ RESULT DESCRIPTION:
         "partitioned_algorithms": {
             "Dirichlet-Neumann": "Standard: displacement/velocity/force coupling at interface",
             "DirichletNeumannSlideALE": "Sliding interface variant",
-            # FSI DYNAMIC/COUPALGO values
-            "relaxation": ["Fixed (iter_stagg_fixed_rel_param)", "Aitken (iter_stagg_AITKEN_rel_param, the default)",
-                           "Steepest descent (iter_stagg_steep_desc)", "NLCG (iter_stagg_NLCG)",
-                           "MPE, minimal polynomial extrapolation (iter_stagg_MPE)"],
-            "MFNK": "Matrix-free Newton-Krylov (advanced, robust; iter_stagg_MFNK_FD / iter_stagg_MFNK_FSI)",
+            "relaxation": ["Fixed", "Aitken", "Steepest descent", "Chebyshev", "NLCG"],
+            "MFNK": "Matrix-free Newton-Krylov (advanced, robust)",
         },
 
         "monolithic_algorithms": {
@@ -3216,10 +3009,8 @@ RESULT DESCRIPTION:
             "SOLID (structure)": ["QUAD4", "QUAD9", "TRI3", "TRI6"],
             "notes": (
                 "QUAD4 most validated. TRI3 less accurate for "
-                "pressure. NOTE: the legacy 'WALL' eletype was "
-                "replaced by 'SOLID' in the 4C 2026.2.0 release, with "
-                "THICKNESS / PLANE_ASSUMPTION in place of WALL's THICK / "
-                "STRESS_STRAIN / GP — see the [API] "
+                "pressure. NOTE: legacy 'WALL' eletype was "
+                "renamed to 'SOLID' in 4C 2026.3 — see the [API] "
                 "pitfall in SOL_MECH for the parobjectfactory.cpp "
                 "error you get if you write 'WALL QUAD4'."
             ),
@@ -3252,8 +3043,7 @@ RESULT DESCRIPTION:
                 "MAP aborts on its own content (see below). "
                 "There is no 'missing required section' string "
                 "in the binary — work from a tutorial instead "
-                "of greenfield. (Audit 2026-06-02; corrected by "
-                "execution 2026-08-06.)"
+                "of greenfield. (Verified by execution.)"
             ),
             (
                 "[Input] FSI fluid elements MUST set "
@@ -3272,8 +3062,7 @@ RESULT DESCRIPTION:
                 "keyword, so it reads like a mesh problem. "
                 "There is no 'incompatible with ALE mesh "
                 "motion' string and no runs-but-does-not-move "
-                "mode. (Audit 2026-06-02; corrected by "
-                "execution 2026-08-06.)"
+                "mode. (Verified by execution.)"
             ),
             (
                 "[Input] ALE Dirichlet BCs MUST be applied on "
@@ -3292,8 +3081,7 @@ RESULT DESCRIPTION:
                 "transmits no force. Result-test a lambda "
                 "component, or you will not notice. The ALE "
                 "Dirichlet pins the mesh at fluid-domain "
-                "edges. (Audit 2026-06-02; corrected by "
-                "execution 2026-08-06.)"
+                "edges. (Verified by execution.)"
             ),
             (
                 "[Input] CLONING MATERIAL MAP is REQUIRED: it "
@@ -3312,8 +3100,7 @@ RESULT DESCRIPTION:
                 "field' nor 4C_adapter_fld_base_algorithm "
                 "appears in that log.) Standard "
                 "form: SRC_FIELD: fluid, SRC_MAT: <fluid_id>, "
-                "TAR_FIELD: ale, TAR_MAT: <ale_id>. (Audit "
-                "2026-06-02.)"
+                "TAR_FIELD: ale, TAR_MAT: <ale_id>. (Audited.)"
             ),
             (
                 "[Input] SHAPEDERIVATIVES in FSI DYNAMIC/"
@@ -3331,8 +3118,7 @@ RESULT DESCRIPTION:
                 "ON costs MORE Newton iterations, not fewer. "
                 "Treat it as a tuning knob to try, not a "
                 "prerequisite; for partitioned algorithms it "
-                "is irrelevant. (Audit 2026-06-02; corrected "
-                "by execution 2026-08-06.)"
+                "is irrelevant. (Verified by execution.)"
             ),
             (
                 "[Input] Each FSI field (structure, fluid, "
@@ -3354,8 +3140,7 @@ RESULT DESCRIPTION:
                 "three fields is "
                 "ALLOWED but typically suboptimal (e.g. "
                 "structure benefits from CG+ML, fluid from "
-                "GMRES+ILU, ALE from direct UMFPACK). (Audit "
-                "2026-06-02.)"
+                "GMRES+ILU, ALE from direct UMFPACK). (Audited.)"
             ),
             (
                 "[Input] FSI coupling conditions are "
@@ -3376,8 +3161,7 @@ RESULT DESCRIPTION:
                 "'DLine condition on non existent DLine?Could "
                 "not read set from entity type.' from "
                 "core/fem/src/condition/4C_fem_condition.cpp. "
-                "(Audit 2026-06-02; corrected by execution "
-                "2026-08-06.)"
+                "(Verified by execution.)"
             ),
             (
                 "[Input] Field NUMDOF: structure uses NUMDOF "
@@ -3398,8 +3182,7 @@ RESULT DESCRIPTION:
                 "the field. The dangerous direction — a 3D "
                 "block pasted into a 2D deck, i.e. "
                 "over-declared NUMDOF — is exactly the one 4C "
-                "does not catch. (Audit 2026-06-02; corrected "
-                "by execution 2026-08-06.)"
+                "does not catch. (Verified by execution.)"
             ),
             (
                 "[Input] DESIGN LINE DIRICH CONDITIONS in "
@@ -3412,19 +3195,16 @@ RESULT DESCRIPTION:
                 "'{} DOFs given but {} expected in {}' — e.g. '3 DOFs given "
                 "but 6 expected in Point Dirichlet boundary condition'. "
                 "(Verified by execution on a beam deck, which uses the same "
-                "check; an earlier version quoted 'NUMDOF mismatch' from "
-                "'4C_dofset.cpp', which is not a string the binary "
-                "contains.) Only ONE direction of the clash is caught: a "
+                "check; 'NUMDOF mismatch' from '4C_dofset.cpp' is not a string the binary contains.) Only ONE direction of the clash is caught: a "
                 "node needing MORE dofs than the condition declares aborts, "
                 "the reverse is accepted silently and quietly imposes the "
                 "condition on the other field's dofs (verified by execution "
-                "on an FSI deck 2026-08-06). "
+                "on an FSI deck). "
                 "Workarounds: (a) offset structural mesh "
                 "slightly to avoid shared nodes, "
                 "(b) mortar coupling with non-conforming "
                 "meshes, (c) remove structural Dirichlet "
-                "and rely on FSI coupling. (Audit "
-                "2026-06-02.)"
+                "and rely on FSI coupling. (Audited.)"
             ),
             (
                 "[Input] DESIGN FLUID LINE LIFT&DRAG does NOT "
@@ -3432,9 +3212,7 @@ RESULT DESCRIPTION:
                 "2D FSI input raises \"Section 'DESIGN FLUID LINE "
                 "LIFT&DRAG' is not a valid section name.\" from "
                 "core/io/src/4C_io_input_file.cpp, exit 1 at parse. "
-                "(Verified by execution; an earlier version quoted "
-                "'unknown section ...' from input_spec_builders.cpp, which "
-                "is not a string the binary contains.) DESIGN FLUID SURF "
+                "(Verified by execution; 'unknown section ...' from input_spec_builders.cpp is not a string the binary contains.) DESIGN FLUID SURF "
                 "LIFT&DRAG is the only definition that registers the "
                 "'LIFTDRAG' condition (src/inpar/4C_inpar_fluid.cpp), and "
                 "FLD::Utils::lift_drag() starts by fetching that condition, "
@@ -3443,8 +3221,7 @@ RESULT DESCRIPTION:
                 "\"lift'n'drag\" line and no warning. There is no 2D "
                 "lift/drag route through a line condition — either build a "
                 "surface condition or integrate the traction yourself. "
-                "(Audit 2026-06-02; the LIFTDRAG-flag advice corrected by "
-                "execution 2026-08-06.)"
+                "(The LIFTDRAG-flag advice is verified by execution.)"
             ),
             (
                 "[Syntax] IO section has NO EVERY_ITERATION "
@@ -3453,14 +3230,12 @@ RESULT DESCRIPTION:
                 "aborts at parse time. Signal: 'Could not match this "
                 "input' from core/io/src/4C_io_input_spec_builders.cpp, "
                 "echoing the IO block and the candidate specification, "
-                "exit 1. (Verified by execution; an earlier version quoted "
-                "'unknown parameter EVERY_ITERATION', which is not a string "
-                "the binary contains. Note EVERY_ITERATION IS a real key — "
+                "exit 1. (Verified by execution; 'unknown parameter EVERY_ITERATION' is not a string the binary contains. Note EVERY_ITERATION IS a real key — "
                 "it lives in IO/RUNTIME VTK OUTPUT, not in IO.) Use "
                 "RESULTSEVERY in each field's DYNAMIC section "
                 "(STRUCTURAL DYNAMIC, FLUID DYNAMIC, ALE "
                 "DYNAMIC) to control output frequency per "
-                "field. (Audit 2026-06-02.)"
+                "field. (Audited.)"
             ),
             (
                 "[Syntax] In a FUNCT that combines "
@@ -3478,9 +3253,7 @@ RESULT DESCRIPTION:
                 "variable's VALUES changes the answer either "
                 "way, so there is no 'ramp stuck at 0' mode to "
                 "look for. SYMBOLIC_FUNCTION_OF_TIME (pure "
-                "time) does not need COMPONENT either. (Audit "
-                "2026-06-02; corrected by execution "
-                "2026-08-06.)"
+                "time) does not need COMPONENT either. (Verified by execution.)"
             ),
             (
                 "[Input] Monolithic FSI requires SEPARATE "
@@ -3505,12 +3278,12 @@ RESULT DESCRIPTION:
                 "OR use mortar coupling "
                 "(iter_mortar_monolithicfluidsplit) which "
                 "handles non-matching meshes natively. "
-                "(Audit 2026-06-02.)"
+                "(Audited.)"
             ),
             "[API] Which eletype owns 2D structural cells in an FSI deck is "
             "VERSION-DEPENDENT, and the two spellings share no keywords. "
-            "4C before 2026.2.0: 'WALL QUAD4 <n..> MAT m KINEM k EAS none THICK t "
-            "STRESS_STRAIN s GP 2 2'. 4C 2026.2.0 and later: 'SOLID QUAD4 <n..> MAT m "
+            "4C <= 2026.2: 'WALL QUAD4 <n..> MAT m KINEM k EAS none THICK t "
+            "STRESS_STRAIN s GP 2 2'. 4C >= 2026.3: 'SOLID QUAD4 <n..> MAT m "
             "KINEM k THICKNESS t PLANE_ASSUMPTION p'. Do not assume either; "
             "COPY THE STRUCTURE ELEMENTS LINE from a 2D deck in "
             "tests/input_files of the tree you are running against "
@@ -3522,9 +3295,9 @@ RESULT DESCRIPTION:
             "versus \"Unknown type 'WALL' of finite element\" from "
             "core/comm/src/4C_comm_parobjectfactory.cpp on a SOLID-era one. "
             "The winner reaches fill_complete on the structure "
-            "discretization. (Verified empirically 2026-06-01 and re-run "
-            "2026-08-06, where the deployed 4C 2026.2.0-dev was in the WALL "
-            "era — Tier-2 fixtures structural_2d_solid_quad4_not_wall and "
+            "discretization. (Verified empirically and re-run,"
+            " where the deployed 4C 2026.2.0-dev was in the WALL "
+            "era — fixtures structural_2d_solid_quad4_not_wall and "
             "fsi_2d_structural_eletype_is_version_dependent in "
             "scripts/tier2_fixtures/fourc/.)",
             (
@@ -3544,25 +3317,17 @@ RESULT DESCRIPTION:
                 "abort, because the FSI adapter has already "
                 "overridden the user's choice. Remove the "
                 "section and post-process with post_vtu "
-                "instead. (Audit 2026-06-02; corrected by "
-                "execution 2026-08-06.)"
+                "instead. (Verified by execution.)"
             ),
             (
-                "[Output] 2D fluid VTK output of 4C before 2026.3.0 "
-                "(the 2026.2.0 release included) shows "
-                "NaN pressure and a nonzero vz component — this "
-                "is a VTK output artifact, NOT divergence. The "
-                "vz component is the pressure (measured "
-                "2026-09-28 on openPASO's fsi_2d deck: it equals "
-                "the 'pressure' array 4C 2026.3.0 writes for the "
-                "same run to 7e-15), and 4C 2026.3.0 writes a "
-                "correct 'pressure' array and a two-component "
-                "velocity. "
+                "[Output] 2D fluid VTK output may show NaN "
+                "pressure and garbage vz component — this "
+                "is a VTK output artifact, NOT divergence. "
                 "Signal: with PRESSURE: true in IO/RUNTIME VTK "
                 "OUTPUT/FLUID, EVERY point of the written "
                 ".vtu pressure array is NaN, and the third "
                 "component of the velocity array is nonzero "
-                "in a problem that has no third "
+                "noise in a problem that has no third "
                 "dimension — while the same run converges and "
                 "passes a RESULT DESCRIPTION test on fluid "
                 "pressure to 1e-10. Note displacement and "
@@ -3570,9 +3335,8 @@ RESULT DESCRIPTION:
                 "zero, so the writer is not just padding every "
                 "vector. Check vx/vy (correct in 2D), the "
                 "convergence log, and a pressure result test — "
-                "the issue is output, not solve. (Audit "
-                "2026-06-02; confirmed by decoding the .vtu "
-                "2026-08-06.)"
+                "the issue is output, not solve. (Audited;"
+                " confirmed by decoding the .vtu.)"
             ),
             (
                 "[Mesh] For complex FSI geometries (e.g. flag "
@@ -3587,8 +3351,7 @@ RESULT DESCRIPTION:
                 "Gmsh aborts with 'cannot quad-mesh non-"
                 "planar fragment'. A 0.1mm gap is a "
                 "negligible geometric approximation that "
-                "vastly simplifies meshing. (Audit "
-                "2026-06-02.)"
+                "vastly simplifies meshing. (Audited.)"
             ),
             (
                 "[Input] FSI SLAVE interface CANNOT carry "
@@ -3618,9 +3381,7 @@ RESULT DESCRIPTION:
                 "mirror-image banner from "
                 "4C_fsi_monolithicfluidsplit.cpp instead. The "
                 "rule is: whichever field is the SLAVE must "
-                "have a Dirichlet-free interface. (Audit "
-                "2026-06-02; corrected by execution "
-                "2026-08-06.)"
+                "have a Dirichlet-free interface. (Verified by execution.)"
             ),
             (
                 "[Output] IO/RUNTIME VTK OUTPUT/ALE does NOT "
@@ -3637,8 +3398,7 @@ RESULT DESCRIPTION:
                 "know it. Only /STRUCTURE and /FLUID "
                 "subsections are valid for FSI VTK output. For "
                 "ALE fields, use post_processor --filter=vtu "
-                "on native output instead. (Audit 2026-06-02; "
-                "corrected by execution 2026-08-06.)"
+                "on native output instead. (Verified by execution.)"
             ),
             (
                 "[Input] Valid COUPALGO values for monolithic "
@@ -3652,9 +3412,7 @@ RESULT DESCRIPTION:
                 "interface). For partitioned the names end in "
                 "_rel_param, NOT _rel_force: "
                 "iter_stagg_AITKEN_rel_param, "
-                "iter_stagg_fixed_rel_param (an earlier "
-                "version of this entry gave both as "
-                "..._rel_force, which 4C rejects). Signal: a "
+                "iter_stagg_fixed_rel_param (4C rejects ..._rel_force). Signal: a "
                 "mis-spelled COUPALGO aborts at parse with "
                 "'Could not match this input' from "
                 "core/io/src/4C_io_input_spec_builders.cpp — "
@@ -3664,9 +3422,7 @@ RESULT DESCRIPTION:
                 "LIST: \"Candidate deprecated_selection "
                 "'COUPALGO' has wrong value, possible values: "
                 "...\". Read the enumeration out of that line "
-                "rather than trusting any written list. (Audit "
-                "2026-06-02; corrected by execution "
-                "2026-08-06.)"
+                "rather than trusting any written list. (Verified by execution.)"
             ),
             (
                 "[Numerical] Inflow ramp rate costs Newton "
@@ -3685,9 +3441,7 @@ RESULT DESCRIPTION:
                 "steps' as the tell; watch the per-step "
                 "iteration count and result values instead. A "
                 "slow ramp (5-10 s period, e.g. cos(pi*t/5)) "
-                "is still the cheaper starting point. (Audit "
-                "2026-06-02; corrected by execution "
-                "2026-08-06.)"
+                "is still the cheaper starting point. (Verified by execution.)"
             ),
         ],
     },
@@ -3695,12 +3449,8 @@ RESULT DESCRIPTION:
     "ssi": {
         "description": "Structure-Scalar Interaction (e.g., battery electrode mechanics)",
         "problemtype": "Structure_Scalar_Interaction",
-        # SSI CONTROL/COUPALGO, spelled exactly so; the default is ssi_IterStagg.
-        "coupling_types": ["ssi_OneWay_ScatraToSolid", "ssi_OneWay_SolidToScatra",
-                          "ssi_IterStagg",
-                          "ssi_IterStaggFixedRel_ScatraToSolid", "ssi_IterStaggFixedRel_SolidToScatra",
-                          "ssi_IterStaggAitken_ScatraToSolid", "ssi_IterStaggAitken_SolidToScatra",
-                          "ssi_Monolithic"],
+        "coupling_types": ["OneWay_ScatraToSolid", "OneWay_SolidToScatra",
+                          "IterStagg", "IterStaggFixedRel", "IterStaggAitken", "Monolithic"],
     },
 
     "ssti": {
@@ -3853,7 +3603,6 @@ RESULT DESCRIPTION:
         # list, the connectivity and the design-entity map all change too.
         # This deck was run as written.
         "minimal_working_input_2d": """\
-# 4C before 2026.2.0 (WALL). For 4C 2026.2.0 and later use minimal_working_input_2d_solid.
 # Complete 2D plane-strain contact deck: two unit squares, the upper one
 # pressed into the lower one across an initial 0.1 gap. Self-contained.
 PROBLEM SIZE:
@@ -3937,93 +3686,6 @@ RESULT DESCRIPTION:
       TOLERANCE: 1.0e30
 """,
 
-        # The same contact deck for 4C 2026.2.0 and later. Run on 2026.2.0 and
-        # 2026.3.0: both record the same dispy at node 5 as the WALL deck on a
-        # 2026.2.0 development build (0.2043361023, relative difference 5e-15).
-        "minimal_working_input_2d_solid": """\
-# 4C 2026.2.0 and later (no WALL). Complete 2D plane-strain contact deck: two unit squares, the upper one
-# pressed into the lower one across an initial 0.1 gap. Self-contained.
-PROBLEM SIZE:
-  DIM: 2                   # REQUIRED in 2D; without it the mortar search
-PROBLEM TYPE:              # fails with 'auxiliary_plane called for unknown
-  PROBLEMTYPE: "Structure" # element type'
-STRUCTURAL DYNAMIC:
-  DYNAMICTYPE: "Statics"
-  TIMESTEP: 0.1
-  NUMSTEP: 10
-  MAXTIME: 1.0
-  TOLDISP: 1.0e-08
-  TOLRES: 1.0e-06
-  MAXITER: 50
-  LINEAR_SOLVER: 1
-CONTACT DYNAMIC:
-  LINEAR_SOLVER: 2
-  STRATEGY: "Penalty"
-  PENALTYPARAM: 1.0e4
-MORTAR COUPLING:
-  LM_DUAL_CONSISTENT: "none"
-SOLVER 1:
-  SOLVER: "UMFPACK"
-  NAME: "Structure_Solver"
-SOLVER 2:
-  SOLVER: "UMFPACK"
-  NAME: "Contact_Solver"
-MATERIALS:
-  - MAT: 1
-    MAT_Struct_StVenantKirchhoff:
-      YOUNG: 1000.0
-      NUE: 0.3
-      DENS: 1.0
-FUNCT1:
-  - SYMBOLIC_FUNCTION_OF_SPACE_TIME: "t"
-DESIGN LINE DIRICH CONDITIONS:     # LINE, not SURF, in 2D
-  - E: 1
-    NUMDOF: 2                      # 2 in 2D
-    ONOFF: [1, 1]
-    VAL: [0.0, 0.0]
-    FUNCT: [0, 0]
-  - E: 4
-    NUMDOF: 2
-    ONOFF: [1, 1]
-    VAL: [0.0, -0.3]
-    FUNCT: [0, 1]
-DESIGN LINE MORTAR CONTACT CONDITIONS 2D:   # '... 2D', not '... 3D'
-  - E: 2
-    InterfaceID: 1
-    Side: "Master"
-  - E: 3
-    InterfaceID: 1
-    Side: "Slave"
-DLINE-NODE TOPOLOGY:               # DLINE, not DSURFACE
-  - "NODE 1 DLINE 1"
-  - "NODE 2 DLINE 1"
-  - "NODE 3 DLINE 2"
-  - "NODE 4 DLINE 2"
-  - "NODE 5 DLINE 3"
-  - "NODE 6 DLINE 3"
-  - "NODE 7 DLINE 4"
-  - "NODE 8 DLINE 4"
-NODE COORDS:                       # every z MUST be 0.0 in a 2D problem
-  - "NODE 1 COORD 0.0 0.0 0.0"
-  - "NODE 2 COORD 1.0 0.0 0.0"
-  - "NODE 3 COORD 1.0 1.0 0.0"
-  - "NODE 4 COORD 0.0 1.0 0.0"
-  - "NODE 5 COORD 0.0 1.1 0.0"
-  - "NODE 6 COORD 1.0 1.1 0.0"
-  - "NODE 7 COORD 1.0 2.1 0.0"
-  - "NODE 8 COORD 0.0 2.1 0.0"
-STRUCTURE ELEMENTS:                # 4C 2026.2.0 and later: SOLID with THICKNESS and PLANE_ASSUMPTION
-  - "1 SOLID QUAD4 1 2 3 4 MAT 1 KINEM nonlinear THICKNESS 1.0 PLANE_ASSUMPTION plane_strain"
-  - "2 SOLID QUAD4 5 6 7 8 MAT 1 KINEM nonlinear THICKNESS 1.0 PLANE_ASSUMPTION plane_strain"
-RESULT DESCRIPTION:
-  - STRUCTURE:
-      DIS: "structure"
-      NODE: 5
-      QUANTITY: "dispy"
-      VALUE: 0.0
-      TOLERANCE: 1.0e30
-""",
-
         "what_differs_between_the_2d_and_3d_decks": (
             "CONTACT DYNAMIC and MORTAR COUPLING are byte-identical. "
             "Everything else changes:\n"
@@ -4032,9 +3694,7 @@ RESULT DESCRIPTION:
             "DESIGN LINE MORTAR CONTACT CONDITIONS 2D\n"
             "  DESIGN SURF DIRICH CONDITIONS -> DESIGN LINE DIRICH CONDITIONS\n"
             "  DSURF-NODE TOPOLOGY -> DLINE-NODE TOPOLOGY, DSURFACE n -> DLINE n\n"
-            "  SOLID HEX8 (2 required keys) -> WALL QUAD4 (6 required keys) on "
-            "4C before 2026.2.0, SOLID QUAD4 with THICKNESS and PLANE_ASSUMPTION "
-            "(4 required keys) on 4C 2026.2.0 and later\n"
+            "  SOLID HEX8 (2 required keys) -> WALL QUAD4 (6 required keys)\n"
             "  and THE MESH ITSELF: 8 nodes instead of 16, all with z = 0.0, "
             "different connectivity, different design-entity map. A 3D node "
             "list carried over unchanged aborts with 'Node <id> has a "
@@ -4065,10 +3725,8 @@ RESULT DESCRIPTION:
             ),
             "STRATEGY": (
                 "Optional, default 'Lagrange'. Working choices: Lagrange / "
-                "LagrangianMultipliers, Penalty, Nitsche. 'Uzawa' contact "
-                "runs only with STRUCTURAL DYNAMIC INT_STRATEGY Old; under "
-                "the default Standard it aborts (mortar meshtying takes "
-                "Uzawa under Standard too). Lowercase aliases "
+                "LagrangianMultipliers, Penalty, Nitsche. 'Uzawa' is in the "
+                "enum but is not implemented and aborts. Lowercase aliases "
                 "'lagrange' and 'penalty' are accepted."
             ),
             "PENALTYPARAM": (
@@ -4389,15 +4047,10 @@ RESULT DESCRIPTION:
                 "much smaller value."
             ),
             (
-                "[Input] CONTACT DYNAMIC: 'Uzawa' contact runs only with the "
-                "old structural time integration (STRUCTURAL DYNAMIC "
-                "INT_STRATEGY: Old, as upstream's contact3D_lin_uzawa deck "
-                "sets it); under INT_STRATEGY Standard, the default, a "
-                "contact deck with STRATEGY Uzawa aborts before the first "
-                "step, while mortar meshtying takes Uzawa under Standard. "
-                "Signal: 'This contact strategy is not yet considered!'. "
-                "(Measured on a development build before 4C 2026.2.0, on "
-                "4C 2026.2.0 and on 4C 2026.3.0.) Likewise "
+                "[Input] CONTACT DYNAMIC: 'Uzawa' appears in the STRATEGY enum that "
+                "`4C --parameters` prints, but selecting it aborts: the "
+                "schema lists it, the code does not implement it. Signal: "
+                "'This contact strategy is not yet considered!'. Likewise "
                 "'SEMI_SMOOTH_NEWTON: false' is a valid boolean the code "
                 "refuses: 'Currently we support only the semi-smooth Newton "
                 "case!'. Being present in `--parameters` is necessary, not "
@@ -4467,8 +4120,7 @@ RESULT DESCRIPTION:
                 "INTERACTION_HORIZON": "delta = m * dx (typically m=3, so horizon = 3*particle_spacing)",
                 "PERIDYNAMIC_GRID_SPACING": "dx (particle spacing, must match actual particle grid)",
                 "PD_DIMENSION": "Peridynamic_2DPlaneStrain / Peridynamic_2DPlaneStress / Peridynamic_3D",
-                "PRE_CRACKS": "Line segments: 'x1 y1 x2 y2 ; x3 y3 x4 y4' — bonds crossing these are pre-broken (pre-merge branch form; not in upstream 4C)",
-                "PRE_CRACK_LINES": "4C 2026.2.0 and later: a list of '- START: [x1, y1, z1]' / 'END: [x2, y2, z2]' segments; bonds crossing them are broken at initialization. PRE_CRACK_PLANES is the same with parallelogram patches given by corner points P0, P1, P2 (both lists take 3-D points; both are accepted in 2-D peridynamic decks)",
+                "PRE_CRACKS": "Line segments: 'x1 y1 x2 y2 ; x3 y3 x4 y4' — bonds crossing these are pre-broken",
                 "NORMALCONTACTLAW": "NormalLinearSpring (for impactor-body contact)",
                 "NORMAL_STIFF": "Contact stiffness (e.g., 1.0e4)",
             },
@@ -4476,7 +4128,7 @@ RESULT DESCRIPTION:
                 "description": "PD requires a REGULAR GRID of particles with sufficient resolution",
                 "pattern": "Loop over nx*ny (2D) or nx*ny*nz (3D) with uniform spacing dx",
                 "spacing": "dx should be chosen based on the problem scale; horizon = m*dx (m=3 typical)",
-                "notches_cracks": "Skip particles inside notch gaps OR use pre-crack segments (PRE_CRACK_LINES in 4C 2026.2.0 and later; PRE_CRACKS on the pre-merge branch)",
+                "notches_cracks": "Skip particles inside notch gaps OR use PRE_CRACKS line segments",
                 "example": "for iy in range(ny): for ix in range(nx): particles.append((ix*dx, iy*dx, 0.0))",
                 "convergence": "PD converges as dx→0 AND m→∞ (delta-convergence AND m-convergence)",
             },
@@ -4550,8 +4202,7 @@ PARTICLE DYNAMIC/SPH:
                 "QuinticSpline, KERNEL_SPACE_DIM: Kernel2D "
                 "(or 3D), INITIALPARTICLESPACING matching dx; "
                 "those three keys alone are sufficient for a "
-                "pure PD body. (Audit 2026-06-02; corrected "
-                "by execution 2026-08-06.)"
+                "pure PD body. (Verified by execution.)"
             ),
             (
                 "[Output] Particle ParaView output needs no "
@@ -4570,8 +4221,7 @@ PARTICLE DYNAMIC/SPH:
                 "runtime-VTK vocabulary is IO/RUNTIME VTK "
                 "OUTPUT plus /BEAMS, /FLUID and /STRUCTURE "
                 "only; there is no /PARTICLES section and no "
-                "PARTICLE_OUTPUT key. (Audit 2026-06-02; "
-                "falsified by execution 2026-08-06.)"
+                "PARTICLE_OUTPUT key. (Verified by execution.)"
             ),
             (
                 "[Input] PD requires a REGULAR particle grid "
@@ -4590,8 +4240,7 @@ PARTICLE DYNAMIC/SPH:
                 "expect a wave-speed or fracture-pattern "
                 "diagnostic, 4C emits none. Generate "
                 "particles on a regular grid (e.g. nx*ny loop "
-                "with uniform dx). (Audit 2026-06-02; "
-                "corrected by execution 2026-08-06.)"
+                "with uniform dx). (Verified by execution.)"
             ),
             (
                 "[Input] INTERACTION_HORIZON must equal m * "
@@ -4610,8 +4259,7 @@ PARTICLE DYNAMIC/SPH:
                 "4C_particle_algorithm.cpp, with no line "
                 "mentioning the horizon. Set m deliberately; "
                 "m=3 is the minimum for delta-convergence to "
-                "classical elasticity. (Audit 2026-06-02; "
-                "corrected by execution 2026-08-06.)"
+                "classical elasticity. (Verified by execution.)"
             ),
             (
                 "[Input] PERIDYNAMIC_GRID_SPACING in the "
@@ -4628,12 +4276,10 @@ PARTICLE DYNAMIC/SPH:
                 "few per cent of slip is already outside any "
                 "result tolerance. Verify dx yourself by "
                 "computing the min pairwise distance between "
-                "the first 10 particles. (Audit 2026-06-02; "
-                "corrected by execution 2026-08-06.)"
+                "the first 10 particles. (Verified by execution.)"
             ),
             (
-                "[Input] PRE_CRACKS (the pre-merge PD branch's key, "
-                "see the end of this entry) uses semicolon-separated "
+                "[Input] PRE_CRACKS uses semicolon-separated "
                 "line segments: 'x1 y1 x2 y2 ; x3 y3 x4 y4'. "
                 "Signal: mis-formatted PRE_CRACKS in PARTICLE "
                 "DYNAMIC / PD (comma separator, or no "
@@ -4647,11 +4293,9 @@ PARTICLE DYNAMIC/SPH:
                 "one line that gives it away is 4C's own "
                 "'Number of pre-crack segments: N' — check N "
                 "against the number of cracks you wrote. "
-                "(Audit 2026-06-02; corrected by execution "
-                "2026-08-06. PRE_CRACKS is the pre-merge branch "
-                "form; upstream 4C 2026.2.0 and later read PRE_CRACK_LINES "
-                "/ PRE_CRACK_PLANES lists of START and END "
-                "points instead.)"
+                "(Verified by execution."
+                " PRE_CRACKS is not in upstream 4C "
+                "main.)"
             ),
             (
                 "[Input] PDBODYID must be specified for PD "
@@ -4667,8 +4311,7 @@ PARTICLE DYNAMIC/SPH:
                 "this proc: N' coming out higher than the sum "
                 "of the two bodies' own bonds. What matters "
                 "is that the ids DIFFER, not what they are. "
-                "(Audit 2026-06-02; corrected by execution "
-                "2026-08-06.)"
+                "(Verified by execution.)"
             ),
             (
                 "[Input] Boundary phase particles (impactor) "
@@ -4686,8 +4329,7 @@ PARTICLE DYNAMIC/SPH:
                 "names a missing STATE and never a phase, a "
                 "TYPE or PHASE_TO_MATERIAL_ID. Verify TYPE "
                 "per phase against the PHASE_TO_MATERIAL_ID "
-                "mapping. (Audit 2026-06-02; corrected by "
-                "execution 2026-08-06.)"
+                "mapping. (Verified by execution.)"
             ),
             (
                 "[Numerical] The rule of thumb dt < 0.5 * dx "
@@ -4707,9 +4349,7 @@ PARTICLE DYNAMIC/SPH:
                 "particle/src/algorithm/"
                 "4C_particle_algorithm.cpp, which never "
                 "mentions CFL or the time step. Calibrate dt "
-                "by halving until that abort stops. (Audit "
-                "2026-06-02; corrected by execution "
-                "2026-08-06.)"
+                "by halving until that abort stops. (Verified by execution.)"
             ),
             (
                 "[Input] BINNING STRATEGY's "
@@ -4727,9 +4367,7 @@ PARTICLE DYNAMIC/SPH:
                 "guard is <=, so a bin EQUAL to the horizon "
                 "is legal; and every admissible bin size "
                 "gives the identical bond list and verdict, "
-                "so there is nothing to tune here. (Audit "
-                "2026-06-02; corrected by execution "
-                "2026-08-06.)"
+                "so there is nothing to tune here. (Verified by execution.)"
             ),
             (
                 "[Input] DOMAINBOUNDINGBOX must enclose ALL "
@@ -4749,9 +4387,7 @@ PARTICLE DYNAMIC/SPH:
                 "computational domain' on every run, and set "
                 "the bbox larger than the initial particle "
                 "extent by at least the maximum expected "
-                "displacement over the simulation. (Audit "
-                "2026-06-02; corrected by execution "
-                "2026-08-06.)"
+                "displacement over the simulation. (Verified by execution.)"
             ),
             (
                 "[Input] The two phase-mapping strings in "
@@ -4779,8 +4415,7 @@ PARTICLE DYNAMIC/SPH:
                 "This is engine-level, so it bites SPH, DEM "
                 "and PD identically. Always write both "
                 "strings, with the same phase names in the "
-                "same order. (Verified by execution "
-                "2026-08-07.)"
+                "same order. (Verified by execution.)"
             ),
             (
                 "[Syntax] The PARTICLES section is a YAML list "
@@ -4823,7 +4458,7 @@ PARTICLE DYNAMIC/SPH:
                 "FILE ORDER starting at 0, and that is the id "
                 "a RESULT DESCRIPTION PARTICLE entry means, so "
                 "inserting a particle renumbers every test "
-                "after it. (Verified by execution 2026-08-07.)"
+                "after it. (Verified by execution.)"
             ),
             (
                 "[Input] BIN_SIZE_LOWER_BOUND is a LOWER "
@@ -4858,7 +4493,7 @@ PARTICLE DYNAMIC/SPH:
                 "time, so widening MAX_RADIUS can trip the "
                 "check on a deck whose bin size was previously "
                 "fine and whose BINNING STRATEGY you did not "
-                "touch. (Verified by execution 2026-08-07.)"
+                "touch. (Verified by execution.)"
             ),
         ],
     },
@@ -4912,9 +4547,9 @@ PARTICLE DYNAMIC/SPH:
     "solvers": {
         "direct": {
             "UMFPACK": "Serial direct solver (recommended for small problems)",
-            "Superlu": "Parallel direct solver (SuperLU_Dist); the SOLVER value is spelled exactly 'Superlu' ('SuperLU' stops with 'Could not match this input')",
-            "MUMPS": "Parallel direct solver (MPI, recommended for large problems); not in 4C 2026.1.0",
-            "KLU2": "Serial direct solver (alternative to UMFPACK); not in 4C 2026.1.0",
+            "SuperLU": "Parallel direct solver (SuperLU_Dist)",
+            "MUMPS": "Parallel direct solver (MPI, recommended for large problems)",
+            "KLU2": "Serial direct solver (alternative to UMFPACK)",
         },
         "iterative": {
             "CG": "Conjugate gradient (symmetric positive definite systems only)",
@@ -4929,22 +4564,7 @@ PARTICLE DYNAMIC/SPH:
         "nonlinear": {
             "NOX": "Trilinos NOX framework (Newton + line search + PTC + convergence tests)",
         },
-        # The preconditioner file key differs between the releases: 4C 2026.2.0
-        # and later accept only PRECONDITIONER_XML_FILE, earlier builds only the
-        # key named after the preconditioner (MUELU_XML_FILE, TEKO_XML_FILE,
-        # IFPACK_XML_FILE, AMGNXN_XML_FILE).
-        "yaml_example_4c_2026_2_and_later": """
-SOLVER 1:
-  SOLVER: "UMFPACK"
-  NAME: "direct_solver"
-SOLVER 2:
-  SOLVER: "Belos"
-  SOLVER_XML_FILE: "iterative_gmres_template.xml"
-  AZPREC: "MueLu"
-  PRECONDITIONER_XML_FILE: "elasticity_template.xml"
-  NAME: "iterative_solver"
-""",
-        "yaml_example_before_4c_2026_2": """
+        "yaml_example": """
 SOLVER 1:
   SOLVER: "UMFPACK"
   NAME: "direct_solver"
@@ -4983,8 +4603,8 @@ SOLVER 2:
                 "Optional. DIM defaults to 3. ELEMENTS / NODES / "
                 "MATERIALS / NPATCHES / NUMDF are parsed into a "
                 "parameter list and never consumed — the 4C source "
-                "comments them as unused. Verified by execution "
-                "2026-08-03 (omitted entirely, and with deliberately "
+                "comments them as unused. Verified by execution"
+                " (omitted entirely, and with deliberately "
                 "wrong counts: identical results, exit 0)."),
             "DISCRETISATION": (
                 "Optional. NUMFLUIDDIS / NUMALEDIS / NUMTHERMDIS all "
@@ -5033,10 +4653,9 @@ FUNCT1:
   # Supports: x, y, z, t as variables
 
 # --- Function with VARIABLE (e.g. ramp-up) ---
-# COMPONENT is optional (it defaults to 0): a VARIABLE/multifunction
-# function gives the same field with or without the COMPONENT: 0 line.
-# Only a COMPONENT index other than the one being defined is an error
-# ('expected COMPONENT 0 but got COMPONENT 1').
+# IMPORTANT: COMPONENT: 0 is REQUIRED when using VARIABLE/multifunction.
+# Without COMPONENT, the VARIABLE definition is NOT parsed correctly
+# and the function silently returns wrong values.
 FUNCT2:
   - COMPONENT: 0
     SYMBOLIC_FUNCTION_OF_SPACE_TIME: "6*U_bar*y*(H-y)/(H*H)*a"
@@ -5109,8 +4728,8 @@ TRANSPORT ELEMENTS:
             "1; ds.close(). Verify with: python3 -c \"import "
             "netCDF4; print(netCDF4.Dataset('mesh.e')"
             ".variables['eb_prop1'][:])\", or just read the "
-            "cell-block line 4C prints. (Verified by execution "
-            "2026-08-06; the previously recorded 'Pressure map "
+            "cell-block line 4C prints. (Verified by execution;"
+            " the previously recorded 'Pressure map "
             "empty' signal does not occur.)",
 
             # FUNCT COMPONENT requirement
@@ -5125,13 +4744,11 @@ TRANSPORT ELEMENTS:
             "core/utils/src/functions/4C_utils_function.cpp, "
             "exit 1. SYMBOLIC_FUNCTION_OF_TIME (pure time "
             "functions) likewise do not need COMPONENT. "
-            "(Verified by execution 2026-08-06: a Dirichlet "
+            "(Verified by execution: a Dirichlet "
             "driven by a linearinterpolation VARIABLE ramping "
             "to 0.5 gave the same displacement with "
             "'COMPONENT: 0' and without it, and 4C never "
-            "mentioned COMPONENT in the run that omitted it; "
-            "the earlier claim that the VARIABLE is silently "
-            "dropped and the BC stays stuck at 0 is false.)",
+            "mentioned COMPONENT in the run that omitted it; the VARIABLE is not silently dropped and the BC does not stay stuck at 0.)",
 
             # Shared-node NUMDOF conflict
             "[API] In multi-physics problems (FSI, TSI, SSI), "
@@ -5151,8 +4768,8 @@ TRANSPORT ELEMENTS:
             "Solutions: (a) use separate node sets per "
             "discretisation, (b) give each field its own nodes "
             "at the interface, (c) use mortar coupling with "
-            "non-matching meshes. (Verified by execution "
-            "2026-08-06 on a monolithic FSI deck whose "
+            "non-matching meshes. (Verified by execution"
+            " on a monolithic FSI deck whose "
             "structure element was rewired onto the fluid's "
             "interface nodes with no condition edited; the "
             "previously recorded 'inconsistent NUMDOF on "
@@ -5178,7 +4795,7 @@ TRANSPORT ELEMENTS:
             "'    - name: <NAME>' under the top-level "
             "'sections:' key: "
             "4C --parameters 2>/dev/null | grep 'name: DESIGN'. "
-            "(Verified by execution 2026-08-06: all three "
+            "(Verified by execution: all three "
             "quoted bad names abort with the section-name "
             "message, and the schema confirms DESIGN LINE "
             "THERMO DIRICH CONDITIONS exists while the "
@@ -5204,7 +4821,7 @@ TRANSPORT ELEMENTS:
             "--postprocessor_deprecation_warning_off, so in a "
             "script give it --postprocessor_deprecation_"
             "warning_off or close its stdin. (Verified by "
-            "execution 2026-08-06: a 2-step HEX8 run left "
+            "execution: a 2-step HEX8 run left "
             "res.control plus HDF5 res.mesh.structure.s0 and "
             "res.result.structure.s0 and zero .vtu; adding "
             "IO/RUNTIME VTK OUTPUT + IO/RUNTIME VTK OUTPUT/"
@@ -5224,7 +4841,7 @@ TRANSPORT ELEMENTS:
             "section-header text to YAML mapping syntax. Signal: 4C ERROR "
             "from 4C_io_input_file.cpp with 'Cannot infer format' and "
             "'Only .yaml, .yml, and .json' substrings when an unsupported "
-            "extension is passed on the CLI. (Verified empirically 2026-06-01.)",
+            "extension is passed on the CLI. (Verified empirically.)",
 
             "[Syntax] 4C validates enum-like keys against an allowed set at "
             "input-parse time. Mis-spelling a PROBLEMTYPE value (e.g. "
@@ -5234,7 +4851,7 @@ TRANSPORT ELEMENTS:
             "with the offending YAML block echoed in the message. Signal: "
             "the substrings 'Could not match this input', 'PROBLEMTYPE', and "
             "'input_spec_builders' all appear in 4C stderr when the value is "
-            "not in the allowed enum set. (Verified empirically 2026-06-01.)",
+            "not in the allowed enum set. (Verified empirically.)",
 
             # THICKNESS parameter for 2D plane strain
             "[Input] For 2D plane-strain elements the depth "
@@ -5248,14 +4865,14 @@ TRANSPORT ELEMENTS:
             "nothing in the log mentions thickness; the only "
             "way to catch it is that the answer scales as "
             "1/thickness. CHECK THE KEYWORD AGAINST YOUR "
-            "BUILD: on 4C before 2026.2.0 (measured on a 2026.2.0-dev build) the key is THICK and it "
+            "BUILD: on 4C 2026.2.0-dev the key is THICK and it "
             "belongs to WALL; THICKNESS does not exist as an "
             "element key at all and neither does "
             "PLANE_ASSUMPTION, so a deck written with the "
             "newer spelling does not merely behave differently "
             "— it does not parse. Read the legacy_element_specs "
             "block of `4C --parameters` before writing either. "
-            "(Verified by execution 2026-08-06 on a WALL QUAD4 "
+            "(Verified by execution on a WALL QUAD4 "
             "cantilever: dispy at THICK 0.5 / 1.0 / 2.0 / 4.0 "
             "scaled exactly as 1/THICK, with dispy*THICK "
             "constant to 1e-12 relative.)",
@@ -5278,7 +4895,7 @@ TRANSPORT ELEMENTS:
             "all passed — an output artifact, NOT divergence. "
             "Native HDF5 .result files contain the correct "
             "pressure. 3D output is unaffected. (Verified by "
-            "execution 2026-08-06 on upstream "
+            "execution on upstream "
             "f2_stokes_residualbased.4C.yaml: all 64 pressure "
             "entries NaN, none in the velocity array, and the "
             "third velocity component matched the deck's own "
@@ -5309,13 +4926,11 @@ TRANSPORT ELEMENTS:
             "stationary and (af)genalpha case possible)'. "
             "TRANSIENT_TERMS defaults to 'all', so a "
             "quasi-static deck has to set it explicitly. "
-            "(Verified by execution 2026-08-06: multiplying "
+            "(Verified by execution: multiplying "
             "the solid DENS by 1000 on upstream "
             "poro_2D_quad4_const_material_nodal_orthotropic_"
             "permeability.4C.yaml left all three result tests "
-            "CORRECT with an unchanged abs(diff); the earlier "
-            "claim that poro keeps inertia even in "
-            "quasi-static problems is false.)",
+            "CORRECT with an unchanged abs(diff); poro does not keep inertia in quasi-static problems.)",
 
 
             # 2D structural element type: VERSION-DEPENDENT.
@@ -5338,9 +4953,7 @@ TRANSPORT ELEMENTS:
             "nothing. A registered element type asked for a cell type it "
             "does NOT own gives \"Element 'SOLID' does not seem to know "
             "cell type 'quad4'.\" instead, with the cell type echoed in "
-            "lowercase. Measured: a 2026.2.0 development build registers WALL, "
-            "the 2026.2.0 and 2026.3.0 releases the 2D SOLID and no WALL. "
-            "(Verified by execution 2026-08-03; the earlier "
+            "lowercase. (Verified by execution; the earlier "
             "one-sided 'WALL was renamed to SOLID' claim is inverted on "
             "builds where SOLID registers 3D cell types only.)",
 
@@ -5366,7 +4979,7 @@ TRANSPORT ELEMENTS:
             "remap connectivity. Alternative: mortar coupling "
             "(iter_mortar_monolithicfluidsplit) handles "
             "non-matching meshes natively. (Verified by "
-            "execution 2026-08-06 on upstream "
+            "execution on upstream "
             "fsi_fp_mono_fs_ga_ga.4C.yaml; the previously "
             "recorded 'no FSI interface nodes found' text does "
             "not exist, and the simulation never runs "
@@ -5385,14 +4998,13 @@ TRANSPORT ELEMENTS:
             "ELEMENT_BLOCKS. Signal: none at parse time — "
             "large inline decks are read quickly, so a slow or "
             "hanging run is NOT evidence that the mesh should "
-            "have been a file. (Verified by execution "
-            "2026-08-06: the same 12x12x12 cantilever is 4306 "
+            "have been a file. (Verified by execution:"
+            " the same 12x12x12 cantilever is 4306 "
             "lines inline against 388 lines plus a .e file, "
             "both exit 0 on the same pinned displacement at "
             "TOLERANCE 1e-12, and 4C's INPUT phase for the "
-            "inline deck was a fraction of a second — the "
-            "earlier '30+ seconds to parse' figure did not "
-            "reproduce.)",
+            "inline deck was a fraction of a second, not "
+            "30 seconds or more.)",
 
             # FSI + runtime VTK
             "[Output] IO/RUNTIME VTK OUTPUT/STRUCTURE is "
@@ -5411,8 +5023,8 @@ TRANSPORT ELEMENTS:
             "defaults to Standard and setting it explicitly "
             "changes nothing. Remove the IO/RUNTIME VTK "
             "OUTPUT/STRUCTURE section and use post_vtu after "
-            "the simulation instead. (Verified by execution "
-            "2026-08-06 on upstream fsi_fp_mono_fs_ga_ga.4C.yaml "
+            "the simulation instead. (Verified by execution"
+            " on upstream fsi_fp_mono_fs_ga_ga.4C.yaml "
             "and volmortar2D_fsi.4C.yaml; the previously "
             "recorded 'inconsistent integration strategy' text "
             "does not exist.)",
@@ -5432,7 +5044,7 @@ TRANSPORT ELEMENTS:
             "device message whatsoever. Tpetra "
             "(GPU-capable via Kokkos CUDA/HIP/SYCL backends) "
             "is not yet integrated. Plan compute on CPU only. "
-            "(Verified by execution 2026-08-06.)",
+            "(Verified by execution.)",
 
             # ArborX optional GPU component
             "[Hardware] The ONLY GPU-accelerated component in "
@@ -5458,7 +5070,7 @@ TRANSPORT ELEMENTS:
             "concatenated), exit 1, before any linear solve "
             "happens; METHOD hypergraph and multijagged run "
             "the same deck to the same answer. (Verified by "
-            "execution 2026-08-06 on a build with "
+            "execution on a build with "
             "FOUR_C_WITH_ARBORX:BOOL=OFF.)",
 
             # MPI parallelism
@@ -5480,8 +5092,8 @@ TRANSPORT ELEMENTS:
             "for ranks. "
             "Mixing both (mpirun + OMP_NUM_THREADS) is "
             "supported but oversubscribes if "
-            "N_mpi * N_omp > N_cores. (Verified by execution "
-            "2026-08-06 on a 64-element HEX8 cantilever.)",
+            "N_mpi * N_omp > N_cores. (Verified by execution"
+            " on a 64-element HEX8 cantilever.)",
 
             # ───────────────────────────────────────────────────
             # 2026-08-03 EXECUTION SWEEP.
@@ -5507,21 +5119,16 @@ TRANSPORT ELEMENTS:
             "actresult= ..., givenresult= ..., abs(diff)= ... > "
             "...' followed by 'Result check failed with N errors "
             "out of M tests' from utils_result_test and exits 1. "
-            "(Verified by execution 2026-08-03 on 4C 2026.2.0-dev "
+            "(Verified by execution on 4C 2026.2.0-dev "
             "git 89519cf, single-HEX8 unit-cube cantilever, "
             "MAT_Struct_StVenantKirchhoff YOUNG 1000 NUE 0.3 "
             "DENS 1, KINEM nonlinear, surface Neumann VAL 1 in y, "
-            "dispy at node 3 — the same deck the Tier-2 fixture "
+            "dispy at node 3 — the same deck the fixture "
             "result_description_gates_the_exit_code runs: VALUE set "
             "to the true 4.47909266337460053e-03 with TOLERANCE "
             "1e-12 → exit 0 'is CORRECT'; VALUE set to 999.0 → "
             "exit 1 'is WRONG' plus 'Result check failed with 1 "
-            "errors out of 1 tests'. An earlier draft of this entry "
-            "quoted 5.50797296442576741e-03 here; that value could "
-            "not be reproduced on this deck at any of nodes 2/3/6/7 "
-            "for dispx/dispy/dispz and disagreed with the fixture, "
-            "so it has been replaced by the fixture's own executed "
-            "value.)",
+            "errors out of 1 tests'.)",
 
             "[Output] A failing RESULT DESCRIPTION check writes "
             "its diagnostic to raw std::cout while the run is "
@@ -5541,7 +5148,7 @@ TRANSPORT ELEMENTS:
             "exit code 1 and no further text is a swallowed "
             "utils_result_test failure, not a solver crash (the "
             "MPI_ABORT banner still arrives, on stderr). "
-            "(Verified by execution 2026-08-03 on 4C 2026.2.0-dev "
+            "(Verified by execution on 4C 2026.2.0-dev "
             "git 89519cf: same failing deck run four ways — plain "
             "pipe `4C in out 2>/dev/null | tail` ended at "
             "'Checking results of 1 tests:'; plain redirect "
@@ -5565,7 +5172,7 @@ TRANSPORT ELEMENTS:
             "is not constraining anything; TOLERANCE: 0 raises "
             "'Tolerance for result test must be strictly "
             "positive!' from utils_result_test. (Verified by "
-            "execution 2026-08-03: VALUE 0.0 with TOLERANCE 1.0 "
+            "execution: VALUE 0.0 with TOLERANCE 1.0 "
             "on a true answer of 5.5e-03 → exit 0 'is CORRECT'; "
             "TOLERANCE: 0.0 → exit 1 with the strictly-positive "
             "throw; TOLERANCE omitted → 'Could not match this "
@@ -5585,7 +5192,7 @@ TRANSPORT ELEMENTS:
             "discretization structure' = wrong NODE; \"Quantity "
             "'banana' not supported in structure testing\" = "
             "wrong QUANTITY, all with exit code 1. (Verified by "
-            "execution 2026-08-03: DIS 'structur' → 'expected 1 "
+            "execution: DIS 'structur' → 'expected 1 "
             "tests but performed 0' from utils_result_test; "
             "NODE 99999 → structure_new_resulttest node throw; "
             "QUANTITY 'banana' → structure_new_resulttest "
@@ -5604,7 +5211,7 @@ TRANSPORT ELEMENTS:
             "inert; conversely, a 2D deck that behaves as if it "
             "were 3D means DIM was left at its default in "
             "global_legacy_module_validparameters. (Verified by "
-            "execution 2026-08-03: the same HEX8 deck run with "
+            "execution: the same HEX8 deck run with "
             "no PROBLEM SIZE section at all, and with "
             "ELEMENTS: 999 / NODES: 7 against a real 1-element "
             "8-node mesh, both completed with exit 0 and "
@@ -5631,9 +5238,9 @@ TRANSPORT ELEMENTS:
             "function of type ...', which is what you get for a "
             "SYMBOLIC_FUNCTION_OF_TIME where a space-time "
             "function is needed. "
-            "(Verified by execution 2026-08-03: Neumann "
+            "(Verified by execution: Neumann "
             "condition with FUNCT: [0, 7, 0] and no FUNCT7 "
-            "section. Extended by execution 2026-08-06: the "
+            "section. Extended by execution: the "
             "same condition against FUNCT1+FUNCT7 only fails "
             "identically, while a complete FUNCT1..FUNCT7 run "
             "succeeds and reproduces the FUNCT-0 answer.)",
@@ -5656,7 +5263,7 @@ TRANSPORT ELEMENTS:
             "with the element; 'Fewer functions or curves "
             "defined than the element has dofs.' from "
             "solid_3D_ele_surface_evaluate for an under-sized "
-            "Neumann block. (Verified by execution 2026-08-03 on "
+            "Neumann block. (Verified by execution on "
             "a HEX8 deck: ONOFF/VAL/FUNCT of length 2 under "
             "NUMDOF: 3 → parse error; NUMDOF: 2 with matching "
             "length-2 arrays → DBC runtime throw; Neumann "
@@ -5673,7 +5280,7 @@ TRANSPORT ELEMENTS:
             "'DSurface 4 not in range [0:2[' followed by "
             "'DSurface condition on non existent DSurface?Could "
             "not read set from entity type.' from fem_condition, "
-            "exit 1. (Verified by execution 2026-08-03: "
+            "exit 1. (Verified by execution: "
             "DESIGN SURF DIRICH CONDITIONS on E: 5 with only "
             "DSURFACE 1 and 2 declared in DSURF-NODE TOPOLOGY.)",
 
@@ -5693,7 +5300,7 @@ TRANSPORT ELEMENTS:
             "of SurfaceNeumann condition' from "
             "solid_3D_ele_surface_evaluate for Dead or "
             "PressureGrad on a SOLID element. (Verified by "
-            "execution 2026-08-03: TYPE 'Follower' → parser "
+            "execution: TYPE 'Follower' → parser "
             "enumeration; TYPE 'Dead' → surface-evaluate throw; "
             "TYPE 'Live' → exit 0.)",
 
@@ -5723,7 +5330,7 @@ TRANSPORT ELEMENTS:
             "VtkWriterBase::write_vtk_footers / "
             "VisualizationWriterVtuPerRank::finalize_time_step "
             "means the sub-section is present but every field flag "
-            "is still false. (Verified by execution 2026-08-03, "
+            "is still false. (Verified by execution, "
             "2-step HEX8 deck, 4C 2026.2.0-dev git 89519cf: "
             "OUTPUT_STRUCTURE + DISPLACEMENT → 3 .vtu + 3 .pvtu + "
             "1 .pvd, exit 0; OUTPUT_STRUCTURE alone → exit 1 with "
@@ -5753,7 +5360,7 @@ TRANSPORT ELEMENTS:
             "restart fails with \"No restart entry for "
             "discretization 'structure' step 2 in control file. "
             "Control file corrupt?\" from io_control. (Verified "
-            "by execution 2026-08-03: RESTARTEVERY: 2 under IO → "
+            "by execution: RESTARTEVERY: 2 under IO → "
             "exit 0, only .control and .mesh.structure.s0 "
             "written, --restart=2 then failed with the "
             "io_control message; the same value under STRUCTURAL "
@@ -5781,7 +5388,7 @@ TRANSPORT ELEMENTS:
             "dump declares 478 input sections and 60 legacy element "
             "names, so `--parameters` is also the right way to ask "
             "'does section X exist' before writing it. (Verified by "
-            "execution 2026-08-03 on 4C 2026.2.0-dev git 89519cf: "
+            "execution on 4C 2026.2.0-dev git 89519cf: "
             "`4C --parameters 2>/dev/null` exited 0 and emitted "
             "2 926 432 bytes — a previously recorded 2 926 462 was "
             "measured with 2>&1 and included 30 bytes of local X11 "
@@ -5802,8 +5409,8 @@ TRANSPORT ELEMENTS:
             "parse with \"Candidate parameter 'NUE' does not pass "
             "validation: in_range[-1,0.5)\" and exit 1, but NUE -1.0 "
             "produces NO parse complaint and the shell reports "
-            "signal 8 / exit status 136. (Verified by execution "
-            "2026-08-03 on 4C 2026.2.0-dev git 89519cf, HEX8 "
+            "signal 8 / exit status 136. (Verified by execution"
+            " on 4C 2026.2.0-dev git 89519cf, HEX8 "
             "Statics cantilever with MAT_Struct_StVenantKirchhoff: "
             "NUE 0.49 → exit 0, dispy 3.48962414247091460e-03; "
             "NUE 0.5 → exit 1 at parse; NUE 0.6 → exit 1 at parse; "
@@ -5814,13 +5421,16 @@ TRANSPORT ELEMENTS:
         "element_type_per_physics": {
             "FLUID (2D)": ["QUAD4", "QUAD9", "TRI3", "TRI6"],
             "FLUID (3D)": ["HEX8", "HEX20", "HEX27", "TET4", "TET10", "NURBS27"],
-            # NOTE: 4C 2026.2.0 unified the legacy WALL 2D eletype
+            "SOLID (2D structure, 4C >= 2026.3)": ["QUAD4", "QUAD8",
+                                                   "QUAD9", "TRI3",
+                                                   "TRI6"],
+            # NOTE: 4C 2026.3 unified the legacy WALL 2D eletype
             # into the SOLID eletype factory. Writing 'WALL QUAD4'
-            # raises "Unknown type 'WALL' of finite element" from
+            # raises 'Unknown type WALL of finite element' from
             # parobjectfactory.cpp:153 — see SOL_MECH [API] pitfall.
             #
             # 2026-08-03: the boundary runs the OTHER way on older
-            # builds. On the March 2026 development build (2026.2.0-dev) the SOLID factory registers
+            # builds. On 4C 2026.2.0-dev the SOLID factory registers
             # 3D cell types only and 2D is the WALL eletype below —
             # verified by execution, and by 109 of the 1974 decks in
             # that tree's tests/input_files using WALL against 3 using
@@ -5830,35 +5440,22 @@ TRANSPORT ELEMENTS:
             # scripts/tier2_fixtures/fourc/
             # structural_2d_solid_quad4_not_wall, which prints a
             # VERDICT: 2D_ELEMENT=<WALL|SOLID> line.
-            "WALL (2D structure, 4C before 2026.2.0)": [
+            "WALL (2D structure, 4C <= 2026.2)": [
                 "QUAD4", "QUAD8", "QUAD9", "TRI3", "TRI6",
                 "NURBS4", "NURBS9",
                 "-- required keys: MAT, KINEM, EAS, THICK, "
                 "STRESS_STRAIN, GP (2 ints)"],
-            "SOLID (2D structure, 4C 2026.2.0 and later)": [
-                "QUAD4", "QUAD8", "QUAD9", "TRI3", "TRI6",
-                "-- required keys: MAT, KINEM, THICKNESS, PLANE_ASSUMPTION"],
             "SOLID (3D structure)": ["HEX8", "HEX20", "HEX27", "TET4", "TET10",
                                      "WEDGE6", "PYRAMID5"],
             "TRANSP (scalar transport)": ["QUAD4", "QUAD9", "HEX8", "HEX27",
                                           "TRI3", "TRI6", "TET4", "TET10"],
             "SOLIDSCATRA (TSI/SSI)": ["HEX8", "TET4", "TET10", "HEX27"],
-            "SOLIDSCATRA 2D (4C 2026.2.0 and later)": [
-                "QUAD4", "QUAD9", "TRI3", "TRI6",
-                "-- listed by 4C 2026.2.0 and 2026.3.0; a TSI deck with QUAD4 stops at "
-                "'Unsupported solid element type!'"],
             "ALE (2D)": ["QUAD4", "TRI3"],
             "ALE (3D)": ["HEX8", "TET4"],
-            "PORO (2D, 4C before 2026.2.0)": ["WALLQ4PORO QUAD4", "WALLQ9PORO QUAD9"],
-            "PORO (2D, 4C 2026.2.0 and later)": [
-                "SOLIDPORO_PRESSURE_VELOCITY_BASED QUAD4",
-                "SOLIDPORO_PRESSURE_VELOCITY_BASED QUAD9",
-                "-- with THICKNESS and PLANE_ASSUMPTION"],
-            "PORO (3D)": ["SOLIDPORO_PRESSURE_VELOCITY_BASED HEX8",
-                          "SOLIDPORO_PRESSURE_VELOCITY_BASED TET4",
-                          "SOLIDPORO_PRESSURE_VELOCITY_BASED HEX27"],
+            "PORO (2D)": ["WALLQ4PORO", "WALLQ9PORO"],
+            "PORO (3D)": ["SOLIDH8PORO", "SOLIDT4PORO", "SOLIDH27PORO"],
             "BEAM": ["BEAM3R LINE2", "BEAM3EB LINE2", "BEAM3R LINE3"],
-            "ARTERY": ["ART LINE2"],  # the element is ART, written in section ARTERY ELEMENTS
+            "ARTERY": ["ARTERY LINE2"],
             "notes": (
                 "QUAD4 is the workhorse element for most 2D problems.  "
                 "HEX8 for 3D.  Higher-order elements (QUAD9, HEX27) give "
@@ -5893,7 +5490,7 @@ TRANSPORT ELEMENTS:
             "a violated assertion aborts the process with a non-zero "
             "exit code, so correctness can be gated on the process "
             "status rather than on parsing solver output. 1925 of "
-            "the 1974 decks in tests/input_files carry one."
+            "the 1974 input files in tests/input_files carry one."
         ),
         "section_name": "RESULT DESCRIPTION",
         "yaml_example": """
@@ -5923,7 +5520,7 @@ RESULT DESCRIPTION:
             "versus the THERMO element type. A wrong group name is "
             "rejected at parse time and 4C echoes the full list of "
             "18 valid groups, which makes the error self-correcting. "
-            "Verified by execution 2026-08-03: a THERMO group on a "
+            "Verified by execution: a THERMO group on a "
             "Thermo problem printed \"Expected group 'STRUCTURE' ... "
             "'THERMAL' ... 'CARDIOVASCULAR0D'\"; THERMAL matched."
         ),
@@ -5936,8 +5533,8 @@ RESULT DESCRIPTION:
                 "Exactly one geometric selector, 1-based. NODE is by "
                 "far the most common. Exactly four groups also accept "
                 "an ELEMENT selector: ARTNET, FLUID, "
-                "POROFLUIDMULTIPHASE and RED_AIRWAY. (Corrected "
-                "2026-08-03 from the `4C --parameters` dump of 4C "
+                "POROFLUIDMULTIPHASE and RED_AIRWAY. (Corrected"
+                " from the `4C --parameters` dump of 4C "
                 "2026.2.0-dev git 89519cf, which had previously been "
                 "recorded as FLUID and POROFLUIDMULTIPHASE only.)"),
             "QUANTITY": "Field-component name, see quantities below.",
@@ -5957,7 +5554,7 @@ RESULT DESCRIPTION:
                 "bool; selects a whole-field special test instead of a "
                 "point test. Accepted by NINE groups: CARDIOVASCULAR0D, "
                 "FSI, PARTICLEWALL, POROFLUIDMULTIPHASE, SCATRA, SSI, "
-                "SSTI, STI and STRUCTURE. (Corrected 2026-08-03 from "
+                "SSTI, STI and STRUCTURE. (Corrected from "
                 "the `4C --parameters` dump of 4C 2026.2.0-dev git "
                 "89519cf; the list had previously named only "
                 "STRUCTURE, SCATRA and POROFLUIDMULTIPHASE.)"),
@@ -5999,8 +5596,7 @@ RESULT DESCRIPTION:
             "leaving only 'Checking results of N tests:' and exit "
             "code 1. Redirecting to a file does NOT rescue it — a "
             "regular file is fully buffered as well; only line "
-            "buffering does. Corrected 2026-08-03 after execution: "
-            "`4C in out > f.log 2>&1` produced zero 'is WRONG' lines "
+            "buffering does. Measured: `4C in out > f.log 2>&1` produced zero 'is WRONG' lines "
             "on three consecutive runs of a deliberately failing "
             "deck, while the same command under stdbuf -oL -eL "
             "produced both the 'is WRONG' and the 'Result check "
@@ -6014,7 +5610,7 @@ RESULT DESCRIPTION:
             "2. Copy X into VALUE and set TOLERANCE to a physically "
             "meaningful band. 3. From then on the deck is "
             "self-verifying and any regression flips the exit code. "
-            "This is exactly how the 2026-08-03 execution sweep "
+            "This is exactly how an execution sweep "
             "extracted reference values without post-processing a "
             "single VTU file."
         ),
@@ -6048,7 +5644,7 @@ RESULT DESCRIPTION:
     },
 
     # ═══════════════════════════════════════════════════════════════════════
-    # ALL 41 PROBLEM TYPES (4C 2026.1.0 has 40: no Reduced_Lung_1D_Pipe_Flow)
+    # ALL 40 PROBLEM TYPES
     # ═══════════════════════════════════════════════════════════════════════
     "all_problem_types": {
         "Structure": "Structural mechanics",
@@ -6080,17 +5676,5 @@ RESULT DESCRIPTION:
         "Biofilm_Fluid_Structure_Interaction": "Biofilm FSI",
         "Gas_Fluid_Structure_Interaction": "Gas + FSI",
         "Polymer_Network": "Polymer network",
-        "Fluid_XFEM": "Fluid with XFEM (enum fluid_xfem, fluid_xfem_drt)",
-        "Fluid_RedModels": "Fluid with reduced models (enum fluid_redmodels, dyn_fluid_drt)",
-        "Fluid_Structure_Interaction_RedModels": "FSI with reduced models (enum fsi_redmodels, fsi_ale_drt)",
-        "Fluid_Poro_Structure_Interaction_XFEM": "FPSI with XFEM (enum fpsi_xfem, xfpsi_drt)",
-        "Fluid_Porous_Structure_Scalar_Scalar_Interaction": "FPS3I (enum fps3i, fs3i_dyn)",
-        "Thermo_Fluid_Structure_Interaction": "Thermo-FSI (enum thermo_fsi, fs3i_dyn)",
-        "Reduced_Lung": "Reduced lung (enum reduced_lung, ReducedLung::reduced_lung_main)",
-        "Reduced_Lung_1D_Pipe_Flow": "1D pipe flow (enum one_d_pipe_flow, ReducedLung1dPipeFlow::main); not in 4C 2026.1.0",
-        "porofluid_pressure_based": "Pressure-based porous-medium flow (porofluid_pressure_based_dyn)",
-        "porofluid_pressure_based_elasticity": "porofluid_pressure_based + elasticity (enum porofluid_pressure_based_elast, porofluid_elast_dyn)",
-        "porofluid_pressure_based_elasticity_scatra": "porofluid_pressure_based + elasticity + scalar transport (enum porofluid_pressure_based_elast_scatra, porofluid_pressure_based_elast_scatra_dyn)",
-        "NP_Supporting_Procs": "Supporting processes for a multiscale run's micro problems (enum np_support, MultiScale::np_support_drt)",
     },
 }

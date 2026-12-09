@@ -40,28 +40,62 @@ import json
 from pathlib import Path
 
 import numpy as np
-from scipy.interpolate import LinearNDInterpolator, NearestNDInterpolator
 from skfem import (Basis, BilinearForm, ElementTriP1, ElementTriP2,
                    ElementVector, LinearForm, MeshTri, asm, condense, solve)
 from skfem.helpers import ddot, sym_grad, trace
 
 import logging
 
-# ── EDIT THIS BLOCK ─ every number below is an ARBITRARY PLACEHOLDER.
-#    Replace ALL of them with your problem's geometry, material and BCs.
-PARTNER   = "thermal"     # the thermal participant's `name` in couple(...)
-X0, X1    = 0.0, 2.0      # the body (BOTH participants use the same body)
-Y0, Y1    = 0.0, 0.5
-NX, NY    = 34, 8         # this participant's OWN mesh; need not match the partner
-E_MOD     = 2.1e11        # Young's modulus, Pa
-NU        = 0.29          # Poisson ratio
-BETA      = 6.3e7         # thermal stress modulus (3*lam+2*mu)*alpha, Pa/K
-THETA_INIT = 10.0         # iteration-1 fallback for the imported theta = T-T_ref, K
+# ── EDIT THIS BLOCK ─ YOUR SETTINGS, each one yours to choose. No value of the problem is here: its data (the
+#    body, the material, beta) come from config.json alone, read by the served block THE PROBLEM'S DATA below,
+#    and a datum config.json does not state stops this script before it solves, naming the key.
+PARTNER   = "thermal"     # SETTING: the thermal participant's `name` in couple(...)
+NX, NY    = 34, 8         # SETTING: this participant's OWN mesh; need not match the partner
+THETA_INIT = 10.0         # SETTING: iteration-1 fallback for the imported theta = T-T_ref, K
 # ─────────────────────────────────────────────────────────────────────────
+# config.json "receives": ["values"]: this side reads its partner's values
+# ── THE PROBLEM'S DATA COME FROM config.json ALONE (served) ─ keep this block. ./config.json (and the
+#    OPENPASO_CONFIG_JSON a couple call hands in, which wins) states them; openpaso_interface.problem_data is the one
+#    reader, each datum under the problem file's key, in its form, and a datum this contract needs that config.json
+#    does not state stops it here, naming the key. It sets X0, X1, Y0, Y1 (the body x0 .. y1: BOTH participants the
+#    same body), E_MOD, NU (E and nu, Pa; or lam and mu converted) and BETA (beta, the thermal stress modulus
+#    (3*lam+2*mu)*alpha, Pa/K).
+#    A DATUM'S FUNCTION MADE FROM AN EXPRESSION OF config.json (the source, a coefficient, an outer piece's datum)
+#    EVALUATES ON THE COORDINATES IT IS GIVEN: on numbers and NumPy arrays with NumPy's functions, returning their
+#    shape; on a code's own symbolic coordinates (NGSolve's x, y; the components of UFL's SpatialCoordinate) with that
+#    code's functions, returning the datum in that code's symbolic type. A datum stated per region chooses its region
+#    by the point and takes numbers and arrays only.
+_cfg = {}
+for _src, _txt in (("config.json", Path("config.json").read_text() if Path("config.json").is_file() else ""),
+                   ("OPENPASO_CONFIG_JSON", __import__("os").environ.get("OPENPASO_CONFIG_JSON", ""))):
+    try:
+        _cfg.update(**json.loads(_txt or "{}"))
+    except (ValueError, TypeError) as _e:
+        raise SystemExit(f"{_src} could not be read ({_e}); nothing was solved")
+from openpaso_interface import problem_data, retired_stop
+if retired_stop(_cfg):
+    raise SystemExit(retired_stop(_cfg))
+try:
+    _D = problem_data(_cfg, need=("box", "material", "beta"))
+except ValueError as _e:
+    raise SystemExit(f"PROBLEM DATA: config.json {_e}. Nothing was solved")
+(X0, X1), (Y0, Y1) = _D["box"]
+if "E" in _D:
+    E_MOD, NU = _D["E"], _D["nu"]
+else:
+    _lam, _mu = _D["lam"], _D["mu"]
+    E_MOD, NU = _mu * (3.0 * _lam + 2.0 * _mu) / (_lam + _mu), _lam / (2.0 * (_lam + _mu))
+BETA = _D["beta"]
+print(_D["said"])
+# THE OUTER CONDITIONS OF THIS SIDE ARE YOUR SOLVE'S AND ARE NOT COMPARED WITH DATA: config.json states no outer data
+#   for this side's field in the problem file's form (a piece held in every component, or natural), so no served line
+#   judges which nodes the solve holds on its outer boundary. A support that holds one component of the displacement
+#   (a roller) is one that form cannot state.
 
 LAM = E_MOD * NU / ((1.0 + NU) * (1.0 - 2.0 * NU))
 MU = E_MOD / (2.0 * (1.0 + NU))
-TOL = 1e-9 * max(X1 - X0, Y1 - Y0)
+from openpaso_interface import coord_tol   # two points are one at the coordinate identity (no print digits are
+TOL = coord_tol(None, max(X1 - X0, Y1 - Y0), [(X0, Y0), (X1, Y1)])   # read: its own coordinates' round-off)
 
 
 
@@ -96,19 +130,23 @@ def read_imports():
 
 
 def sample(imp, key, fallback, pts):
-    """Map the partner's nodal samples onto THIS participant's nodes (see the
-    thermal participant for why this is a 2-D scattered interpolation)."""
+    """Map the partner's nodal samples onto THIS participant's nodes: the
+    partner's own field on the cells its export declares (imports.json "cells",
+    VTK order, and "degree"), evaluated at each node by those cells' shape
+    functions (openpaso_interface.OwnElements); a node in none of its cells is
+    refused, not extrapolated (see the thermal participant for why this is a
+    2-D field, not a line)."""
     if not imp or not imp.get("coordinates"):
         return np.full(pts.shape[0], float(fallback))
     src = np.asarray(imp["coordinates"], float)[:, :2]
     val = np.asarray(imp.get(key, []), float).ravel()
     if val.size != src.shape[0]:
-        return np.full(pts.shape[0], float(fallback))
-    out = LinearNDInterpolator(src, val)(pts)
-    bad = ~np.isfinite(out)
-    if np.any(bad):
-        out[bad] = NearestNDInterpolator(src, val)(pts[bad])
-    return out
+        raise SystemExit(f"imports.json holds {val.size} values of {key!r} for {src.shape[0]} coordinates: one "
+                         f"value per coordinate is needed, and nothing is carried from a block that does not "
+                         f"say where its values are")
+    from openpaso_interface import OwnElements
+    own = OwnElements(src.tolist(), imp["cells"], imp["degree"])
+    return np.array([own.evaluate(val.tolist(), p)[0][0] for p in np.asarray(pts, float).tolist()])
 
 
 imp = read_imports()
@@ -116,12 +154,16 @@ imp = read_imports()
 # MAKE THIS CODE SPEAK, BEFORE THE SOLVE RUNS. It is silent by default, and a
 # per-level run log carrying no line the solver itself emitted cannot
 # establish which code ran on this side, however right its numbers are.
-# It sits HERE, beside the level rule, and not up with the imports:
-# measured over agent-written participants, a line placed in the import
-# block survived in about half of them because that block gets rewritten,
-# while everything beside the level rule survived in all of them.
+# It sits HERE, beside the level rule, and not up with the imports: a line
+# placed in the import block goes when that block is rewritten.
 logging.basicConfig(level=logging.INFO)
 
+# Uses: the body X0..X1 by Y0..Y1, NX and NY.
+# Leaves:
+#   `tb`  a CellBasis of P1 on the body's mesh, where the fields are exchanged: the served lines read its nodes.
+#   `ub`  a CellBasis of the two-component P2 element on the same mesh, the displacement's: the served lines
+#     interpolate on it and split its components.
+# The lines after it stop when the partner's block in imports.json holds other than one value per coordinate.
 # ── SOLVE ─ openPASO DOES NOT SERVE THIS ─ begin
 mesh = MeshTri.init_tensor(np.linspace(X0, X1, NX + 1),
                            np.linspace(Y0, Y1, NY + 1))
@@ -134,6 +176,11 @@ pts = tb.doflocs.T                        # (nnode, 2) — where fields are exch
 theta = sample(imp, "values", THETA_INIT, pts)
 
 
+# Uses: ub and tb, theta (the imported temperature change at tb's nodes), LAM, MU, BETA and TOL.
+# Leaves:
+#   `u`  the displacement, a dof vector of ub, solved with the thermal stress of theta.
+# The lines after it stop when an exported value is not finite, when the exported volumetric strain is exactly zero at
+# every point, or when the export's coordinates are empty.
 # ── SOLVE ─ openPASO DOES NOT SERVE THIS ─ begin
 @BilinearForm
 def elasticity(u, v, w):
@@ -179,21 +226,28 @@ print(f"[skfem mech] n={tb.N} theta_in=[{theta.min():.6f},{theta.max():.6f}] "
 # ── EXPORT SELF-CHECK ─ keep this block. An export that is not finite is
 #    worthless however well the iteration behaved, and a field that came out
 #    identically zero still couples, still converges and still hands in tidy
-#    levels. A zero volumetric strain is what a mechanical side reports when the thermal load never arrived.
+#    levels.
 _chk_vals = np.asarray(evol, float).ravel()
 if not np.isfinite(_chk_vals).all():
     raise SystemExit("EXPORT SELF-CHECK: non-finite interface values; the "
                      "solve did not produce a usable field, so nothing was "
                      "exported")
 if _chk_vals.size and np.abs(_chk_vals).max() == 0.0:
-    raise SystemExit("EXPORT SELF-CHECK: every exported interface value is "
-                     "exactly zero. That is the no-response answer, not a "
-                     "solve: the partner's data never reached the assembled "
-                     "system. Fix the application; do not couple on")
+    raise SystemExit(f"EXPORT SELF-CHECK: the exported volumetric strain is exactly 0.0 at all "
+                     f"{_chk_vals.size} of its points. Do not couple on")
 
-Path("exports.json").write_text(json.dumps({
+# THE EXPORT DECLARES ITS CELLS: the cells of tb (the exchanged field's own), each cell's dofs put into VTK order
+# from the element's reference dof locations (tb.elem.doflocs) by vtk_permutation, as indices into `coordinates`
+# (the dofs, in dof order); their degree is the element's (a 3- or 4-node cell: 1; 6 or 9: 2).
+from openpaso_interface import vtk_permutation
+_perm = vtk_permutation(tb.elem.doflocs)
+from openpaso_interface import refuse_empty_interface
+Path("exports.json").write_text(json.dumps(refuse_empty_interface({
     "field_name": "volumetric_strain",
     "n_points": int(tb.N),
     "coordinates": [[float(a), float(b)] for a, b in pts],
+    "cells": np.asarray(tb.element_dofs).T[:, _perm].tolist(),
+    "degree": {3: 1, 4: 1, 6: 2, 9: 2}[len(_perm)],
+    "cell_dim": 2,                   # a whole-body field of a 2-D side
     "values": [float(e) for e in evol],
-}, indent=2))
+}), indent=2))

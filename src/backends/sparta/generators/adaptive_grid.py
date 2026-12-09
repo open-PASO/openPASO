@@ -3,36 +3,50 @@
 from ._common import output_idioms
 
 
+from ..._placeholders import as_float, is_placeholder, markup_value as _v, setting
+
+
 def _adapt_circle_2d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values for
-    your specific problem.
+    """FORMAT TEMPLATE — every problem value is a <name> placeholder unless
+    params give it; determine each one for your specific problem.
 
     Static refinement around a surface (adapt_grid, one-shot) followed by
     dynamic refinement on particle count during the run (fix adapt).
     """
-    nx = params.get("nx", 20)
-    ny = params.get("ny", 20)
-    vstream = params.get("vstream", 100.0)
-    nrho = params.get("nrho", 1.0)
-    fnum = params.get("fnum", 0.001)
-    maxlevel = params.get("maxlevel", 3)
-    dt = params.get("dt", 1.0e-4)
-    nevery = params.get("nevery", 100)
-    nsteps = params.get("nsteps", 500)
+    nx = _v(params, "nx")
+    ny = _v(params, "ny")
+    vstream = _v(params, "vstream")
+    nrho = _v(params, "nrho")
+    fnum = _v(params, "fnum")
+    # settings (not problem values): the refinement depth cap and the adaptation/averaging/output interval;
+    # the refine/coarsen thresholds 20.0 5.0, the surface refinement 0.15 iterate 2 and gridcut in the text
+    # are settings of the adaptation too
+    maxlevel = setting(params, "maxlevel", 3)
+    dt = _v(params, "dt")
+    nevery = setting(params, "nevery", 100)
+    nsteps = _v(params, "nsteps")
+    xlo, xhi, ylo, yhi = _v(params, "xlo"), _v(params, "xhi"), _v(params, "ylo"), _v(params, "yhi")   # the box
+    t_wall, acc = _v(params, "t_wall"), _v(params, "acc")   # the wall temperature and accommodation
+    temp = _v(params, "temp")                            # the freestream temperature
+    frac_N, frac_O = _v(params, "frac_N"), _v(params, "frac_O")   # the freestream species fractions
+    vstream_y = _v(params, "vstream_y")                  # the inflow's y velocity (z: the 2d plane reduction)
+    u_wall_x, u_wall_y = _v(params, "u_wall_x"), _v(params, "u_wall_y")   # the body wall's velocity (diffuse 'translate')
     return f"""\
 # Grid adaptation around a surface - SPARTA DSMC
 seed             12345
 dimension        2
 global           gridcut 0.0 nrho {nrho} fnum {fnum}
 boundary         o r p
-create_box       0 10 0 10 -0.5 0.5
+create_box       {xlo} {xhi} {ylo} {yhi} -0.5 0.5
 create_grid      {nx} {ny} 1
 species          air.species N O
-mixture          air N O vstream {vstream} 0.0 0.0
+mixture          air N O vstream {vstream} {vstream_y} 0.0 temp {temp}
+mixture          air N frac {frac_N}
+mixture          air O frac {frac_O}
 read_surf        data.circle
-surf_collide     wall diffuse 300.0 1.0
+surf_collide     wall diffuse {t_wall} {acc} translate {u_wall_x} {u_wall_y} 0.0
 surf_modify      all collide wall
-# WARNING, measured on this build: at the DEFAULT nrho 1.0 / fnum 0.001 this
+# WARNING, measured on this build: at nrho 1.0 / fnum 0.001 this
 # collide line is INERT — a run reports 'SurfColl occurs = 73827' but
 # 'Collide occurs = 0 (0K)'. Grid adaptation driven by a collision-derived
 # quantity (cell Knudsen number, mean free path) is therefore meaningless at
@@ -77,10 +91,7 @@ KNOWLEDGE = {
                                       "or 'subset <lev> <xrange> <yrange> "
                                       "<zrange> <cx> <cy> <cz>' for EVERY level "
                                       "2..N — static hierarchical refinement at "
-                                      "setup time. There is NO 'level' keyword: "
-                                      "an earlier catalog gave 'create_grid Nx "
-                                      "Ny Nz level <n> <region> <nx> <ny> <nz>' "
-                                      "and that form does not parse. The level "
+                                      "setup time. There is NO 'level' keyword: 'create_grid Nx Ny Nz level <n> <region> <nx> <ny> <nz>' does not parse. The level "
                                       "index is 1-based with level 1 being the "
                                       "root grid, so the first refinable level "
                                       "is 2, and a level range may be written "
@@ -133,25 +144,21 @@ KNOWLEDGE = {
             "fix's Nfreq — and the stats interval that prints any dependent "
             "quantity is subject to the same rule. There are THREE different "
             "messages depending on who reads the fix, and the one for the "
-            "adapt itself is easy to miss — an earlier wording listed only the "
-            "other two, so a guard built from it would not fire on the mistake "
-            "the entry is about. They do not all abort in the same place, and "
-            "an earlier wording said all three were 'a mid-run abort right "
-            "after the step-0 stats line': only the compute reduce one is. "
+            "adapt itself is easy to miss — a guard built from the other two alone does not fire on the mistake the entry is about. They do not all abort in the same place: only the compute reduce one is 'a mid-run abort right after the step-0 stats line'. "
             "The adapt's own complaint and the stats one fire at SETUP with no "
             "stats row printed at all. "
             "Signal: 'ERROR: Fix for adapt not computed at compatible time "
             "(../adapt_grid.cpp:502)' when the adapt Nevery is not a multiple "
             "of the fix Nfreq, before any stats row; 'ERROR: Stats and fix not "
-            "computed at compatible times (../stats.cpp:203)' (line 209 in 27Aug2026) when stats_style "
+            "computed at compatible times (../stats.cpp:203)' when stats_style "
             "prints f_<ID> for a fix producing a GLOBAL SCALAR such as "
             "fix ave/time, also before any stats row — printing a PER-GRID fix "
             "that way gives 'ERROR: Stats fix does not compute scalar "
-            "(../stats.cpp:705)' (line 814 in 27Aug2026) instead, a shape complaint raised while the "
+            "(../stats.cpp:705)' instead, a shape complaint raised while the "
             "stats_style line is parsed and before any frequency is compared, "
             "so grepping for :203 after the per-grid mistake finds nothing; "
             "'ERROR: Fix used in compute reduce not computed at compatible time "
-            "(../compute_reduce.cpp:805)' (line 809 in 27Aug2026) when a compute reduce reads it, and "
+            "(../compute_reduce.cpp:805)' when a compute reduce reads it, and "
             "that one does abort mid-run, right after the step-0 stats line.",
 
             "[Physics] Adapting on particle count refines where particles "
@@ -162,9 +169,7 @@ KNOWLEDGE = {
             "Signal: after adaptation the cell Knudsen minimum, reduced with a "
             "compute reduce in min mode over c_lam[2], has not improved — "
             "that alone is the "
-            "observable, and the refinement went to the wrong cells. Do NOT "
-            "also require Ngrid to have grown several-fold; an earlier wording "
-            "bundled the two and only the first holds. Refining on particle "
+            "observable, and the refinement went to the wrong cells. Do NOT also require Ngrid to have grown several-fold: only the first holds. Refining on particle "
             "count splits a cell's particles among its children, which drops "
             "them below the threshold immediately, so the criterion is "
             "SELF-LIMITING: measured on a Mach-5 cylinder case the cell count "
@@ -202,7 +207,7 @@ KNOWLEDGE = {
             "and 'ERROR: Create_grid region ID does not exist' for a region "
             "that was never defined. When it works, the 'Created <N> child "
             "grid cells' line and the Maxlevel stats column both go up. "
-            "(Verified 2026-08-07)",
+            "(Verified)",
 
             "[Setup] 'fix <ID> grid/check <Nevery> error|warn|silent [outside "
             "yes|no]' is an INTERNAL-CONSISTENCY assertion on SPARTA's own "
@@ -225,7 +230,7 @@ KNOWLEDGE = {
             "conclude from that zero that the grid, the timestep or the "
             "geometry is adequate; those need lambda/grid, a timestep-halving "
             "comparison and the watertight check respectively. "
-            "(Verified 2026-08-07)",
+            "(Verified)",
 
             "[Output] 'fix <ID> balance <Nevery> <thresh> <style>' is not a "
             "no-op on a serial build but it is not a diagnostic either: it "
@@ -239,7 +244,7 @@ KNOWLEDGE = {
             "Signal: the f_<ID> column pinned at 1 for the entire run on a "
             "serial build; the 'Running on 1 MPI task(s)' banner at the top of "
             "the log is the confirmation that this is what you are looking at. "
-            "(Verified 2026-08-07)",
+            "(Verified)",
 
             "[Setup] 'fix <ID> move/surf <surf-group> <Nevery> <Nlarge> trans|"
             "rotate ...' re-cuts the grid every Nevery steps as the geometry "
@@ -258,10 +263,10 @@ KNOWLEDGE = {
             "Signal: a 'Cut2d failed on proc 0 in cell ID: <n>' block naming "
             "the cell's corners and its surface list, followed by 'ERROR on "
             "proc 0: WB: Point appears last in more than one CLINE "
-            "(../cut2d.cpp:289)' (line 291 in 27Aug2026) — or its cut3d equivalent. Read that as a "
+            "(../cut2d.cpp:289)' — or its cut3d equivalent. Read that as a "
             "geometry-motion problem, not as a bad surface file: the same file "
             "reads and cuts cleanly when it is stationary. "
-            "(Verified 2026-08-07)",
+            "(Verified)",
         ],
     },
 }

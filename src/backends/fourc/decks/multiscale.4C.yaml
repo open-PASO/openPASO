@@ -1,5 +1,7 @@
+# Settings kept as written (not problem values; each decides how 4C solves, never the problem): OUTPUT_BIN, STRUCT_DISP, VERBOSITY, FILESTEPS, RESTARTEVERY and the runtime VTK entries (output); TOLDISP and NORMCOMBI_RESFDISP (the Newton stop); RHO_INF 0.7 (the generalized-alpha method's spectral radius at infinite frequency, Chung & Hulbert 1993); SOLVER 1 UMFPACK (a direct solve); RUNTIMEOUTPUT_GP (which micro Gauss points write output).
+# Structure, not problem values: MICRODIS_NUM numbers the independent micro discretisations; a Neumann VAL on a component with FUNCT 1 scales FUNCT1, the load ramp; PROBLEM SIZE counts the mesh's elements and nodes; MATERIALS and NUMDF are structure; INITIALDISP/STARTFUNCNO and the Velocity INITIAL FIELD condition on DVOL 1 (every node) name the FUNCTs that hold the macro structure's initial state (values).
 TITLE:
-  - This test case consists of 8 macro elements, each of which contains a
+  - This test case consists of macro elements, each of which contains a
   - microscale that is specified in the material of the macro element via the
   - corresponding file name. The micro file (here sohex8_multiscale_micro.mat.4C.yaml)
   - is expected in the same directory.
@@ -15,8 +17,8 @@ TITLE:
   - (sohex8_multiscale_npsupport.4C.yaml) for the supporting procs does not have
   - to be adapted.
 PROBLEM SIZE:
-  ELEMENTS: 8
-  NODES: 27
+  ELEMENTS: <number_of_elements>
+  NODES: <number_of_nodes>
   MATERIALS: 1
   NUMDF: 6
 PROBLEM TYPE:
@@ -35,14 +37,16 @@ IO/RUNTIME VTK OUTPUT/STRUCTURE:
   DISPLACEMENT: true
 STRUCTURAL DYNAMIC:
   RESTARTEVERY: 1
-  TIMESTEP: 0.5
-  NUMSTEP: 3
-  MAXTIME: 5000
-  M_DAMP: 0.5
-  K_DAMP: 0.5
+  TIMESTEP: <timestep>
+  NUMSTEP: <number_of_steps>
+  MAXTIME: <end_time>
+  M_DAMP: <rayleigh_mass_coefficient>
+  K_DAMP: <rayleigh_stiffness_coefficient>
   TOLDISP: 1e-08
   NORMCOMBI_RESFDISP: "Or"
   LINEAR_SOLVER: 1
+  INITIALDISP: "displacement_by_function"
+  STARTFUNCNO: 2
 STRUCTURAL DYNAMIC/GENALPHA:
   RHO_INF: 0.7
 SOLVER 1:
@@ -52,194 +56,65 @@ DESIGN SURF NEUMANN CONDITIONS:
   - E: 2
     NUMDOF: 3
     ONOFF: [0, 0, 1]
-    VAL: [0, 0, -1]
+    VAL: [0, 0, <face2_load_z>]
     FUNCT: [0, 0, 1]
   - E: 4
     NUMDOF: 3
     ONOFF: [0, 0, 1]
-    VAL: [0, 0, 1]
+    VAL: [0, 0, <face4_load_z>]
     FUNCT: [0, 0, 1]
+# the structure's initial velocity (FUNCT holds it, a value) on the set of every structure node
+DESIGN VOL INITIAL FIELD CONDITIONS:
+  - E: 1
+    FIELD: "Velocity"
+    FUNCT: 3
 DNODE-NODE TOPOLOGY:
-  - "NODE 1 DNODE 1"
-  - "NODE 9 DNODE 2"
-  - "NODE 21 DNODE 3"
-  - "NODE 10 DNODE 4"
-  - "NODE 11 DNODE 5"
-  - "NODE 22 DNODE 6"
-  - "NODE 27 DNODE 7"
-  - "NODE 23 DNODE 8"
+  # one line per node of each set, "NODE i DNODE k"
+  <dnode_topology>
 DLINE-NODE TOPOLOGY:
-  - "NODE 1 DLINE 1"
-  - "NODE 2 DLINE 1"
-  - "NODE 9 DLINE 1"
-  - "NODE 9 DLINE 2"
-  - "NODE 12 DLINE 2"
-  - "NODE 21 DLINE 2"
-  - "NODE 21 DLINE 3"
-  - "NODE 13 DLINE 3"
-  - "NODE 10 DLINE 3"
-  - "NODE 10 DLINE 4"
-  - "NODE 3 DLINE 4"
-  - "NODE 1 DLINE 4"
-  - "NODE 1 DLINE 5"
-  - "NODE 4 DLINE 5"
-  - "NODE 11 DLINE 5"
-  - "NODE 11 DLINE 6"
-  - "NODE 14 DLINE 6"
-  - "NODE 22 DLINE 6"
-  - "NODE 22 DLINE 7"
-  - "NODE 24 DLINE 7"
-  - "NODE 27 DLINE 7"
-  - "NODE 27 DLINE 8"
-  - "NODE 25 DLINE 8"
-  - "NODE 23 DLINE 8"
-  - "NODE 23 DLINE 9"
-  - "NODE 15 DLINE 9"
-  - "NODE 11 DLINE 9"
-  - "NODE 9 DLINE 10"
-  - "NODE 16 DLINE 10"
-  - "NODE 22 DLINE 10"
-  - "NODE 21 DLINE 11"
-  - "NODE 26 DLINE 11"
-  - "NODE 27 DLINE 11"
-  - "NODE 10 DLINE 12"
-  - "NODE 17 DLINE 12"
-  - "NODE 23 DLINE 12"
+  # one line per node of each set, "NODE i DLINE k"
+  <dline_topology>
 DSURF-NODE TOPOLOGY:
-  - "NODE 1 DSURFACE 1"
-  - "NODE 9 DSURFACE 1"
-  - "NODE 11 DSURFACE 1"
-  - "NODE 22 DSURFACE 1"
-  - "NODE 2 DSURFACE 1"
-  - "NODE 4 DSURFACE 1"
-  - "NODE 14 DSURFACE 1"
-  - "NODE 16 DSURFACE 1"
-  - "NODE 6 DSURFACE 1"
-  - "NODE 1 DSURFACE 2"
-  - "NODE 9 DSURFACE 2"
-  - "NODE 21 DSURFACE 2"
-  - "NODE 10 DSURFACE 2"
-  - "NODE 2 DSURFACE 2"
-  - "NODE 12 DSURFACE 2"
-  - "NODE 13 DSURFACE 2"
-  - "NODE 3 DSURFACE 2"
-  - "NODE 7 DSURFACE 2"
-  - "NODE 9 DSURFACE 3"
-  - "NODE 21 DSURFACE 3"
-  - "NODE 22 DSURFACE 3"
-  - "NODE 27 DSURFACE 3"
-  - "NODE 12 DSURFACE 3"
-  - "NODE 24 DSURFACE 3"
-  - "NODE 16 DSURFACE 3"
-  - "NODE 26 DSURFACE 3"
-  - "NODE 20 DSURFACE 3"
-  - "NODE 11 DSURFACE 4"
-  - "NODE 22 DSURFACE 4"
-  - "NODE 27 DSURFACE 4"
-  - "NODE 23 DSURFACE 4"
-  - "NODE 14 DSURFACE 4"
-  - "NODE 24 DSURFACE 4"
-  - "NODE 25 DSURFACE 4"
-  - "NODE 15 DSURFACE 4"
-  - "NODE 19 DSURFACE 4"
-  - "NODE 21 DSURFACE 5"
-  - "NODE 10 DSURFACE 5"
-  - "NODE 27 DSURFACE 5"
-  - "NODE 23 DSURFACE 5"
-  - "NODE 13 DSURFACE 5"
-  - "NODE 25 DSURFACE 5"
-  - "NODE 26 DSURFACE 5"
-  - "NODE 17 DSURFACE 5"
-  - "NODE 18 DSURFACE 5"
-  - "NODE 1 DSURFACE 6"
-  - "NODE 10 DSURFACE 6"
-  - "NODE 11 DSURFACE 6"
-  - "NODE 23 DSURFACE 6"
-  - "NODE 3 DSURFACE 6"
-  - "NODE 4 DSURFACE 6"
-  - "NODE 15 DSURFACE 6"
-  - "NODE 17 DSURFACE 6"
-  - "NODE 5 DSURFACE 6"
+  # one line per node of each set, "NODE i DSURFACE k"
+  <dsurf_topology>
 DVOL-NODE TOPOLOGY:
-  - "NODE 1 DVOLUME 1"
-  - "NODE 9 DVOLUME 1"
-  - "NODE 21 DVOLUME 1"
-  - "NODE 10 DVOLUME 1"
-  - "NODE 11 DVOLUME 1"
-  - "NODE 22 DVOLUME 1"
-  - "NODE 27 DVOLUME 1"
-  - "NODE 23 DVOLUME 1"
-  - "NODE 2 DVOLUME 1"
-  - "NODE 12 DVOLUME 1"
-  - "NODE 13 DVOLUME 1"
-  - "NODE 3 DVOLUME 1"
-  - "NODE 4 DVOLUME 1"
-  - "NODE 14 DVOLUME 1"
-  - "NODE 24 DVOLUME 1"
-  - "NODE 25 DVOLUME 1"
-  - "NODE 15 DVOLUME 1"
-  - "NODE 16 DVOLUME 1"
-  - "NODE 26 DVOLUME 1"
-  - "NODE 17 DVOLUME 1"
-  - "NODE 6 DVOLUME 1"
-  - "NODE 7 DVOLUME 1"
-  - "NODE 20 DVOLUME 1"
-  - "NODE 19 DVOLUME 1"
-  - "NODE 18 DVOLUME 1"
-  - "NODE 5 DVOLUME 1"
-  - "NODE 8 DVOLUME 1"
+  # one line per node of each set, "NODE i DVOL k"
+  <dvol_topology>
 NODE COORDS:
-  - "NODE 1 COORD -1.000000000000000e+00 -1.000000000000000e+00 -1.000000000000000e+00"
-  - "NODE 2 COORD 0.000000000000000e+00 -1.000000000000000e+00 -1.000000000000000e+00"
-  - "NODE 3 COORD -1.000000000000000e+00 0.000000000000000e+00 -1.000000000000000e+00"
-  - "NODE 4 COORD -1.000000000000000e+00 -1.000000000000000e+00 0.000000000000000e+00"
-  - "NODE 5 COORD -1.000000000000000e+00 -3.084013079635017e-16 -1.357421119951852e-16"
-  - "NODE 6 COORD 3.084013079635017e-16 -1.000000000000000e+00 -1.357421119951852e-16"
-  - "NODE 7 COORD -1.220811646218678e-16 1.220811646218678e-16 -1.000000000000000e+00"
-  - "NODE 8 COORD -1.220811646218678e-16 6.938893903907251e-18 -1.288032180912779e-16"
-  - "NODE 9 COORD 1.000000000000000e+00 -1.000000000000000e+00 -1.000000000000000e+00"
-  - "NODE 10 COORD -1.000000000000000e+00 1.000000000000000e+00 -1.000000000000000e+00"
-  - "NODE 11 COORD -1.000000000000000e+00 -1.000000000000000e+00 1.000000000000000e+00"
-  - "NODE 12 COORD 1.000000000000000e+00 0.000000000000000e+00 -1.000000000000000e+00"
-  - "NODE 13 COORD 0.000000000000000e+00 1.000000000000000e+00 -1.000000000000000e+00"
-  - "NODE 14 COORD 0.000000000000000e+00 -1.000000000000000e+00 1.000000000000000e+00"
-  - "NODE 15 COORD -1.000000000000000e+00 0.000000000000000e+00 1.000000000000000e+00"
-  - "NODE 16 COORD 1.000000000000000e+00 -1.000000000000000e+00 0.000000000000000e+00"
-  - "NODE 17 COORD -1.000000000000000e+00 1.000000000000000e+00 0.000000000000000e+00"
-  - "NODE 18 COORD -3.084013079635017e-16 1.000000000000000e+00 -1.357421119951852e-16"
-  - "NODE 19 COORD -1.220811646218678e-16 -1.220811646218678e-16 1.000000000000000e+00"
-  - "NODE 20 COORD 1.000000000000000e+00 3.084013079635017e-16 -1.357421119951852e-16"
-  - "NODE 21 COORD 1.000000000000000e+00 1.000000000000000e+00 -1.000000000000000e+00"
-  - "NODE 22 COORD 1.000000000000000e+00 -1.000000000000000e+00 1.000000000000000e+00"
-  - "NODE 23 COORD -1.000000000000000e+00 1.000000000000000e+00 1.000000000000000e+00"
-  - "NODE 24 COORD 1.000000000000000e+00 0.000000000000000e+00 1.000000000000000e+00"
-  - "NODE 25 COORD 0.000000000000000e+00 1.000000000000000e+00 1.000000000000000e+00"
-  - "NODE 26 COORD 1.000000000000000e+00 1.000000000000000e+00 0.000000000000000e+00"
-  - "NODE 27 COORD 1.000000000000000e+00 1.000000000000000e+00 1.000000000000000e+00"
+  # one line per node, "NODE i COORD x y z"
+  <node_coordinates>
 STRUCTURE ELEMENTS:
-  - "1 SOLID HEX8 8 7 2 6 5 3 1 4 MAT 1 KINEM nonlinear"
-  - "2 SOLID HEX8 19 8 6 14 15 5 4 11 MAT 2 KINEM nonlinear"
-  - "3 SOLID HEX8 18 13 7 8 17 10 3 5 MAT 3 KINEM nonlinear"
-  - "4 SOLID HEX8 25 18 8 19 23 17 5 15 MAT 1 KINEM nonlinear"
-  - "5 SOLID HEX8 20 12 9 16 8 7 2 6 MAT 2 KINEM nonlinear"
-  - "6 SOLID HEX8 24 20 16 22 19 8 6 14 MAT 3 KINEM nonlinear"
-  - "7 SOLID HEX8 26 21 12 20 18 13 7 8 MAT 1 KINEM nonlinear"
-  - "8 SOLID HEX8 27 26 20 24 25 18 8 19 MAT 2 KINEM nonlinear"
+  # one line per element, "e SOLID HEX8 n1 .. n8 MAT m KINEM nonlinear"
+  <structure_elements>
 MATERIALS:
   - MAT: 1
     MAT_Struct_Multiscale:
-      MICROFILE: "@FOURC_ROOT@/tests/input_files/sohex8_multiscale_micro.mat.4C.yaml"
+      MICROFILE: "<rve_input_file_mat1>"
       MICRODIS_NUM: 1
       RUNTIMEOUTPUT_GP: all
   - MAT: 2
     MAT_Struct_Multiscale:
-      MICROFILE: "@FOURC_ROOT@/tests/input_files/sohex8_multiscale_micro.mat.4C.yaml"
+      MICROFILE: "<rve_input_file_mat2>"
       MICRODIS_NUM: 2
       RUNTIMEOUTPUT_GP: none
   - MAT: 3
     MAT_Struct_Multiscale:
-      MICROFILE: "@FOURC_ROOT@/tests/input_files/sohex8_multiscale_micro.mat.4C.yaml"
+      MICROFILE: "<rve_input_file_mat3>"
       MICRODIS_NUM: 3
       RUNTIMEOUTPUT_GP: first_gp_only
 FUNCT1:
-  - SYMBOLIC_FUNCTION_OF_SPACE_TIME: "t/1.5"
+  - SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<load_ramp>"
+FUNCT2:
+  - COMPONENT: 0
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_displacement_x>"
+  - COMPONENT: 1
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_displacement_y>"
+  - COMPONENT: 2
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_displacement_z>"
+FUNCT3:
+  - COMPONENT: 0
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_velocity_x>"
+  - COMPONENT: 1
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_velocity_y>"
+  - COMPONENT: 2
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_velocity_z>"

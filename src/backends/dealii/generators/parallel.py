@@ -3,19 +3,26 @@
 Based on deal.II tutorial step-40 (p4est distributed mesh).
 """
 
+from ..._placeholders import value as _v
+
 
 def _parallel_poisson_2d(params: dict) -> str:
     """FORMAT TEMPLATE: generates a compilable deal.II C++ program.
-    All parameter defaults are placeholders.
+    Every problem value is a SET_<name> placeholder unless params give it;
+    determine each one for your specific problem.
     MPI-parallel Poisson solver with p4est — based on step-40 pattern.
     """
-    refinements = params.get("refinements", 5)
-    degree = params.get("degree", 2)
-    rhs_value = params.get("rhs_value", 1.0)
+    refinements = _v(params, "refinements")
+    degree = _v(params, "degree")
+    rhs_value = _v(params, "rhs_value")
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # the rectangle [0, lx] x [0, ly]
+    u_boundary = _v(params, "u_boundary")                # the Dirichlet value of u on the boundary
     return f'''\
 /* MPI-parallel Poisson equation — based on deal.II step-40 pattern
  * Solves -laplacian(u) = f using PETSc/Trilinos on a distributed mesh (p4est).
  */
+#include <deal.II/base/logstream.h>
+#include <deal.II/base/revision.h>
 #include <deal.II/base/quadrature_lib.h>
 #include <deal.II/base/function.h>
 #include <deal.II/base/utilities.h>
@@ -42,9 +49,9 @@ def _parallel_poisson_2d(params: dict) -> str:
 //                the code is a correct starting point for a build
 //                that does have MPI; it simply does not decompose.
 //
-// It used to be a hard #error. That was wrong: the serial-shaped
-// variant below was compiled and run against a deal.II with MPI,
-// PETSc, Trilinos and p4est all OFF and solved the problem.
+// Measured: the serial-shaped variant below compiles and runs against
+// a deal.II with MPI, PETSc, Trilinos and p4est all OFF and solves the
+// problem.
 #if defined(DEAL_II_WITH_MPI) && defined(DEAL_II_WITH_P4EST) && \
     (defined(DEAL_II_WITH_PETSC) || defined(DEAL_II_WITH_TRILINOS))
 #  define OFA_DEALII_DISTRIBUTED 1
@@ -112,6 +119,12 @@ int main(int argc, char *argv[])
   const unsigned int dim = 2;
   Utilities::MPI::MPI_InitFinalize mpi_initialization(argc, argv, 1);
   const MPI_Comm mpi_communicator = MPI_COMM_WORLD;
+  // rank 0 prints, as pcout does; SolverControl at its defaults: a log flag adds a line per iteration
+  deallog.depth_console(Utilities::MPI::this_mpi_process(mpi_communicator) == 0 ? 2 : 0);
+  // the library's own line, its version and git revision from its headers, so the console shows
+  // which code ran whatever the solve (a direct one prints none)
+  deallog << DEAL_II_PACKAGE_NAME << ' ' << DEAL_II_PACKAGE_VERSION << ", git revision " << DEAL_II_GIT_REVISION
+          << std::endl;
 
   ConditionalOStream pcout(std::cout,
                             Utilities::MPI::this_mpi_process(mpi_communicator) == 0);
@@ -127,7 +140,7 @@ int main(int argc, char *argv[])
   // Serial-shaped fallback: same API, one rank, no decomposition.
   Triangulation<dim> triangulation;
 #endif
-  GridGenerator::hyper_cube(triangulation);
+  GridGenerator::hyper_rectangle(triangulation, Point<dim>(0, 0), Point<dim>({lx}, {ly}));
   triangulation.refine_global({refinements});
 
   const unsigned int degree = {degree};
@@ -152,7 +165,7 @@ int main(int argc, char *argv[])
   constraints.reinit(locally_owned_dofs, locally_relevant_dofs);
   DoFTools::make_hanging_node_constraints(dof_handler, constraints);
   VectorTools::interpolate_boundary_values(dof_handler, 0,
-                                            Functions::ZeroFunction<dim>(),
+                                            Functions::ConstantFunction<dim>({u_boundary}),
                                             constraints);
   constraints.close();
 
@@ -341,29 +354,22 @@ KNOWLEDGE = {
         "dof_handler.locally_owned_dofs() and "
         "DoFTools::extract_locally_relevant_dofs(dof_handler), and "
         "reinit the read-only copy with BOTH. "
-        "Signal: this entry used to quote "
-        "ExcMessage('ghost entries not consistent'); that string "
-        "does not exist in deal.II — checked against the library's "
+        "Signal: ExcMessage('ghost entries not consistent') does not exist in deal.II — checked against the library's "
         "own string table. The real diagnostics are: writing into a "
         "vector that HAS ghost elements trips "
-        "Assert(..., ExcGhostsPresent()), declared in "
-        "base/exceptions.h (DeclExceptionMsg at line 663 in deal.II "
-        "9.8.0, 668 in 9.7.1); its first three adjacent literals, of "
+        "Assert(..., ExcGhostsPresent()), declared at "
+        "base/exceptions.h:665-668 in three adjacent literals of "
         "which the first is 'You are trying an operation on a vector "
         "that is only' and the last 'vector you are operating on "
-        "does have ghost elements.', read as: You are trying an "
+        "does have ghost elements.', reading as: You are trying an "
         "operation on a vector that is only allowed if the vector "
         "has no ghost elements, but the vector you are operating on "
-        "does have ghost elements. Two more paragraphs follow: "
-        "which operations a vector with ghost elements does not "
-        "allow, and a pointer to the glossary entry on ghosted "
-        "vectors. And reading an element a "
+        "does have ghost elements. And reading an element a "
         "fully-distributed vector does not hold gives 'You tried to "
         "access element <i> of a distributed vector, but this "
         "element is not stored on the current processor.', followed "
         "by the locally-owned range and the advice, streamed piece "
-        "by piece at lac/la_parallel_vector.h:1274-1276 in 9.8.0 "
-        "(1308-1310 in 9.7.1), that you "
+        "by piece at lac/la_parallel_vector.h:1287-1289, that you "
         "are passing a 'fully distributed' vector into a function "
         "'that needs read access to vector elements that correspond' "
         "'to degrees of freedom on ghost cells (or at least to' "

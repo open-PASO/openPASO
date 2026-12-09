@@ -240,8 +240,7 @@ class ParticleSPHGenerator(BaseGenerator):
                     "column the density stays well inside 1% of "
                     "INITDENSITY while the velocity field and the "
                     "settled positions move, so compare positions or "
-                    "velocities against a reference run. (Audit "
-                    "2026-06-02; corrected by execution 2026-08-06.)"
+                    "velocities against a reference run. (Verified by execution.)"
                 ),
                 (
                     "[Numerical] INITRADIUS for MAT_ParticleSPHFluid "
@@ -257,8 +256,7 @@ class ParticleSPHGenerator(BaseGenerator):
                     "BELOW INITDENSITY therefore misses it entirely. "
                     "4C has no neighbour-count diagnostic to read; "
                     "result-test density on an interior particle "
-                    "instead. (Audit 2026-06-02; corrected by "
-                    "execution 2026-08-06.)"
+                    "instead. (Verified by execution.)"
                 ),
                 (
                     "[Numerical] DOMAINBOUNDINGBOX must be large "
@@ -274,8 +272,7 @@ class ParticleSPHGenerator(BaseGenerator):
                     "simulation looks healthy; the failure only "
                     "surfaces at the end, as a RESULT DESCRIPTION "
                     "count mismatch when a tested id has been deleted. "
-                    "Count those removal lines. (Audit 2026-06-02; "
-                    "corrected by execution 2026-08-06.)"
+                    "Count those removal lines. (Verified by execution.)"
                 ),
                 (
                     "[Numerical] BULK_MODULUS must be large enough "
@@ -289,8 +286,7 @@ class ParticleSPHGenerator(BaseGenerator):
                     "floor. Signal: 4C reports no Mach number and no "
                     "density-variation check, so nothing warns you — "
                     "result-test density on an interior particle and "
-                    "compare it against INITDENSITY yourself. (Audit "
-                    "2026-06-02; corrected by execution 2026-08-06.)"
+                    "compare it against INITDENSITY yourself. (Verified by execution.)"
                 ),
                 (
                     "[Input] Boundary particles "
@@ -309,8 +305,8 @@ class ParticleSPHGenerator(BaseGenerator):
                     "somewhere else, so compare a settled "
                     "position or a wall-adjacent density "
                     "against a matched-density reference "
-                    "run. (Audit 2026-06-02; confirmed by "
-                    "execution 2026-08-06.)"
+                    "run. (Audited; confirmed by "
+                    "execution.)"
                 ),
                 (
                     "[Numerical] Particle spacing must be uniform at "
@@ -328,8 +324,8 @@ class ParticleSPHGenerator(BaseGenerator):
                     "a modest fraction of the spacing already puts "
                     "the density well past the 5% mark, and no "
                     "spacing, packing or neighbour-count warning is "
-                    "emitted. (Audit 2026-06-02; confirmed and "
-                    "sharpened by execution 2026-08-06.)"
+                    "emitted. (Audited; confirmed and "
+                    "sharpened by execution.)"
                 ),
                 (
                     "[Numerical] For free-surface problems, "
@@ -348,8 +344,7 @@ class ParticleSPHGenerator(BaseGenerator):
                     "velocity alone with BACKGROUNDPRESSURE at zero. "
                     "Only the combination moves the answer.  Verify "
                     "by diffing the verdict lines, not by reading the "
-                    "input back. (Audit 2026-06-02; corrected by "
-                    "execution 2026-08-06.)"
+                    "input back. (Verified by execution.)"
                 ),
                 (
                     "[Input] GRAVITY_ACCELERATION must be set "
@@ -362,8 +357,8 @@ class ParticleSPHGenerator(BaseGenerator):
                     "INITDENSITY, with every particle reporting its "
                     "start position.  That exactness is the easiest "
                     "check there is: result-test one velocity "
-                    "component and require it to be non-zero. (Audit "
-                    "2026-06-02; confirmed by execution 2026-08-06.)"
+                    "component and require it to be non-zero. (Audited;"
+                    " confirmed by execution.)"
                 ),
                 (
                     "[Input] Writing boundaryphase particles does NOT "
@@ -392,7 +387,7 @@ class ParticleSPHGenerator(BaseGenerator):
                     "note it is the PHASE MAP that matters, not the "
                     "PARTICLES list, so deleting every boundary particle "
                     "while leaving the phase mapped stays silent. "
-                    "(Verified by execution 2026-08-07.)"
+                    "(Verified by execution.)"
                 ),
                 (
                     "[Input] DENSITYEVALUATION and DENSITYCORRECTION are "
@@ -415,8 +410,7 @@ class ParticleSPHGenerator(BaseGenerator):
                     "free-surface particles: InteriorCorrection leaves "
                     "them untouched, NormalizedCorrection divides by the "
                     "colorfield, RandlesCorrection blends in the "
-                    "zero-pressure density. (Verified by execution "
-                    "2026-08-07.)"
+                    "zero-pressure density. (Verified by execution.)"
                 ),
                 (
                     "[Input] Turning temperature on makes THERMALCAPACITY "
@@ -438,7 +432,7 @@ class ParticleSPHGenerator(BaseGenerator):
                     "nothing -- with exit status 136 and no 4C error "
                     "block at all. "
                     "Do not expect a frozen temperature field; expect no "
-                    "message. (Verified by execution 2026-08-07.)"
+                    "message. (Verified by execution.)"
                 ),
                 (
                     "[Output] The diagnostic for a physics module you "
@@ -460,8 +454,7 @@ class ParticleSPHGenerator(BaseGenerator):
                     "does not carry it, "
                     "never as a typo in the QUANTITY string; a genuine "
                     "typo gives the different 'result check failed with "
-                    "unknown quantity' instead. (Verified by execution "
-                    "2026-08-07.)"
+                    "unknown quantity' instead. (Verified by execution.)"
                 ),
                 (
                     "[Numerical] 4C runs NO stability check for SPH. "
@@ -484,7 +477,7 @@ class ParticleSPHGenerator(BaseGenerator):
                     "sqrt(BULK_MODULUS / INITDENSITY) — and against the "
                     "viscous and body-force limits, then confirm by "
                     "halving it and watching the answer stop moving. "
-                    "(Verified by execution 2026-08-07.)"
+                    "(Verified by execution.)"
                 ),
                 (
                     "[Input] ContinuumSurfaceForce is a two-phase "
@@ -507,7 +500,7 @@ class ParticleSPHGenerator(BaseGenerator):
                     "..._sph.cpp — use boundary particles for the wall "
                     "instead. STATICCONTACTANGLE, by contrast, is not "
                     "validated at all and its 0.0 default silently means "
-                    "perfect wetting. (Verified by execution 2026-08-07.)"
+                    "perfect wetting. (Verified by execution.)"
                 ),
                 (
                     "[Input] The virtual-wall formulation needs a wall to "
@@ -527,16 +520,10 @@ class ParticleSPHGenerator(BaseGenerator):
                     "virtual wall particles are alternatives, not layers: "
                     "the first needs a boundaryphase in the phase map, "
                     "the second needs a meshed surface. (Verified by "
-                    "execution 2026-08-07.)"
+                    "execution.)"
                 ),
                 (
-                    "[Input] (The PARTICLE DYNAMIC/SPH keys of 4C before "
-                    "2026.2.0. 4C 2026.2.0 and later have none of them: open "
-                    "boundaries are lists in "
-                    "their own section, PARTICLE DYNAMIC/OPEN BOUNDARIES, "
-                    "under DIRICHLET_BOUNDARIES and NEUMANN_BOUNDARIES, each "
-                    "with a BOUNDARY id and an OUTWARD_NORMAL and "
-                    "PLANE_POINT.) The two open-boundary types are NOT "
+                    "[Input] The two open-boundary types are NOT "
                     "symmetric, and only one of them tells you when it is "
                     "under-specified. A Dirichlet open boundary demands "
                     "DIRICHLET_FUNCT and a non-zero "
@@ -556,7 +543,7 @@ class ParticleSPHGenerator(BaseGenerator):
                     "Note the sign: the prescribed velocity is the "
                     "function value times the NEGATIVE outward normal, so "
                     "a positive function drives flow INTO the domain. "
-                    "(Verified by execution 2026-08-07.)"
+                    "(Verified by execution.)"
                 ),
                 (
                     "[Input] There is no SOUNDSPEED key and no "
@@ -577,7 +564,7 @@ class ParticleSPHGenerator(BaseGenerator):
                     "printed digit, so a deck can look retuned while "
                     "nothing moved. Every upstream SPH deck leaves "
                     "EQUATIONOFSTATE at its GenTait default. (Verified by "
-                    "execution 2026-08-07.)"
+                    "execution.)"
                 ),
             ],
             "typical_experiments": [
@@ -641,99 +628,6 @@ class ParticleSPHGenerator(BaseGenerator):
 
     # ── Validation ────────────────────────────────────────────────────
 
-    def validate_parameters(self, params: dict[str, Any]) -> list[str]:
-        """Physics-aware validation of SPH parameters.
-
-        Expected keys in *params* (all optional):
-            dx              - particle spacing
-            kernel          - kernel name (QuinticSpline / CubicSpline)
-            kernel_dim      - Kernel1D / Kernel2D / Kernel3D
-            problem_dim     - 1, 2, or 3
-            bulk_modulus    - artificial bulk modulus
-            density         - reference density
-            v_max           - expected maximum velocity
-            dt              - time step
-            init_radius     - INITRADIUS from material
-            domain_bbox     - [xmin, ymin, zmin, xmax, ymax, zmax]
-            particles_bbox  - [xmin, ymin, zmin, xmax, ymax, zmax]
-        """
-        warnings: list[str] = []
-
-        dx = params.get("dx")
-        kernel_dim = params.get("kernel_dim", "")
-        problem_dim = params.get("problem_dim")
-        bulk_modulus = params.get("bulk_modulus")
-        density = params.get("density")
-        v_max = params.get("v_max")
-        dt = params.get("dt")
-        init_radius = params.get("init_radius")
-        domain_bbox = params.get("domain_bbox")
-        particles_bbox = params.get("particles_bbox")
-
-        # Kernel dimension vs problem dimension
-        if kernel_dim and problem_dim is not None:
-            expected = f"Kernel{problem_dim}D"
-            if kernel_dim != expected:
-                warnings.append(
-                    f"ERROR: KERNEL_SPACE_DIM is {kernel_dim!r} but the problem "
-                    f"is {problem_dim}D.  Expected {expected!r}.  This causes "
-                    f"incorrect kernel normalization."
-                )
-
-        # Init radius check for QuinticSpline
-        if init_radius is not None and dx is not None:
-            expected_radius = 3.0 * dx
-            ratio = init_radius / expected_radius
-            if ratio < 0.8 or ratio > 1.2:
-                warnings.append(
-                    f"WARNING: INITRADIUS = {init_radius} does not match expected "
-                    f"3*dx = {expected_radius} for QuinticSpline kernel.  "
-                    f"This may cause incorrect neighbor counts."
-                )
-
-        # Bulk modulus adequacy
-        if bulk_modulus is not None and density is not None and v_max is not None:
-            if density > 0 and v_max > 0:
-                min_bulk = 100.0 * density * v_max ** 2
-                if bulk_modulus < min_bulk:
-                    warnings.append(
-                        f"WARNING: BULK_MODULUS = {bulk_modulus} may be too small.  "
-                        f"For density variations < 1%, need BULK_MODULUS >= "
-                        f"{min_bulk:.2e} (100 * rho * v_max^2)."
-                    )
-
-        # CFL for SPH
-        if dt is not None and dx is not None and bulk_modulus is not None and density is not None:
-            if density > 0 and bulk_modulus > 0:
-                import math
-                c_s = math.sqrt(bulk_modulus / density)
-                h = 3.0 * dx  # smoothing length for QuinticSpline
-                dt_cfl = 0.25 * h / c_s
-                if dt > dt_cfl:
-                    warnings.append(
-                        f"ERROR: CFL VIOLATION.  dt = {dt} > dt_CFL = {dt_cfl:.6e}.  "
-                        f"Reduce time step."
-                    )
-
-        # Bounding box encloses particles
-        if domain_bbox is not None and particles_bbox is not None:
-            if len(domain_bbox) == 6 and len(particles_bbox) == 6:
-                labels = ["xmin", "ymin", "zmin", "xmax", "ymax", "zmax"]
-                for i in range(3):
-                    if domain_bbox[i] > particles_bbox[i]:
-                        warnings.append(
-                            f"ERROR: DOMAINBOUNDINGBOX {labels[i]}={domain_bbox[i]} "
-                            f"> particle {labels[i]}={particles_bbox[i]}."
-                        )
-                for i in range(3, 6):
-                    if domain_bbox[i] < particles_bbox[i]:
-                        warnings.append(
-                            f"ERROR: DOMAINBOUNDINGBOX {labels[i]}={domain_bbox[i]} "
-                            f"< particle {labels[i]}={particles_bbox[i]}."
-                        )
-
-        return warnings
-
     # ── Private template builders ─────────────────────────────────────
 
     @staticmethod
@@ -775,7 +669,7 @@ class ParticleSPHGenerator(BaseGenerator):
               TIMESTEP: <dt — must satisfy CFL and viscous stability>
               NUMSTEP: <total_steps>
               MAXTIME: <end_time>
-              GRAVITY_ACCELERATION: "0.0 0.0 0.0"
+              GRAVITY_ACCELERATION: "<gravity_acceleration>"
               PHASE_TO_DYNLOADBALFAC: "phase1 1.0 boundaryphase 1.0"
               PHASE_TO_MATERIAL_ID: "phase1 1 boundaryphase 2"
 
@@ -802,13 +696,13 @@ class ParticleSPHGenerator(BaseGenerator):
                 MAT_ParticleSPHFluid:
                   INITRADIUS: <kernel_support = 3*dx for QuinticSpline>
                   INITDENSITY: <fluid_density>
-                  REFDENSFAC: 1
-                  EXPONENT: 1
-                  BACKGROUNDPRESSURE: 0
+                  REFDENSFAC: <reference_density_factor>
+                  EXPONENT: <tait_exponent>
+                  BACKGROUNDPRESSURE: <background_pressure>
                   BULK_MODULUS: <bulk_modulus>
                   DYNAMIC_VISCOSITY: <viscosity>
-                  BULK_VISCOSITY: 0
-                  ARTIFICIAL_VISCOSITY: 0
+                  BULK_VISCOSITY: <bulk_viscosity>
+                  ARTIFICIAL_VISCOSITY: <artificial_viscosity>
               - MAT: 2
                 MAT_ParticleSPHBoundary:
                   INITRADIUS: <same as fluid INITRADIUS>

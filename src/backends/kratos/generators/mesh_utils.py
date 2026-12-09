@@ -1,8 +1,8 @@
 """Kratos mesh generation utilities shared across generators."""
 
 
-def generate_tri_mesh_mdpa(nx: int, ny: int, lx: float = 1.0, ly: float = 1.0) -> str:
-    """Generate a Kratos .mdpa mesh string for a triangulated rectangle."""
+def generate_tri_mesh_mdpa(nx: int, ny: int, lx: float, ly: float) -> str:
+    """Generate a Kratos .mdpa mesh string for a triangulated rectangle [0, lx] x [0, ly] (no default size)."""
     lines = ["Begin ModelPartData\nEnd ModelPartData\n",
              "Begin Properties 1\nEnd Properties\n"]
 

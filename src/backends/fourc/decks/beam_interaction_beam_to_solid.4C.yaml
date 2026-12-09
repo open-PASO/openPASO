@@ -1,8 +1,9 @@
+# Settings kept as written (not problem values; each decides how 4C solves, never the problem): TOLDISP and TOLRES (the Newton stop); MAXITER (the Newton iteration cap); SOLVER 1 UMFPACK (a direct solve); REPARTITIONSTRATEGY, SEARCH_STRATEGY, BIN_SIZE_LOWER_BOUND and DOMAINBOUNDINGBOX (the pair search; the box must enclose the deformed geometry); CONTACT_DISCRETIZATION gauss_point_to_segment and CONSTRAINT_STRATEGY penalty (the coupling method); INTERVAL_STEPS 1 (output every step).
+# Structure, not problem values: a Dirichlet VAL on a component with FUNCT 1 scales FUNCT1 = t, the load ramp.
 TITLE:
-  - "Beam-to-solid volume meshtying: a slender Reissner beam is embedded in a"
-  - "solid column and tied to it with a penalty (gauss-point-to-segment)"
-  - "constraint. The clamped solid base holds the embedded part of the beam,"
-  - "the overhanging beam tip is pulled sideways and drags the solid along."
+  - "Beam-to-solid volume meshtying: a Reissner beam embedded in a solid is tied to it"
+  - "with a penalty (gauss-point-to-segment) constraint; the beam's and the solid's"
+  - "supports and the prescribed motion are values."
 PROBLEM TYPE:
   PROBLEMTYPE: "Structure"
 DISCRETISATION:
@@ -24,9 +25,9 @@ IO/RUNTIME VTK OUTPUT/BEAMS:
   STRAINS_GAUSSPOINT: true
 STRUCTURAL DYNAMIC:
   DYNAMICTYPE: "Statics"
-  TIMESTEP: 0.1
-  NUMSTEP: 10
-  MAXTIME: 1
+  TIMESTEP: <timestep>
+  NUMSTEP: <number_of_steps>
+  MAXTIME: <end_time>
   TOLDISP: 1e-11
   TOLRES: 1e-06
   MAXITER: 20
@@ -36,13 +37,11 @@ SOLVER 1:
   NAME: "Structure_Solver"
 BEAM INTERACTION:
   REPARTITIONSTRATEGY: "Everydt"
-  # No SEARCH_STRATEGY: a 4C before 2026.2.0 defaults to bruteforce_with_binning, and
-  # 4C 2026.2.0 removed the key (it always searches with ArborX), so leaving it out
-  # reads on every release.
+  SEARCH_STRATEGY: "bruteforce_with_binning"
 BEAM INTERACTION/BEAM TO SOLID VOLUME MESHTYING:
   CONTACT_DISCRETIZATION: gauss_point_to_segment
   CONSTRAINT_STRATEGY: penalty
-  PENALTY_PARAMETER: 1e+10
+  PENALTY_PARAMETER: <meshtying_penalty>
 BEAM INTERACTION/BEAM TO SOLID VOLUME MESHTYING/RUNTIME VTK OUTPUT:
   WRITE_OUTPUT: true
   NODAL_FORCES: true
@@ -61,138 +60,52 @@ DESIGN POINT DIRICH CONDITIONS:
   - E: 1
     NUMDOF: 9
     ONOFF: [1, 1, 1, 1, 1, 1, 0, 0, 0]
-    VAL: [0, 0, 0, 0, 0, 0, 0, 0, 0]
+    VAL: [<beam_end_displacement_x>, <beam_end_displacement_y>, <beam_end_displacement_z>, <beam_end_rotation_x>, <beam_end_rotation_y>, <beam_end_rotation_z>, 0, 0, 0]
     FUNCT: [0, 0, 0, 0, 0, 0, 0, 0, 0]
   - E: 2
     NUMDOF: 9
     ONOFF: [0, 1, 0, 0, 0, 0, 0, 0, 0]
-    VAL: [0, 0.25, 0, 0, 0, 0, 0, 0, 0]
+    VAL: [0, <beam_tip_displacement_y>, 0, 0, 0, 0, 0, 0, 0]
     FUNCT: [0, 1, 0, 0, 0, 0, 0, 0, 0]
 DESIGN SURF DIRICH CONDITIONS:
   - E: 1
     NUMDOF: 3
     ONOFF: [1, 1, 1]
-    VAL: [0, 0, 0]
+    VAL: [<solid_base_displacement_x>, <solid_base_displacement_y>, <solid_base_displacement_z>]
     FUNCT: [0, 0, 0]
 DNODE-NODE TOPOLOGY:
-  - "NODE 31 DNODE 1"
-  - "NODE 39 DNODE 2"
+  # one line per node of each set, "NODE i DNODE k"
+  <dnode_topology>
 DLINE-NODE TOPOLOGY:
-  - "NODE 31 DLINE 1"
-  - "NODE 32 DLINE 1"
-  - "NODE 33 DLINE 1"
-  - "NODE 34 DLINE 1"
-  - "NODE 35 DLINE 1"
-  - "NODE 36 DLINE 1"
-  - "NODE 37 DLINE 1"
-  - "NODE 38 DLINE 1"
-  - "NODE 39 DLINE 1"
+  # one line per node of each set, "NODE i DLINE k"
+  <dline_topology>
 DSURF-NODE TOPOLOGY:
-  - "NODE 17 DSURFACE 1"
-  - "NODE 18 DSURFACE 1"
-  - "NODE 19 DSURFACE 1"
-  - "NODE 20 DSURFACE 1"
-  - "NODE 29 DSURFACE 1"
-  - "NODE 30 DSURFACE 1"
+  # one line per node of each set, "NODE i DSURFACE k"
+  <dsurf_topology>
 DVOL-NODE TOPOLOGY:
-  - "NODE 1 DVOLUME 1"
-  - "NODE 2 DVOLUME 1"
-  - "NODE 3 DVOLUME 1"
-  - "NODE 4 DVOLUME 1"
-  - "NODE 5 DVOLUME 1"
-  - "NODE 6 DVOLUME 1"
-  - "NODE 7 DVOLUME 1"
-  - "NODE 8 DVOLUME 1"
-  - "NODE 9 DVOLUME 1"
-  - "NODE 10 DVOLUME 1"
-  - "NODE 11 DVOLUME 1"
-  - "NODE 12 DVOLUME 1"
-  - "NODE 13 DVOLUME 1"
-  - "NODE 14 DVOLUME 1"
-  - "NODE 15 DVOLUME 1"
-  - "NODE 16 DVOLUME 1"
-  - "NODE 17 DVOLUME 1"
-  - "NODE 18 DVOLUME 1"
-  - "NODE 19 DVOLUME 1"
-  - "NODE 20 DVOLUME 1"
-  - "NODE 21 DVOLUME 1"
-  - "NODE 22 DVOLUME 1"
-  - "NODE 23 DVOLUME 1"
-  - "NODE 24 DVOLUME 1"
-  - "NODE 25 DVOLUME 1"
-  - "NODE 26 DVOLUME 1"
-  - "NODE 27 DVOLUME 1"
-  - "NODE 28 DVOLUME 1"
-  - "NODE 29 DVOLUME 1"
-  - "NODE 30 DVOLUME 1"
+  # one line per node of each set, "NODE i DVOLUME k"
+  <dvol_topology>
 NODE COORDS:
-  - "NODE 1 COORD -0.05 -0.05 1.00"
-  - "NODE 2 COORD -0.05 -0.05 0.75"
-  - "NODE 3 COORD -0.05  0.00 0.75"
-  - "NODE 4 COORD -0.05  0.00 1.00"
-  - "NODE 5 COORD  0.05 -0.05 1.00"
-  - "NODE 6 COORD  0.05 -0.05 0.75"
-  - "NODE 7 COORD  0.05  0.00 0.75"
-  - "NODE 8 COORD  0.05  0.00 1.00"
-  - "NODE 9 COORD -0.05 -0.05 0.50"
-  - "NODE 10 COORD -0.05  0.00 0.50"
-  - "NODE 11 COORD  0.05 -0.05 0.50"
-  - "NODE 12 COORD  0.05  0.00 0.50"
-  - "NODE 13 COORD -0.05 -0.05 0.25"
-  - "NODE 14 COORD -0.05  0.00 0.25"
-  - "NODE 15 COORD  0.05 -0.05 0.25"
-  - "NODE 16 COORD  0.05  0.00 0.25"
-  - "NODE 17 COORD -0.05 -0.05 0.00"
-  - "NODE 18 COORD -0.05  0.00 0.00"
-  - "NODE 19 COORD  0.05 -0.05 0.00"
-  - "NODE 20 COORD  0.05  0.00 0.00"
-  - "NODE 21 COORD -0.05  0.05 0.75"
-  - "NODE 22 COORD -0.05  0.05 1.00"
-  - "NODE 23 COORD  0.05  0.05 0.75"
-  - "NODE 24 COORD  0.05  0.05 1.00"
-  - "NODE 25 COORD -0.05  0.05 0.50"
-  - "NODE 26 COORD  0.05  0.05 0.50"
-  - "NODE 27 COORD -0.05  0.05 0.25"
-  - "NODE 28 COORD  0.05  0.05 0.25"
-  - "NODE 29 COORD -0.05  0.05 0.00"
-  - "NODE 30 COORD  0.05  0.05 0.00"
-  - "NODE 31 COORD 0 -0.025 0.00"
-  - "NODE 32 COORD 0 -0.025 0.15"
-  - "NODE 33 COORD 0 -0.025 0.30"
-  - "NODE 34 COORD 0 -0.025 0.45"
-  - "NODE 35 COORD 0 -0.025 0.60"
-  - "NODE 36 COORD 0 -0.025 0.75"
-  - "NODE 37 COORD 0 -0.025 0.90"
-  - "NODE 38 COORD 0 -0.025 1.05"
-  - "NODE 39 COORD 0 -0.025 1.20"
+  # one line per node, "NODE i COORD x y z"
+  <node_coordinates>
 STRUCTURE ELEMENTS:
-  - "1 SOLID HEX8 1 2 3 4 5 6 7 8 MAT 1 KINEM nonlinear"
-  - "2 SOLID HEX8 2 9 10 3 6 11 12 7 MAT 1 KINEM nonlinear"
-  - "3 SOLID HEX8 9 13 14 10 11 15 16 12 MAT 1 KINEM nonlinear"
-  - "4 SOLID HEX8 13 17 18 14 15 19 20 16 MAT 1 KINEM nonlinear"
-  - "5 SOLID HEX8 4 3 21 22 8 7 23 24 MAT 1 KINEM nonlinear"
-  - "6 SOLID HEX8 3 10 25 21 7 12 26 23 MAT 1 KINEM nonlinear"
-  - "7 SOLID HEX8 10 14 27 25 12 16 28 26 MAT 1 KINEM nonlinear"
-  - "8 SOLID HEX8 14 18 29 27 16 20 30 28 MAT 1 KINEM nonlinear"
-  - "9 BEAM3R LINE3 31 33 32 MAT 2 TRIADS -1.209199576156145 -1.209199576156145 -1.209199576156145 -1.209199576156145 -1.209199576156145 -1.209199576156145 -1.209199576156145 -1.209199576156145 -1.209199576156145 HERMITE_CENTERLINE true"
-  - "10 BEAM3R LINE3 33 35 34 MAT 2 TRIADS -1.209199576156145 -1.209199576156145 -1.209199576156145 -1.209199576156145 -1.209199576156145 -1.209199576156145 -1.209199576156145 -1.209199576156145 -1.209199576156145 HERMITE_CENTERLINE true"
-  - "11 BEAM3R LINE3 35 37 36 MAT 2 TRIADS -1.209199576156145 -1.209199576156145 -1.209199576156145 -1.209199576156145 -1.209199576156145 -1.209199576156145 -1.209199576156145 -1.209199576156145 -1.209199576156145 HERMITE_CENTERLINE true"
-  - "12 BEAM3R LINE3 37 39 38 MAT 2 TRIADS -1.209199576156145 -1.209199576156145 -1.209199576156145 -1.209199576156145 -1.209199576156145 -1.209199576156145 -1.209199576156145 -1.209199576156145 -1.209199576156145 HERMITE_CENTERLINE true"
+  # one line per element: "e SOLID HEX8 n1 .. n8 MAT 1 KINEM nonlinear" for the solid, "e BEAM3R LINE3 n1 n2 n3 MAT 2 TRIADS t1 .. t9 HERMITE_CENTERLINE true" for the beam (TRIADS: the nodes' reference triads as rotation vectors)
+  <structure_elements>
 MATERIALS:
   - MAT: 1
     MAT_Struct_StVenantKirchhoff:
-      YOUNG: 1e+09
-      NUE: 0
-      DENS: 7.8e-06
+      YOUNG: <solid_young>
+      NUE: <solid_poisson_ratio>
+      DENS: <solid_density>
   - MAT: 2
     MAT_BeamReissnerElastHyper:
-      YOUNG: 1e+09
-      POISSONRATIO: 0.3
-      DENS: 1
-      CROSSAREA: 7.853981634e-05
-      SHEARCORR: 1
-      MOMINPOL: 9.817477e-08
-      MOMIN2: 4.90874e-10
-      MOMIN3: 4.90874e-10
+      YOUNG: <beam_young>
+      POISSONRATIO: <beam_poisson_ratio>
+      DENS: <beam_density>
+      CROSSAREA: <beam_cross_section_area>
+      SHEARCORR: <beam_shear_correction>
+      MOMINPOL: <beam_polar_moment>
+      MOMIN2: <beam_moment_of_inertia_2>
+      MOMIN3: <beam_moment_of_inertia_3>
 FUNCT1:
   - SYMBOLIC_FUNCTION_OF_SPACE_TIME: "t"

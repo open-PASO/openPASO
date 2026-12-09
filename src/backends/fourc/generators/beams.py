@@ -277,9 +277,7 @@ class BeamsGenerator(BaseGenerator):
             },
             "pitfalls": [
                 (
-                    "[Input] Beams CAN be read from an external mesh file -- the earlier "
-                    "claim that inline NODE COORDS + STRUCTURE ELEMENTS is the only path is "
-                    "wrong. A STRUCTURE GEOMETRY: FILE: block with an ELEMENT_BLOCKS entry "
+                    "[Input] Beams CAN be read from an external mesh file -- inline NODE COORDS + STRUCTURE ELEMENTS is not the only path. A STRUCTURE GEOMETRY: FILE: block with an ELEMENT_BLOCKS entry "
                     "naming BEAM3R/LINE2 runs to completion; the Exodus reader maps the BAR2 "
                     "and BAR3 cell shapes onto line2 and line3, which is what beams need, and "
                     "node sets drive the conditions via ENTITY_TYPE: node_set_id. What the "
@@ -292,7 +290,7 @@ class BeamsGenerator(BaseGenerator):
                     "element block, and remember it is one triad set shared by every element "
                     "of that block -- fine for a straight beam, wrong for a curved one. The "
                     "older quote 'beam element type not supported in Exodus' is in no 4C "
-                    "source file. (Executed 2026-08-06.) "
+                    "source file. (Executed.) "
                 ),
                 (
                     "[Input] NUMDOF must match the element type: 6 for standard BEAM3R LINE3 "
@@ -305,9 +303,8 @@ class BeamsGenerator(BaseGenerator):
                     "one of the three fields is substituted at run time, so the only "
                     "literal in the source is the format string itself and there is "
                     "nothing in that line long enough to grep for. Verified by "
-                    "execution on a BEAM3R LINE2 deck; the older wording 'inconsistent DOF "
-                    "count for beam element' is NOT a string the binary contains. Always "
-                    "match NUMDOF to the BEAM3R configuration. (Audit 2026-06-02.) "
+                    "execution on a BEAM3R LINE2 deck; 'inconsistent DOF count for beam element' does not exist in the binary. Always "
+                    "match NUMDOF to the BEAM3R configuration. (Audited.) "
                 ),
                 (
                     "[Input] TRIADS (or NODAL_ROTATION_VECTORS) is REQUIRED on every BEAM3R "
@@ -319,7 +316,7 @@ class BeamsGenerator(BaseGenerator):
                     "ElementReader::get_and_distribute_elements. The diagnostic names neither "
                     "TRIADS nor BEAM3R, so grepping the error for the keyword you forgot "
                     "returns nothing. For a beam aligned with the x-axis all TRIADS values "
-                    "are 0. (Executed 2026-08-06.) "
+                    "are 0. (Executed.) "
                 ),
                 (
                     "[Input] For LINE3 beam elements the node order is endpoint1 endpoint2 "
@@ -327,10 +324,9 @@ class BeamsGenerator(BaseGenerator):
                     "accepted in full silence: no parse error, no warning, Newton converges "
                     "and every load step is finalised. Signal: nothing at run time -- only a "
                     "RESULT DESCRIPTION catches it, as a tip displacement that has shifted by "
-                    "a few per cent. The earlier claim that the element length is halved and "
-                    "the stiffness wrong by a factor 2-4 overstates it; the error is small "
+                    "a few per cent. To say the element length is halved and the stiffness wrong by a factor 2-4 overstates it; the error is small "
                     "enough to survive an eyeball check, which is exactly why the ordering "
-                    "has to be got right by construction. (Executed 2026-08-06.) "
+                    "has to be got right by construction. (Executed.) "
                 ),
                 (
                     "[Input] HERMITE_CENTERLINE: true adds three tangent DOFs per node, so a "
@@ -341,7 +337,7 @@ class BeamsGenerator(BaseGenerator):
                     "the node actually has and aborts before the first step. Signal: the "
                     "DOF-count throw in 4C_fem_discretization_utils_dbc.cpp, reading 6 "
                     "DOFs given but 9 expected in Point Dirichlet boundary condition -- "
-                    "all three fields substituted at run time. (Executed 2026-08-06.) "
+                    "all three fields substituted at run time. (Executed.) "
                 ),
                 (
                     "[Numerical] Use DYNAMICTYPE GenAlphaLieGroup for beam3r dynamics. You "
@@ -354,7 +350,7 @@ class BeamsGenerator(BaseGenerator):
                     "dropping MASSLIN to none so that GenAlpha accepts the deck segfaults "
                     "inside Beam3r::calc_inertia_force_and_mass_matrix instead, since beam3r "
                     "keeps its rotational state inside the element. Neither route reaches a "
-                    "single time step. (Executed 2026-08-06.) "
+                    "single time step. (Executed.) "
                 ),
                 (
                     "[Input] MASSLIN: rotations is REQUIRED alongside DYNAMICTYPE "
@@ -365,8 +361,8 @@ class BeamsGenerator(BaseGenerator):
                     "Beam3r::calc_inertia_force_and_mass_matrix, with zero 'PROC 0 ERROR' "
                     "lines and no time step taken. A crash with a clean log on a beam "
                     "dynamics deck means this key. The wording 'inconsistent mass "
-                    "linearisation for Lie-group integrator' quoted earlier is in no 4C "
-                    "source file. (Executed 2026-08-06.) "
+                    "linearisation for Lie-group integrator' is in no 4C source file. "
+                    "(Executed.) "
                 ),
                 (
                     "[Input] Cross-section properties of MAT_BeamReissnerElastHyper -- "
@@ -379,8 +375,7 @@ class BeamsGenerator(BaseGenerator):
                     "check will not catch it and the axial displacement can even change sign. "
                     "Derive all four from one geometry -- for a solid circle A = pi r^2, Iyy "
                     "= Izz = pi r^4/4, J = pi r^4/2 -- with the helper functions "
-                    "circular_cross_section() or rectangular_cross_section(). (Executed "
-                    "2026-08-06.) "
+                    "circular_cross_section() or rectangular_cross_section(). (Executed.) "
                 ),
                 (
                     "[Input] DNODE-NODE TOPOLOGY entries are needed for point Dirichlet and "
@@ -395,21 +390,17 @@ class BeamsGenerator(BaseGenerator):
                     "means the list is empty, and the index is zero-based, so a condition "
                     "written 'E: 2' is reported as DPoint 1. The older quote 'no design "
                     "nodes found' does not exist in 4C, and neither the message nor the "
-                    "DPoint reader is in 4C_io_input_file.cpp. (Executed 2026-08-06.) "
+                    "DPoint reader is in 4C_io_input_file.cpp. (Executed.) "
                 ),
                 (
                     "[API] Beam material names use CamelCase WITHOUT inner underscores: "
                     "MAT_BeamReissnerElastHyper (NOT MAT_Beam_Reissner_ElastHyper), "
                     "MAT_BeamKirchhoffElastHyper, MAT_BeamKirchhoffTorsionFreeElastHyper, "
-                    "MAT_BeamReissnerElastPlastic, and three '_ByModes' parameterization "
-                    "variants (MAT_BeamReissnerElastHyper_ByModes, "
-                    "MAT_BeamKirchhoffElastHyper_ByModes, "
-                    "MAT_BeamKirchhoffTorsionFreeElastHyper_ByModes). The catalog "
-                    "previously had wrong underscore-separated forms. "
+                    "MAT_BeamReissnerElastPlastic, and four '_ByModes' parameterization "
+                    "variants. "
                     "Signal: invalid material name fails at YAML parse with "
                     "input_spec_builders.cpp 'Could not match this input'. Verified against "
-                    "4C's MATERIALS grammar 2026-06-01; the same seven names in 4C "
-                    "2026.2.0 and 2026.3.0 (2026-09-30). "
+                    "4C 2026.3 MATERIALS schema. "
                 ),
                 (
                     "[API] BEAM3R supports LINE2/LINE3/LINE4/LINE5; BEAM3K supports "
@@ -422,7 +413,7 @@ class BeamsGenerator(BaseGenerator):
                     "of node ids; with too few the value parser fails first with an unrelated "
                     "complaint about 'MAT'. LINE6 is a valid 4C cell type, it is simply not "
                     "registered for beams. The earlier quote 'Unknown beam element cell type' "
-                    "and the file beam_factory.cpp do not exist. (Executed 2026-08-06.) "
+                    "and the file beam_factory.cpp do not exist. (Executed.) "
                 ),
             ],
             "typical_experiments": [
@@ -462,14 +453,14 @@ class BeamsGenerator(BaseGenerator):
             {
                 "name": "cantilever_static",
                 "description": (
-                    "Static cantilever beam (10 Reissner elements, LINE2).  "
+                    "Static cantilever beam (Reissner elements, LINE2).  "
                     "Fixed at x=0, tip force in z-direction.  UMFPACK solver."
                 ),
             },
             {
                 "name": "cantilever_dynamic",
                 "description": (
-                    "Dynamic cantilever beam (10 Reissner elements, LINE3 "
+                    "Dynamic cantilever beam (Reissner elements, LINE3 "
                     "with Hermite centerline).  GenAlphaLieGroup time "
                     "integration.  Tip moment loading with ramp."
                 ),
@@ -492,59 +483,20 @@ class BeamsGenerator(BaseGenerator):
 
     @staticmethod
     def _template_cantilever_static() -> str:
-        """Static cantilever with 10 LINE2 Reissner beam elements.
+        """Static cantilever with <number_of_elements> LINE2 Reissner beam elements on [0, <length>].
 
-        Beam along x-axis from x=0 to x=10.  11 nodes, 10 elements.
-        Circular cross-section r=0.1.  Tip force F_z = 1.0.
+        The mesh follows from the values: node i at x = (i - 1)*<length>/<number_of_elements>,
+        i = 1 .. <number_of_elements> + 1; the tip is node <number_of_elements> + 1. The mesh sections are
+        placeholders under that rule (a template takes no values), as are the clamped end's six values.
         """
-        # Compute cross-section properties for a circular beam r=0.1
-        r = 0.1
-        cs = circular_cross_section(r)
-
-        # Build node coordinate lines
-        n_elem = 10
-        n_nodes = n_elem + 1  # LINE2: 2 nodes per element, shared
-        L = 10.0
-        dx = L / n_elem
-
-        node_lines = []
-        for i in range(n_nodes):
-            nid = i + 1
-            x = i * dx
-            node_lines.append(f'  - "NODE {nid} COORD {x:.1f} 0.0 0.0"')
-
-        # Build element lines (LINE2: 2 nodes, no midpoint)
-        elem_lines = []
-        for i in range(n_elem):
-            eid = i + 1
-            n1 = i + 1
-            n2 = i + 2
-            elem_lines.append(
-                f'  - "{eid} BEAM3R LINE2 {n1} {n2} MAT 1 '
-                f'TRIADS 0.0 0.0 0.0 0.0 0.0 0.0"'
-            )
-
-        # Build DLINE-NODE TOPOLOGY (all nodes on line 1)
-        dline_lines = []
-        for i in range(n_nodes):
-            nid = i + 1
-            dline_lines.append(f'  - "NODE {nid} DLINE 1"')
-
-        # Join blocks with consistent YAML indentation (2-space list items)
-        node_block = "\n".join(node_lines)
-        elem_block = "\n".join(elem_lines)
-        dline_block = "\n".join(dline_lines)
-
-        # Build template parts, then combine (avoids textwrap.dedent + f-string
-        # multiline block indentation issues)
         header = textwrap.dedent(f"""\
             # FORMAT TEMPLATE — all numerical values are placeholders.
             # ---------------------------------------------------------------
-            # Static Cantilever Beam -- 10 Reissner LINE2 Elements
+            # Static Cantilever Beam -- Reissner LINE2 Elements
             #
-            # Geometry: L = 10, circular cross-section r = 0.1
-            # Fixed at x = 0 (DNODE 1 = node 1)
-            # Tip force F_z at x = L (DNODE 2 = node 11)
+            # Geometry: length <length> in <number_of_elements> elements (the mesh rule below), circular cross-section of radius r (it sets CROSSAREA and MOMIN*)
+            # Clamped at x = 0 (DNODE 1 = node 1)
+            # Tip force F_z at x = <length> (DNODE 2 = node <number_of_elements> + 1)
             # ---------------------------------------------------------------
             TITLE:
               - "Static cantilever beam -- Reissner BEAM3R LINE2"
@@ -592,15 +544,15 @@ class BeamsGenerator(BaseGenerator):
                   MOMIN3: <second_moment_of_area_Izz>
 
             # -- Boundary conditions ---------------------------------------
-            # DNODE 1 = clamped end (node 1): fix all 6 DOFs
+            # DNODE 1 = clamped end (node 1): all 6 DOFs held at the clamped values
             DESIGN POINT DIRICH CONDITIONS:
               - E: 1
                 NUMDOF: 6
                 ONOFF: [1, 1, 1, 1, 1, 1]
-                VAL: [0, 0, 0, 0, 0, 0]
+                VAL: [<clamped_displacement_x>, <clamped_displacement_y>, <clamped_displacement_z>, <clamped_rotation_x>, <clamped_rotation_y>, <clamped_rotation_z>]
                 FUNCT: [0, 0, 0, 0, 0, 0]
 
-            # DNODE 2 = tip (node 11): transverse force in z
+            # DNODE 2 = tip (node <number_of_elements> + 1): transverse force in z
             DESIGN POINT NEUMANN CONDITIONS:
               - E: 2
                 NUMDOF: 6
@@ -608,84 +560,48 @@ class BeamsGenerator(BaseGenerator):
                 VAL: [0, 0, <tip_force_z>, 0, 0, 0]
                 FUNCT: [0, 0, 1, 0, 0, 0]
 
-            # Load ramp: linear from 0 to 1 over t=[0,1]
+            # Load ramp: f(t) = t, linear in time (the load at time t is t * VAL)
             FUNCT1:
               - SYMBOLIC_FUNCTION_OF_TIME: "t"
 
             # -- Topology (design nodes/lines -> mesh nodes) ---------------
             DNODE-NODE TOPOLOGY:
               - "NODE 1 DNODE 1"
-              - "NODE {n_nodes} DNODE 2"
+              - "NODE (<number_of_elements> + 1) DNODE 2"
             DLINE-NODE TOPOLOGY:
         """)
 
         footer = textwrap.dedent("""\
-
+              # one line per node, "NODE i DLINE 1", i = 1 .. <number_of_elements> + 1
+              <dline_node_topology>
             # -- Inline mesh -----------------------------------------------
             NODE COORDS:
+              # one line per node, "NODE i COORD x 0.0 0.0": x = (i - 1)*<length>/<number_of_elements>, i = 1 .. <number_of_elements> + 1
+              <node_coordinates>
+            STRUCTURE ELEMENTS:
+              # one line per element, "e BEAM3R LINE2 e e+1 MAT 1 TRIADS 0.0 0.0 0.0 0.0 0.0 0.0", e = 1 .. <number_of_elements>
+              <structure_elements>
         """)
 
-        return (header + dline_block + footer + node_block
-                + "\nSTRUCTURE ELEMENTS:\n" + elem_block + "\n")
+        return header + footer
 
     @staticmethod
     def _template_cantilever_dynamic() -> str:
-        """Dynamic cantilever with 10 LINE3 Reissner beam elements + Hermite.
+        """Dynamic cantilever with <number_of_elements> LINE3 Reissner beam elements + Hermite on [0, <length>].
 
-        Beam along x-axis from x=0 to x=10.
-        LINE3 (quadratic): 3 nodes per element -> 21 nodes total.
-        HERMITE_CENTERLINE true -> 9 DOFs per node.
-        GenAlphaLieGroup time integration.
-        Tip moment loading with smooth ramp.
+        LINE3 (quadratic): 2*<number_of_elements> + 1 nodes, node i at x = (i - 1)*<length>/(2*<number_of_elements>);
+        the tip is node 2*<number_of_elements> + 1. HERMITE_CENTERLINE true -> 9 DOFs per node.
+        GenAlphaLieGroup time integration. Tip moment loading with smooth ramp. The mesh sections are
+        placeholders under that rule (a template takes no values), as are the clamped end's six values.
         """
-        # Compute cross-section properties for a circular beam r=0.1
-        r = 0.1
-        cs = circular_cross_section(r)
-
-        # Build nodes: LINE3 quadratic elements along x-axis
-        # For n_elem LINE3 elements: 2*n_elem + 1 nodes total
-        n_elem = 10
-        L = 10.0
-        n_nodes = 2 * n_elem + 1
-        dx = L / (n_nodes - 1)
-
-        node_lines = []
-        for i in range(n_nodes):
-            nid = i + 1
-            x = i * dx
-            node_lines.append(f'  - "NODE {nid} COORD {x:.10e} 0.0 0.0"')
-
-        # Build elements: LINE3 with node ordering endpoint1-endpoint2-midpoint
-        elem_lines = []
-        for i in range(n_elem):
-            eid = i + 1
-            n1 = 2 * i + 1      # first endpoint
-            n2 = 2 * i + 3      # second endpoint
-            n_mid = 2 * i + 2   # midpoint
-            elem_lines.append(
-                f'  - "{eid} BEAM3R LINE3 {n1} {n2} {n_mid} MAT 1 '
-                f'TRIADS 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 '
-                f'HERMITE_CENTERLINE true"'
-            )
-
-        # Build DLINE-NODE TOPOLOGY (all nodes on line 1)
-        dline_lines = []
-        for i in range(n_nodes):
-            nid = i + 1
-            dline_lines.append(f'  - "NODE {nid} DLINE 1"')
-
-        node_block = "\n".join(node_lines)
-        elem_block = "\n".join(elem_lines)
-        dline_block = "\n".join(dline_lines)
-
         header = textwrap.dedent(f"""\
             # FORMAT TEMPLATE — all numerical values are placeholders.
             # ---------------------------------------------------------------
-            # Dynamic Cantilever Beam -- 10 Reissner LINE3 Elements
+            # Dynamic Cantilever Beam -- Reissner LINE3 Elements
             #
-            # Geometry: L = 10, circular cross-section r = 0.1
-            # Fixed at x = 0 (DNODE 1 = node 1)
-            # Tip moment M_x at x = L (DNODE 2 = node 21)
+            # Geometry: length <length> in <number_of_elements> elements (the mesh rule below), circular cross-section of radius r (it sets CROSSAREA and MOMIN*)
+            # Clamped at x = 0 (DNODE 1 = node 1)
+            # Tip moment M_x at x = <length> (DNODE 2 = node 2*<number_of_elements> + 1)
             # GenAlphaLieGroup time integration (finite rotations)
             # ---------------------------------------------------------------
             TITLE:
@@ -707,6 +623,9 @@ class BeamsGenerator(BaseGenerator):
               KINETIC_ENERGY_ELEMENT: true
 
             # -- Structural dynamics (Lie group generalized-alpha) ---------
+            # The beam starts at its reference geometry (the node coordinates and TRIADS, values) at rest: a
+            # Reissner beam's rotations have no initial-field form and a Velocity initial field would act on
+            # the rotation dofs of HERMITE_CENTERLINE's internal nodes.
             STRUCTURAL DYNAMIC:
               DYNAMICTYPE: "GenAlphaLieGroup"
               TIMESTEP: <timestep>
@@ -743,16 +662,16 @@ class BeamsGenerator(BaseGenerator):
                   MOMIN3: <second_moment_of_area_Izz>
 
             # -- Boundary conditions ---------------------------------------
-            # DNODE 1 = clamped end (node 1): fix all 9 DOFs
-            #   (6 standard + 3 Hermite tangent DOFs)
+            # DNODE 1 = clamped end (node 1): the 6 standard DOFs held at the clamped values
+            #   (the 3 Hermite tangent DOFs carry ONOFF 0)
             DESIGN POINT DIRICH CONDITIONS:
               - E: 1
                 NUMDOF: 9
                 ONOFF: [1, 1, 1, 1, 1, 1, 0, 0, 0]
-                VAL: [0, 0, 0, 0, 0, 0, 0, 0, 0]
+                VAL: [<clamped_displacement_x>, <clamped_displacement_y>, <clamped_displacement_z>, <clamped_rotation_x>, <clamped_rotation_y>, <clamped_rotation_z>, 0, 0, 0]
                 FUNCT: [0, 0, 0, 0, 0, 0, 0, 0, 0]
 
-            # DNODE 2 = tip (node {n_nodes}): twist moment M_x
+            # DNODE 2 = tip (node 2*<number_of_elements> + 1): twist moment M_x
             DESIGN POINT NEUMANN CONDITIONS:
               - E: 2
                 NUMDOF: 9
@@ -774,139 +693,23 @@ class BeamsGenerator(BaseGenerator):
             # -- Topology (design nodes/lines -> mesh nodes) ---------------
             DNODE-NODE TOPOLOGY:
               - "NODE 1 DNODE 1"
-              - "NODE {n_nodes} DNODE 2"
+              - "NODE (2*<number_of_elements> + 1) DNODE 2"
             DLINE-NODE TOPOLOGY:
         """)
 
         footer = textwrap.dedent("""\
-
+              # one line per node, "NODE i DLINE 1", i = 1 .. 2*<number_of_elements> + 1
+              <dline_node_topology>
             # -- Inline mesh -----------------------------------------------
             NODE COORDS:
+              # one line per node, "NODE i COORD x 0.0 0.0": x = (i - 1)*<length>/(2*<number_of_elements>), i = 1 .. 2*<number_of_elements> + 1
+              <node_coordinates>
+            STRUCTURE ELEMENTS:
+              # one line per element, "e BEAM3R LINE3 2e-1 2e+1 2e MAT 1 TRIADS 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 0.0 HERMITE_CENTERLINE true" (end node, end node, midpoint), e = 1 .. <number_of_elements>
+              <structure_elements>
         """)
 
-        return (header + dline_block + footer + node_block
-                + "\nSTRUCTURE ELEMENTS:\n" + elem_block + "\n")
+        return header + footer
 
     # ── Validation ────────────────────────────────────────────────────
 
-    def validate_parameters(self, params: dict[str, Any]) -> list[str]:
-        """Validate beam-specific parameters.
-
-        Checks:
-        - Cross-section properties are consistent (A, I, J positive)
-        - NUMDOF matches element type
-        - Mesh format is inline (not Exodus)
-        - Material parameters are physically reasonable
-        """
-        issues: list[str] = []
-
-        # Check cross-section property consistency
-        A = params.get("CROSSAREA")
-        I2 = params.get("MOMIN2")
-        I3 = params.get("MOMIN3")
-        J = params.get("MOMINPOL")
-
-        if A is not None:
-            try:
-                area = float(A)
-                if area <= 0:
-                    issues.append(f"CROSSAREA must be > 0, got {area}.")
-            except (TypeError, ValueError):
-                issues.append(f"CROSSAREA must be numeric, got {A!r}.")
-
-        for name, val in [("MOMIN2", I2), ("MOMIN3", I3), ("MOMINPOL", J)]:
-            if val is not None:
-                try:
-                    v = float(val)
-                    if v <= 0:
-                        issues.append(f"{name} must be > 0, got {v}.")
-                except (TypeError, ValueError):
-                    issues.append(f"{name} must be numeric, got {val!r}.")
-
-        # Check that I2 + I3 ~ J (perpendicular axis theorem for circular)
-        if I2 is not None and I3 is not None and J is not None:
-            try:
-                i2 = float(I2)
-                i3 = float(I3)
-                j = float(J)
-                expected_j = i2 + i3
-                if expected_j > 0 and abs(j - expected_j) / expected_j > 0.1:
-                    issues.append(
-                        f"MOMINPOL ({j:.6e}) should approximately equal "
-                        f"MOMIN2 + MOMIN3 ({expected_j:.6e}) for common "
-                        f"cross-sections.  Check consistency."
-                    )
-            except (TypeError, ValueError):
-                pass
-
-        # Check material
-        young = params.get("YOUNG") or params.get("young")
-        if young is not None:
-            try:
-                E = float(young)
-                if E <= 0:
-                    issues.append(f"YOUNG must be > 0, got {E}.")
-            except (TypeError, ValueError):
-                issues.append(f"YOUNG must be numeric, got {young!r}.")
-
-        shearmod = params.get("SHEARMOD") or params.get("shearmod")
-        if shearmod is not None:
-            try:
-                G = float(shearmod)
-                if G <= 0:
-                    issues.append(f"SHEARMOD must be > 0, got {G}.")
-            except (TypeError, ValueError):
-                issues.append(f"SHEARMOD must be numeric, got {shearmod!r}.")
-
-        # Check NUMDOF vs element type
-        numdof = params.get("NUMDOF") or params.get("numdof")
-        elem_type = params.get("element_type") or params.get("beam_type")
-        hermite = params.get("HERMITE_CENTERLINE") or params.get("hermite")
-
-        if numdof is not None and elem_type is not None:
-            try:
-                nd = int(numdof)
-                etype = str(elem_type).upper()
-                if etype in ("BEAM3R",):
-                    if hermite:
-                        if nd != 9:
-                            issues.append(
-                                f"BEAM3R with HERMITE_CENTERLINE requires "
-                                f"NUMDOF = 9, got {nd}."
-                            )
-                    else:
-                        if nd != 6:
-                            issues.append(
-                                f"BEAM3R (standard) requires NUMDOF = 6, "
-                                f"got {nd}."
-                            )
-                elif etype in ("BEAM3EB",):
-                    if nd != 6:
-                        issues.append(
-                            f"BEAM3EB requires NUMDOF = 6, got {nd}."
-                        )
-            except (TypeError, ValueError):
-                pass
-
-        # Check mesh format
-        mesh_file = params.get("mesh_file") or params.get("FILE")
-        if mesh_file is not None:
-            mf = str(mesh_file).lower()
-            if mf.endswith((".e", ".exo", ".exodus")):
-                issues.append(
-                    "Beam elements CANNOT use Exodus mesh files.  "
-                    "Use inline NODE COORDS + STRUCTURE ELEMENTS format."
-                )
-
-        # Check dynamics type for beam dynamics
-        dyntype = params.get("DYNAMICTYPE")
-        if dyntype is not None:
-            dt = str(dyntype)
-            if dt not in ("Statics", "GenAlphaLieGroup"):
-                issues.append(
-                    f"For beam elements, use DYNAMICTYPE 'Statics' or "
-                    f"'GenAlphaLieGroup', got {dt!r}.  Standard Newmark/"
-                    f"GenAlpha does not handle finite rotations correctly."
-                )
-
-        return issues

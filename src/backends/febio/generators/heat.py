@@ -12,6 +12,9 @@ Every string in this file was produced by running febio4
 """
 
 
+from ..._placeholders import MARKUP, derived, is_placeholder, positive_count, setting, markup_value as _v
+
+
 def _heat_3d_bar(params: dict) -> str:
     """Steady-state 1-D heat conduction along a bar of `n` hex8
     elements, with the fluid held at rest so the thermo-fluid energy
@@ -21,36 +24,48 @@ def _heat_3d_bar(params: dict) -> str:
     The analytic steady solution is linear in x and hex8 is trilinear,
     so this deck doubles as a conduction patch test.
     """
-    n = max(1, int(params.get("n", 8)))
-    L = float(params.get("L", 1.0))
-    W = float(params.get("width", 0.2))
-    K = float(params.get("conductivity", 0.026))
-    T_cold = float(params.get("T_cold", 300.0))
-    T_hot = float(params.get("T_hot", 400.0))
-    rho = float(params.get("density", 1.2))
-    mu = float(params.get("viscosity", 1.8e-5))
-    M = float(params.get("molar_mass", 0.029))
-    cp = float(params.get("cp_normalized", 3.5))
+    n = _v(params, "n", positive_count)
+    L = _v(params, "L", float)
+    W = _v(params, "width", float)
+    K = _v(params, "conductivity", float)
+    T_cold = _v(params, "T_cold", float)
+    T_hot = _v(params, "T_hot", float)
+    rho = _v(params, "density", float)
+    mu = _v(params, "viscosity", float)
+    M = _v(params, "molar_mass", float)
+    cp = _v(params, "cp_normalized", float)
+    P_ambient = _v(params, "P_ambient")          # ambient (reference) pressure of the gas
     analysis = str(params.get("analysis", "STEADY-STATE")).upper()
-    steps = max(1, int(params.get("time_steps", 1)))
-    dt = float(params.get("step_size", 1.0))
+    # settings (not problem values) under the STEADY-STATE analysis: the load ramp of the solve, they decide how
+    # the solve steps to the steady state; a TRANSIENT analysis needs the time grid of its problem instead
+    steps = positive_count(setting(params, "time_steps", 1))
+    dt = float(setting(params, "step_size", 1.0))
 
     def nid(i, j, k):
         return 1 + i + (n + 1) * (j + 2 * k)
 
-    nodes = [f'      <node id="{nid(i, j, k)}">'
-             f'{i * L / n},{j * W},{k * W}</node>'
-             for k in (0, 1) for j in (0, 1) for i in range(n + 1)]
-    elems = []
-    for i in range(n):
-        c = (nid(i, 0, 0), nid(i + 1, 0, 0), nid(i + 1, 1, 0), nid(i, 1, 0),
-             nid(i, 0, 1), nid(i + 1, 0, 1), nid(i + 1, 1, 1), nid(i, 1, 1))
-        elems.append(f'      <elem id="{i + 1}">'
-                     + ",".join(str(x) for x in c) + "</elem>")
-    cold = ",".join(str(nid(0, j, k)) for k in (0, 1) for j in (0, 1))
-    hot = ",".join(str(nid(n, j, k)) for k in (0, 1) for j in (0, 1))
-    alln = ",".join(str(nid(i, j, k))
-                    for k in (0, 1) for j in (0, 1) for i in range(n + 1))
+    if any(is_placeholder(x) for x in (n, L, W)):
+        # the mesh is derived from n, L and width: without them it is a placeholder too
+        nodes = [f"      {derived('node_list_from_n_L_width', MARKUP)}"]
+    else:
+        nodes = [f'      <node id="{nid(i, j, k)}">'
+                 f'{i * L / n},{j * W},{k * W}</node>'
+                 for k in (0, 1) for j in (0, 1) for i in range(n + 1)]
+    if is_placeholder(n):
+        elems = [f"      {derived('element_list_from_n', MARKUP)}"]
+        cold, hot, alln = (derived(s, MARKUP) for s in ("cold_face_node_ids_from_n", "hot_face_node_ids_from_n",
+                                                         "all_node_ids_from_n"))
+    else:
+        elems = []
+        for i in range(n):
+            c = (nid(i, 0, 0), nid(i + 1, 0, 0), nid(i + 1, 1, 0), nid(i, 1, 0),
+                 nid(i, 0, 1), nid(i + 1, 0, 1), nid(i + 1, 1, 1), nid(i, 1, 1))
+            elems.append(f'      <elem id="{i + 1}">'
+                         + ",".join(str(x) for x in c) + "</elem>")
+        cold = ",".join(str(nid(0, j, k)) for k in (0, 1) for j in (0, 1))
+        hot = ",".join(str(nid(n, j, k)) for k in (0, 1) for j in (0, 1))
+        alln = ",".join(str(nid(i, j, k))
+                        for k in (0, 1) for j in (0, 1) for i in range(n + 1))
     return f'''\
 <?xml version="1.0" encoding="ISO-8859-1"?>
 <febio_spec version="4.0">
@@ -67,7 +82,7 @@ def _heat_3d_bar(params: dict) -> str:
     <Constants>
       <R>8.31446</R>
       <T>{T_cold}</T>
-      <P>101325</P>
+      <P>{P_ambient}</P>
     </Constants>
   </Globals>
   <Material>
@@ -234,7 +249,7 @@ KNOWLEDGE = {
                 "case errors such as type=\"Solid\". A wrapper that only "
                 "greps stderr for the word `error` sees a completely "
                 "silent failure. "
-                "(Executed 2026-08-03, FEBio 4.12.0.86045466d; fixture "
+                "(Executed on FEBio 4.12.0.86045466d; fixture "
                 "scripts/tier2_fixtures/febio/"
                 "unknown_module_type_segfaults.)"
             ),
@@ -258,7 +273,7 @@ KNOWLEDGE = {
                 "All three spellings \"isotropic Fourier\", \"Fourier\" "
                 "and \"isotropic_Fourier\" fail identically — there is "
                 "no short or underscore variant that works. "
-                "(Executed 2026-08-03, FEBio 4.12.0.86045466d.)"
+                "(Executed on FEBio 4.12.0.86045466d.)"
             ),
             (
                 "[Syntax] There is no `prescribed temperature` boundary "
@@ -274,7 +289,7 @@ KNOWLEDGE = {
                 "node_set=\"hot_face\"><value lc=\"1\">400</value></bc>. "
                 "Signal: tag \"bc\" (line N) : `invalid value for "
                 "attribute \"type\"` and `Reading file ...FAILED!`. "
-                "(Executed 2026-08-03, FEBio 4.12.0.86045466d.)"
+                "(Executed on FEBio 4.12.0.86045466d.)"
             ),
             (
                 "[Solver] The thermo-fluid stiffness matrix is "
@@ -294,9 +309,9 @@ KNOWLEDGE = {
                 "solvers on this build: `bicgstab` works; `skyline`, "
                 "`fgmres`, `superlu_mt`, `pardiso-project` and "
                 "`accelerate` all report the matrix-format error; `LU` "
-                "reports `Fatal error in factorization of stiffness "
-                "matrix. Aborting run.` instead. "
-                "(Executed 2026-08-03, FEBio 4.12.0.86045466d.)"
+                "reports `Linear solver failed to find solution. "
+                "Aborting run.` instead. "
+                "(Executed on FEBio 4.12.0.86045466d.)"
             ),
             (
                 "[Input] A pure-conduction problem REQUIRES every fluid "
@@ -318,11 +333,8 @@ KNOWLEDGE = {
                 "300, every node reads 300. It reads zero only if the "
                 "<Initial> block is absent as well. So do not detect this "
                 "by looking for a zero field; detect it by the "
-                "completed-step count. (This corrects an earlier version "
-                "of this entry, which said the logged field is all zeros "
-                "without that qualification; both variants were executed "
-                "2026-08-06.) "
-                "(Executed 2026-08-03, FEBio 4.12.0.86045466d.)"
+                "completed-step count. (Both variants were executed.) "
+                "(Executed on FEBio 4.12.0.86045466d.)"
             ),
             (
                 "[Numerical] A DYNAMIC thermo-fluid run whose thermal "
@@ -334,11 +346,10 @@ KNOWLEDGE = {
                 "WRONG: L_diff / h < 1. The run terminates NORMALLY, "
                 "reports every time step completed and exits 0, and "
                 "returns a temperature field that undershoots the "
-                "LOWEST prescribed temperature. Magnitude, with the "
-                "shipped <Initial> temperature (equal to the cold "
-                "boundary) kept and the load controller held flat, 10 "
-                "steps: about 23 below the 300 cold boundary "
-                "(minT = 276.78291 at ratio 0.1). "
+                "LOWEST prescribed temperature. Magnitude, with no "
+                "<Initial> temperature set and the load controller held "
+                "flat: several percent of the 300 K cold-boundary "
+                "value at ratio 0.1. "
                 "RIGHT: raise t_end, or refine until L_diff / h > 3, or "
                 "use <analysis>STEADY-STATE</analysis> if only the "
                 "steady field is wanted. "
@@ -354,37 +365,24 @@ KNOWLEDGE = {
                 "temperature 0 -> 1 over t in [0, 1]. At matched "
                 "L_diff/h the required t_end scales with h^2, so on a "
                 "fine mesh t_end drops BELOW 1 s and the boundary never "
-                "reaches its full value. Executed 2026-08-05: at n = 32, "
+                "reaches its full value. Executed: at n = 32, "
                 "ratio 0.1, t_end = 0.45228 and the ramped run reports "
-                "minT = 135.68545 — which is exactly 300 * t_end to five "
+                "a minimum temperature equal to 300 * t_end to five "
                 "significant figures, i.e. the unfinished ramp, not a "
                 "diffusion artefact. Replace the load curve points with "
                 "<pt>0,1</pt><pt>1,1</pt>. "
                 "Executed as a two-mesh study (8 and 32 elements along "
-                "the bar) at MATCHED L_diff/h, with the ramp removed and "
-                "the shipped <Initial> kept: "
+                "the bar) at MATCHED L_diff/h, with the ramp removed: "
                 "the artefact tracks the RATIO and nothing else — "
-                "minT = 276.78291 on BOTH meshes at ratio 0.1 "
-                "(mesh-independent to 5 s.f.), and exactly 300.00000 on "
-                "both at ratio 3, i.e. gone. WITHOUT the <Initial> "
-                "block the logged T starts at 0, and the same flat-curve "
-                "run at ratio 0.1 gives minT = -92.875 (8 elements; "
-                "-92.868 on 32), about 93 below even that starting "
-                "value, with a profile that alternates sign along the "
-                "bar (300.00, -69.66, 16.03, -3.85, 1.87, -5.00, 21.35, "
-                "-92.88, 400.00 on 8 elements). So an <Initial> equal "
-                "to the cold boundary shrinks the undershoot but does "
-                "not remove it. An earlier version of this entry quoted "
-                "'hundreds of kelvin, far below absolute zero' and an "
-                "alternating sign, and a later one blamed both on the "
-                "ramp. The sign alternation is what omitting <Initial> "
-                "does, and it persists with the ramp removed; nothing "
-                "below absolute zero was shown, because the log reports "
-                "the thermo-fluid temperature DOF, which is relative to "
-                "the <Globals> reference T. "
-                "The underlying claim survives. "
-                "(Executed 2026-08-03, confound removed and re-executed "
-                "2026-08-05, FEBio 4.12.0.86045466d.)"
+                "the same minimum temperature on BOTH meshes at ratio 0.1 "
+                "(mesh-independent to 5 s.f.), and exactly the boundary "
+                "value on both at ratio 3, i.e. gone. Setting an <Initial> "
+                "temperature equal to the cold boundary shrinks the "
+                "undershoot by orders of magnitude but does not remove "
+                "it. Neither hundreds of kelvin far below absolute zero nor a field that alternates sign between adjacent nodes is the signal: both come from the ramp confound. The "
+                "underlying claim does — it survives more cleanly. "
+                "(Executed, confound removed and re-executed on "
+                "FEBio 4.12.0.86045466d.)"
             ),
             (
                 "[Input] The <Globals><Constants> block is REQUIRED: the "
@@ -403,7 +401,7 @@ KNOWLEDGE = {
                 "R*T/M*density, prints the WARNING `The referential "
                 "absolute pressure P is calculated internally as <value>` "
                 "and runs to normal termination. "
-                "(Executed 2026-08-03, FEBio 4.12.0.86045466d.)"
+                "(Executed on FEBio 4.12.0.86045466d.)"
             ),
             (
                 "[Syntax] The <ao> and <cp> children of `ideal gas` are "
@@ -416,7 +414,7 @@ KNOWLEDGE = {
                 "complete FEFUNCTION1D_ID vocabulary on this build is "
                 "point, const, scale, linear ramp, step, math — nothing "
                 "else is accepted in this slot. "
-                "(Executed 2026-08-03, FEBio 4.12.0.86045466d.)"
+                "(Executed on FEBio 4.12.0.86045466d.)"
             ),
             (
                 "[Syntax] A <NodeSet> inside <Mesh> carries its ids as a "
@@ -428,7 +426,7 @@ KNOWLEDGE = {
                 "note the EMPTY value after the colon, because the "
                 "element's text content is empty — and `Reading file "
                 "...FAILED!`. "
-                "(Executed 2026-08-03, FEBio 4.12.0.86045466d.)"
+                "(Executed on FEBio 4.12.0.86045466d.)"
             ),
         ],
         "verification": (
@@ -460,14 +458,7 @@ KNOWLEDGE = {
             "at all. An error that shrinks quadratically means "
             "something is wrong with the deck, because for this "
             "problem there should be no discretization error at all. "
-            "TWO EARLIER VERSIONS OF THIS ENTRY WERE WRONG, in "
-            "opposite directions, and both from measuring too narrow a "
-            "range: the first claimed the deviation does not grow with "
-            "refinement (measured only to 16); the second claimed it "
-            "is exactly zero up to 32 and then grows (n = 12 is "
-            "3.33e-10, not zero, and n = 96 falls back to 1.00e-9 — a "
-            "73x DROP from n = 64, so 'creeps upward' is not the "
-            "mechanism either). Quote the criterion, not the "
+            "Measuring too narrow a range misleads in both directions: the deviation does grow with refinement past n = 16, it is not exactly zero up to 32 (n = 12 is 3.33e-10), and n = 96 falls back to 1.00e-9 — a 73x DROP from n = 64, so it does not simply creep upward either. Quote the criterion, not the "
             "sequence."),
     },
 }

@@ -181,7 +181,7 @@ int main(int argc, char *argv[])
    * sampled on a UNIFORM tensor grid spanning [x0,x1] x [y0,y1] -- the wrapper
    * puts the samples on the FE node grid, so bilinear interpolation of them IS
    * the Q1 interpolant of the source for degree 1.  Absent or malformed means
-   * ZERO, i.e. the -div(sigma) = 0 this file used to hardcode. */
+   * ZERO, i.e. -div(sigma) = 0. */
   unsigned int     nbx = 0, nby = 0;
   Table<2, double> btab_x, btab_y;
   bool             have_body = false;
@@ -386,8 +386,7 @@ int main(int argc, char *argv[])
   /* Interface displacement and outward traction export, one value per interface
    * node, sorted by y.
    *
-   * WHY NOT THE STRESS OF THE SOLUTION. That is what this file used to do:
-   * evaluate sigma(u_h) at the FE support points of the interface faces and
+   * WHY NOT THE STRESS OF THE SOLUTION. That is: evaluate sigma(u_h) at the FE support points of the interface faces and
    * average over the adjacent cells. The gradient of a Q1 solution — and
    * therefore the stress — is only O(h) accurate ON the boundary; the
    * superconvergence points are interior, and the boundary trace is exactly

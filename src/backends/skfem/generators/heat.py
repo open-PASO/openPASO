@@ -1,31 +1,36 @@
 """scikit-fem heat conduction generators and knowledge."""
 
 
-def _heat_2d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values for your specific problem.
+from ..._placeholders import as_float, expression, is_placeholder, setting, value as _v
 
-    Heat conduction with Dirichlet BCs on left and right."""
-    nx = params.get("nx", 32)
-    T_left = params.get("T_left", 100.0)
-    T_right = params.get("T_right", 0.0)
+
+def _heat_2d(params: dict) -> str:
+    """FORMAT TEMPLATE — every problem value is a SET_<name> placeholder unless params give it; determine each one for your specific problem.
+
+    Heat conduction with Dirichlet BCs on left and right and a heat source f."""
+    nx = _v(params, "nx")
+    T_left = _v(params, "T_left")
+    T_right = _v(params, "T_right")
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # the square [0,lx] x [0,ly]
+    f_val = _v(params, "f")                              # the heat source
     return f'''\
-"""Heat conduction on [0,1]² — scikit-fem"""
+"""Heat conduction on [0, {lx}] x [0, {ly}] — scikit-fem"""
 from skfem import *
-from skfem.models.poisson import laplace
+from skfem.models.poisson import laplace, unit_load
 import numpy as np
 import json
 
 _tol = 1e-10
-m = (MeshQuad.init_tensor(np.linspace(0, 1, {nx+1}), np.linspace(0, 1, {nx+1}))
+m = (MeshQuad.init_tensor(np.linspace(0, {lx}, {nx+1}), np.linspace(0, {ly}, {nx+1}))
      .with_boundaries({{
          "left":  lambda x: x[0] < _tol,
-         "right": lambda x: x[0] > 1.0 - _tol,
+         "right": lambda x: x[0] > {as_float(lx)} - _tol,
      }}))
 e = ElementQuad1()
 ib = Basis(m, e)
 
 K = laplace.assemble(ib)
-f = ib.zeros()
+f = {f_val} * unit_load.assemble(ib)   # heat source
 
 # Dirichlet BCs.  In scikit-fem >= 8, dofs are looked up by passing the
 # boundary tag name to `get_dofs(...)` directly; the older
@@ -57,13 +62,16 @@ with open("results_summary.json", "w") as _f:
 
 
 def _heat_transient_2d_skfem(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values for your specific problem.
+    """FORMAT TEMPLATE — every problem value is a SET_<name> placeholder unless params give it; determine each one for your specific problem.
 
     Time-dependent heat equation with backward Euler time integration."""
-    nx = params.get("nx", 32)
-    dt = params.get("dt", 0.001)
-    T_end = params.get("T_end", 0.1)
-    f_val = params.get("f", 1.0)
+    nx = _v(params, "nx")
+    dt = _v(params, "dt")
+    T_end = _v(params, "T_end")
+    f_val = _v(params, "f")
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # the square [0,lx] x [0,ly]
+    u_boundary = _v(params, "u_boundary")                # Dirichlet value on the boundary
+    u_init = _v(params, "u_init")                        # the initial temperature
     return f'''\
 """Transient heat equation: du/dt - Δu = f — backward Euler — scikit-fem"""
 from skfem import *
@@ -73,7 +81,7 @@ from scipy.sparse.linalg import spsolve
 import json
 
 # Mesh: structured quad mesh
-m = MeshQuad.init_tensor(np.linspace(0, 1, {nx + 1}), np.linspace(0, 1, {nx + 1}))
+m = MeshQuad.init_tensor(np.linspace(0, {lx}, {nx + 1}), np.linspace(0, {ly}, {nx + 1}))
 e = ElementQuad1()
 ib = Basis(m, e)
 
@@ -84,7 +92,7 @@ M = mass.assemble(ib)
 # Source vector
 f = {f_val} * unit_load.assemble(ib)
 
-# Boundary DOFs: u=0 on all boundaries
+# Boundary DOFs: u = {u_boundary} on all boundaries
 D = ib.get_dofs().flatten()
 I = ib.complement_dofs(D)
 
@@ -95,17 +103,23 @@ A = M + dt * K
 # Factor the system matrix once (reused each step)
 from scipy.sparse.linalg import factorized
 A_solve = factorized(A[I][:, I].tocsc())
+A_ID = A[I][:, D]   # couples the interior rows to the boundary value
 
-# Initial condition: u=0
+# Initial condition: u = {u_init}
 u = ib.zeros()
+u[:] = {u_init}
 
-# Time stepping
+# Time stepping: the interior rows carry the boundary value through -A_ID u_D
 t = 0.0
-n_steps = int({T_end} / dt)
+# a whole number of steps of the given dt to the given T_end, or a refusal naming them (a given value is
+# never shortened or stretched silently); 1e-14 is REL_FLOOR, openPASO's floating-point zero
+n_steps = round({T_end} / dt)
+if n_steps < 1 or abs({T_end} / dt - n_steps) > 1e-14 * ({T_end} / dt):
+    raise SystemExit(f"T_end / dt = {{{T_end} / dt!r}} is not a whole number of steps: set T_end and dt so that it is")
 for step in range(n_steps):
     rhs = M @ u + dt * f
-    u[D] = 0.0
-    u[I] = A_solve(rhs[I])
+    u[D] = {u_boundary}
+    u[I] = A_solve(rhs[I] - A_ID @ u[D])
     t += dt
 
 max_val = u.max()
@@ -146,18 +160,17 @@ KNOWLEDGE = {
             "returns a finite array but np.max(np.abs(u)) is "
             "order 1e15-1e17 (with MeshTri refined×3, P1 basis, "
             "f=ones), and the boundary DOF values do not match "
-            "boundary_values. (Verified empirically 2026-06-01 "
-            "— prior catalog text said spsolve 'raises singular "
-            "matrix' which is wrong for scipy's SuperLU default; "
-            "you only see the issue via the giant-magnitude "
-            "solution.)",
+            "boundary_values. (Verified empirically: with "
+            "scipy's SuperLU default spsolve does not raise "
+            "'singular matrix'; you only see the issue via the "
+            "giant-magnitude solution.)",
             "[Numerical] Transient heat: M*du/dt + K*u = f → "
             "backward Euler is (M + dt*K)*u_new = M*u_old + dt*f. "
             "Forgetting the M*u_old term (using K*u_old) is the "
             "classic 'all variants of theta-method confused' bug. "
-            "Signal: the solution BLOWS UP, it does not decay — "
-            "the prior 'decays to zero in one step' signal was "
-            "WRONG. Measured 2026-08-03 on skfem 12.0.1, "
+            "Signal: the solution BLOWS UP; it does not decay, "
+            "and it does not collapse to zero in one step. "
+            "Measured on skfem 12.0.1, "
             "MeshTri().refined(3) / ElementTriP1, "
             "u0 = sin(pi x) sin(pi y), dt = 0.005, six backward-"
             "Euler steps: the correct M@u_old RHS gives max|u| = "
@@ -169,16 +182,11 @@ KNOWLEDGE = {
             "u_old vector with no matrix gives 6.11e+01 ... "
             "5.25e+10. Watch max|u| against the analytic decay "
             "factor, not for a collapse to zero. (Verified "
-            "empirically 2026-08-03 — signal correction.)",
+            "empirically.)",
             "[Integration] Conjugate heat transfer (example 28) "
-            "couples fluid and solid on ONE mesh with ONE "
-            "temperature field: the regions come from "
-            "mesh.subdomains (a dict of element-index arrays, "
-            "'fluid'/'solid' in ex28.msh). Conduction is "
-            "assembled on Basis(mesh, element) with a piecewise "
-            "P0 conductivity, and advection only on "
-            "Basis(mesh, element, elements="
-            "mesh.subdomains['fluid']). Signal: solving each region in "
+            "couples fluid and solid subdomains with a shared "
+            "interface — use skfem.subdomains and matching "
+            "Basis on each. Signal: solving each region in "
             "isolation gives interface temperature jumps O(1) "
             "instead of continuous (max(T_fluid - T_solid) on "
             "interface DOFs is on the order of the temperature "
@@ -204,8 +212,8 @@ KNOWLEDGE = {
             "result' mirrors dict access patterns elsewhere in "
             "scipy/numpy. Signal: TypeError with the literal "
             "string 'DofsView' + 'not subscriptable' in the "
-            "message. (Verified empirically 2026-06-01 — "
-            "Tier-2 fixture heat_dofsview_and_condense_x_shape "
+            "message. (Verified empirically — "
+            "fixture heat_dofsview_and_condense_x_shape "
             "in scripts/tier2_fixtures/skfem/.)",
             "[API] skfem.condense(K, f, x=..., D=D)'s x "
             "argument must be a FULL-SIZE vector of length "
@@ -220,8 +228,7 @@ KNOWLEDGE = {
             "array of just the BC values. Signal: IndexError "
             "with literal 'out of bounds' substring at the "
             "condense call site, before any solve attempt. "
-            "(Verified empirically 2026-06-01 — same Tier-2 "
-            "fixture as #4.)",
+            "(Verified empirically — same fixture as #4.)",
         ],
     },
     "heat_transient": {
@@ -273,7 +280,7 @@ KNOWLEDGE = {
             "`inspect.getsource` on the FORM object raises "
             "TypeError, so the definition has to be read out of "
             "skfem/models/poisson.py rather than off the form. "
-            "(Verified 2026-08-06 on skfem 12.0.1 — the "
+            "(Verified on skfem 12.0.1 — the "
             "'10-100x longer' claim is refuted by the shipped "
             "source itself.)",
             "[Syntax] For non-homogeneous BCs that change in "

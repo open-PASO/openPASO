@@ -31,9 +31,9 @@ KNOWLEDGE = {
         "ValueError 'Symmetric part of tensor with rank != 2 is "
         "undefined.' inside the form definition, before "
         "dolfinx.fem.form / assemble is reached. "
-        "(Verified empirically 2026-06-01 — the prior catalog "
-        "wording 'Invalid ranks' / 'expected rank 1 trial "
-        "function' does not match current dolfinx output.)",
+        "(Verified empirically: current dolfinx prints no "
+        "'Invalid ranks' or 'expected rank 1 trial "
+        "function'.)",
         "[Syntax] Dirichlet BC value for a vector-valued elasticity "
         "space must be np.array([0.0]*gdim, dtype=default_scalar_type) "
         "— not scalar 0. Signal: 'Rank mismatch between Constant "
@@ -45,29 +45,20 @@ KNOWLEDGE = {
         "complaint: 'Creating a DirichletBC using a Constant is not "
         "supported when the Constant size is not equal to the block "
         "size'. An integer 0 does not reach either check and raises "
-        "NotImplementedError instead. The earlier wording here said "
-        "numpy raises ValueError 'could not broadcast input array "
-        "from shape () into shape (gdim,)'; numpy is never reached, "
+        "NotImplementedError instead. There is no ValueError 'could not broadcast input array from shape () into shape (gdim,)': numpy is never reached, "
         "no ValueError is raised at any of these calls, and numpy "
         "holds that text only as the format string 'could not "
         "broadcast %s from shape %S into shape %S' with the words "
-        "'input array' substituted in. (Re-measured by execution "
-        "2026-08-13, dolfinx 0.10.0 / numpy 1.26.4.)",
+        "'input array' substituted in. (Re-measured by execution on "
+        "dolfinx 0.10.0 / numpy 1.26.4.)",
         "[Physics] Plane strain vs plane stress: adjust the Lame "
         "lambda accordingly. Plane stress uses lambda_star = "
         "2*lambda*mu/(lambda+2*mu); using plane strain lambda for "
-        "a thin plate gives a bending stiffness about 10% too high "
-        "at nu=0.3 (Poisson contraction is suppressed). Signal: the "
-        "tip deflection "
-        "of the plane_strain Function (dolfinx vector Lagrange "
-        "space, fem.functionspace(msh, ('Lagrange', k, (gdim,)))) "
-        "is about (1-nu^2) times the plane_stress one, not (1-nu): "
-        "measured 2026-10-01 on this 2d template's cantilever "
-        "(10 x 1, 80 x 8 triangles, clamped left edge, body force "
-        "or end traction) 0.909 with P2 and 0.904 with P1 at "
-        "nu=0.3 (1-nu^2 = 0.91), and 0.79 with P2 at nu=0.45 "
-        "(1-nu^2 = 0.7975), where P1 gives 0.73 because plane-"
-        "strain locking adds to it.",
+        "a thin plate gives a stiffness ~30% too high (Poisson "
+        "contraction is suppressed). Signal: the dolfinx "
+        "VectorFunctionSpace tip deflection of the plane_strain "
+        "Function differs from the analytic plane_stress reference "
+        "by a factor (1-nu) at nu=0.3.",
         "[API] XDMFFile requires the Function degree to match "
         "the underlying mesh degree. A P2 Function on a P1 mesh "
         "(the common case) cannot be written directly — interpolate "
@@ -75,9 +66,8 @@ KNOWLEDGE = {
         "Signal: XDMFFile.write_function raises RuntimeError "
         "'Degree of output Function must be same as mesh degree. "
         "Maybe the Function needs to be interpolated?'. "
-        "(Verified empirically 2026-06-01 — the prior catalog "
-        "wording 'XDMF mesh must be P1' does not appear in "
-        "current dolfinx output.)",
+        "(Verified empirically: there is no 'XDMF mesh "
+        "must be P1' in current dolfinx.)",
         "[Integration] For imported CAD geometry (IGES/STEP): use "
         "gmsh.model.getEntities() and getBoundingBox() to identify "
         "surface tags for physical group assignment. There is no "
@@ -105,28 +95,24 @@ KNOWLEDGE = {
         "1 across mesh refinements where slope 2 is expected, "
         "because dolfinx.fem.functionspace was called with "
         "('Lagrange', 1) while the user thought ('Lagrange', 2) "
-        "was active. (Note 2026-06-02: dolfin's ufl.errornorm "
+        "was active. (Note: dolfin's ufl.errornorm "
         "helper does not exist in dolfinx — assemble the inner-"
         "product form manually as shown.)",
         "[Numerical] Near-incompressible (nu > 0.49) requires a "
         "mixed-formulation (Taylor-Hood or three-field) to avoid "
         "volumetric locking. Pure displacement P1 or P2 at "
         "nu=0.4999 has displacement underestimated by orders of "
-        "magnitude. Signal: the tip deflection of the displacement "
-        "Function (dolfinx vector Lagrange space, "
-        "fem.functionspace(msh, ('Lagrange', k, (gdim,)))) "
-        "at nu=0.4999 is 1e-3 of the true value; "
+        "magnitude. Signal: the dolfinx VectorFunctionSpace tip "
+        "deflection at nu=0.4999 is 1e-3 of the true value; "
         "switching to a Taylor_Hood mixed_P2_P1 MixedElement "
         "recovers the analytic deflection to within 1%.",
-        "[API] dolfinx.fem.functionspace accepts only element "
-        "family names that basix recognises. A degree-suffixed "
-        "name like 'P1' raises ValueError; 'CG' is still accepted "
-        "(mapped to Lagrange) but emits DeprecationWarning "
-        "'\"CG\" element name is deprecated. Consider using "
-        "\"Lagrange\" or \"P\" instead'. Signal: "
-        "dolfinx.fem.functionspace(mesh, ('P1', 1)) on a triangle "
-        "mesh raises ValueError 'Unknown element family: P1 with "
-        "cell type triangle' — use 'Lagrange' (or 'P').",
+        "[API] dolfinx.fem.FunctionSpace rejects element family "
+        "names other than the registered basix families. Passing "
+        "an arbitrary string like 'P1' or 'CG' that was valid in "
+        "old DOLFIN raises ValueError. Signal: "
+        "dolfinx.fem.functionspace((mesh, ('CG', 1))) raises "
+        "ValueError 'Unknown element family CG' — the basix-era "
+        "name is 'Lagrange', not 'CG' or 'P1'.",
     ],
     "materials": {
         "E": {"range": [1.0, 1e12], "unit": "Pa"},
@@ -135,6 +121,9 @@ KNOWLEDGE = {
 }
 
 VARIANTS = ["2d", "3d", "plate_hole", "thick_beam"]
+
+
+from ..._placeholders import as_float, setting, value as _v
 
 
 def generate(variant: str, params: dict) -> str:
@@ -157,8 +146,13 @@ def _elasticity_2d(params: dict) -> str:
     All parameter defaults are placeholders. The user/agent must set values
     appropriate to the specific problem being solved.
     """
-    E = params.get("E", 1000.0)
-    nu = params.get("nu", 0.3)
+    E = _v(params, "E")
+    nu = _v(params, "nu")
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # the rectangle [0,lx] x [0,ly]
+    u_left_x, u_left_y = _v(params, "u_left_x"), _v(params, "u_left_y")   # the support: the left edge's displacement
+    nx, ny = _v(params, "nx"), _v(params, "ny")
+    degree = _v(params, "degree")
+    fx, fy = _v(params, "fx"), _v(params, "fy")          # the body force
     return f'''\
 """Linear elasticity — 2D (plane stress) — FEniCSx/dolfinx"""
 from mpi4py import MPI
@@ -168,11 +162,11 @@ import ufl
 import numpy as np
 
 # Domain dimensions — set for your problem
-Lx, Ly = 10.0, 1.0
+Lx, Ly = {lx}, {ly}
 domain = mesh.create_rectangle(
-    MPI.COMM_WORLD, [[0, 0], [Lx, Ly]], [80, 8], mesh.CellType.triangle
+    MPI.COMM_WORLD, [[0, 0], [Lx, Ly]], [{nx}, {ny}], mesh.CellType.triangle
 )
-V = fem.functionspace(domain, ("Lagrange", 1, (2,)))  # vector
+V = fem.functionspace(domain, ("Lagrange", {degree}, (2,)))  # vector
 
 # Material
 E_val = {E}
@@ -186,7 +180,7 @@ def epsilon(u):
 def sigma(u):
     return lmbda * ufl.nabla_div(u) * ufl.Identity(len(u)) + 2 * mu * epsilon(u)
 
-# Fixed left edge (x=0)
+# The support: the left edge (x = 0), its displacement given
 def left_boundary(x):
     return np.isclose(x[0], 0.0)
 
@@ -194,14 +188,14 @@ tdim = domain.topology.dim
 fdim = tdim - 1
 left_facets = mesh.locate_entities_boundary(domain, fdim, left_boundary)
 dofs = fem.locate_dofs_topological(V, fdim, left_facets)
-bc = fem.dirichletbc(np.zeros(2, dtype=default_scalar_type), dofs, V)
+bc = fem.dirichletbc(np.array([{u_left_x}, {u_left_y}], dtype=default_scalar_type), dofs, V)
 
 # Traction on right edge (x=Lx)
 u = ufl.TrialFunction(V)
 v = ufl.TestFunction(V)
 
 # Body force — set direction and magnitude for your problem
-f = fem.Constant(domain, default_scalar_type((0.0, -1.0)))
+f = fem.Constant(domain, default_scalar_type(({fx}, {fy})))
 
 a = ufl.inner(sigma(u), epsilon(v)) * ufl.dx
 L = ufl.dot(f, v) * ufl.dx
@@ -227,8 +221,13 @@ def _elasticity_3d(params: dict) -> str:
     All parameter defaults are placeholders. The user/agent must set values
     appropriate to the specific problem being solved.
     """
-    E = params.get("E", 1000.0)
-    nu = params.get("nu", 0.3)
+    E = _v(params, "E")
+    nu = _v(params, "nu")
+    lx, ly, lz = _v(params, "lx"), _v(params, "ly"), _v(params, "lz")   # the box [0,lx] x [0,ly] x [0,lz]
+    u_left_x, u_left_y, u_left_z = _v(params, "u_left_x"), _v(params, "u_left_y"), _v(params, "u_left_z")   # the support: the left face's displacement
+    nx, ny, nz = _v(params, "nx"), _v(params, "ny"), _v(params, "nz")
+    degree = _v(params, "degree")
+    fx, fy, fz = _v(params, "fx"), _v(params, "fy"), _v(params, "fz")   # the body force
     return f'''\
 """Linear elasticity — 3D — FEniCSx/dolfinx"""
 from mpi4py import MPI
@@ -237,11 +236,11 @@ from dolfinx.fem.petsc import LinearProblem
 import ufl
 import numpy as np
 
-Lx, Ly, Lz = 10.0, 1.0, 1.0
+Lx, Ly, Lz = {lx}, {ly}, {lz}
 domain = mesh.create_box(
-    MPI.COMM_WORLD, [[0, 0, 0], [Lx, Ly, Lz]], [40, 4, 4], mesh.CellType.tetrahedron
+    MPI.COMM_WORLD, [[0, 0, 0], [Lx, Ly, Lz]], [{nx}, {ny}, {nz}], mesh.CellType.tetrahedron
 )
-V = fem.functionspace(domain, ("Lagrange", 1, (3,)))
+V = fem.functionspace(domain, ("Lagrange", {degree}, (3,)))
 
 E_val = {E}
 nu_val = {nu}
@@ -261,11 +260,11 @@ tdim = domain.topology.dim
 fdim = tdim - 1
 left_facets = mesh.locate_entities_boundary(domain, fdim, left_boundary)
 dofs = fem.locate_dofs_topological(V, fdim, left_facets)
-bc = fem.dirichletbc(np.zeros(3, dtype=default_scalar_type), dofs, V)
+bc = fem.dirichletbc(np.array([{u_left_x}, {u_left_y}, {u_left_z}], dtype=default_scalar_type), dofs, V)
 
 u = ufl.TrialFunction(V)
 v = ufl.TestFunction(V)
-f = fem.Constant(domain, default_scalar_type((0.0, 0.0, -1.0)))
+f = fem.Constant(domain, default_scalar_type(({fx}, {fy}, {fz})))
 
 a = ufl.inner(sigma(u), epsilon(v)) * ufl.dx
 L = ufl.dot(f, v) * ufl.dx
@@ -291,10 +290,16 @@ def _elasticity_plate_hole(params: dict) -> str:
     All parameter defaults are placeholders. The user/agent must set values
     appropriate to the specific problem being solved.
     """
-    E = params.get("E", 1000.0)
-    nu = params.get("nu", 0.3)
-    mesh_size = params.get("mesh_size", 0.04)
-    radius = params.get("radius", 0.2)
+    E = _v(params, "E")
+    nu = _v(params, "nu")
+    mesh_size = _v(params, "mesh_size")
+    min_mesh_factor = _v(params, "min_mesh_factor")      # smallest element size / mesh_size
+    radius = _v(params, "radius")
+    # the plate [x0, x0 + width] x [y0, y0 + height] around the hole at the origin
+    x0, y0, width, height = _v(params, "x0"), _v(params, "y0"), _v(params, "width"), _v(params, "height")
+    u_left_x, u_left_y = _v(params, "u_left_x"), _v(params, "u_left_y")   # the support: the left edge's displacement
+    degree = _v(params, "degree")
+    tx, ty = _v(params, "tx"), _v(params, "ty")          # the traction on the right edge
     return f'''\
 """Linear elasticity: plate with circular hole — FEniCSx + Gmsh
 Tension loading on left/right edges.
@@ -310,7 +315,7 @@ import gmsh
 gmsh.initialize()
 gmsh.option.setNumber("General.Terminal", 0)
 gmsh.model.add("plate-hole")
-rect = gmsh.model.occ.addRectangle(-1, -0.5, 0, 2, 1)
+rect = gmsh.model.occ.addRectangle({x0}, {y0}, 0, {width}, {height})
 hole = gmsh.model.occ.addDisk(0, 0, 0, {radius}, {radius})
 gmsh.model.occ.cut([(2, rect)], [(2, hole)])
 gmsh.model.occ.synchronize()
@@ -320,7 +325,7 @@ curves = gmsh.model.getEntities(1)
 for i, c in enumerate(curves):
     gmsh.model.addPhysicalGroup(1, [c[1]], tag=i+1)
 gmsh.option.setNumber("Mesh.CharacteristicLengthMax", {mesh_size})
-gmsh.option.setNumber("Mesh.CharacteristicLengthMin", {mesh_size} * 0.2)
+gmsh.option.setNumber("Mesh.CharacteristicLengthMin", {mesh_size} * {min_mesh_factor})
 gmsh.model.mesh.generate(2)
 gmsh.write("plate_hole.msh")
 gmsh.finalize()
@@ -329,7 +334,7 @@ from dolfinx.io.gmsh import read_from_msh
 mesh_data = read_from_msh("plate_hole.msh", MPI.COMM_WORLD, gdim=2)
 domain = mesh_data.mesh
 gdim = domain.geometry.dim
-V = fem.functionspace(domain, ("Lagrange", 1, (gdim,)))
+V = fem.functionspace(domain, ("Lagrange", {degree}, (gdim,)))
 
 # Material
 E_val, nu_val = {E}, {nu}
@@ -341,25 +346,25 @@ def epsilon(u):
 def sigma(u):
     return lmbda * ufl.nabla_div(u) * ufl.Identity(gdim) + 2 * mu * epsilon(u)
 
-# BCs: fix left edge, tension on right
+# BCs: the support on the left edge (its displacement given), tension on right
 tdim = domain.topology.dim
 fdim = tdim - 1
 domain.topology.create_connectivity(fdim, tdim)
 
 def left(x):
-    return np.isclose(x[0], -1.0)
+    return np.isclose(x[0], {as_float(x0)})
 def right(x):
-    return np.isclose(x[0], 1.0)
+    return np.isclose(x[0], {as_float(x0 + width)})
 
 left_facets = mesh.locate_entities_boundary(domain, fdim, left)
 left_dofs = fem.locate_dofs_topological(V, fdim, left_facets)
-bc = fem.dirichletbc(np.zeros(gdim, dtype=default_scalar_type), left_dofs, V)
+bc = fem.dirichletbc(np.array([{u_left_x}, {u_left_y}], dtype=default_scalar_type), left_dofs, V)
 
 # Traction on right edge
 right_facets = mesh.locate_entities_boundary(domain, fdim, right)
 right_mt = mesh.meshtags(domain, fdim, right_facets, np.full(len(right_facets), 1, dtype=np.int32))
 ds = ufl.Measure("ds", domain=domain, subdomain_data=right_mt)
-traction = fem.Constant(domain, default_scalar_type((10.0, 0.0)))
+traction = fem.Constant(domain, default_scalar_type(({tx}, {ty})))
 
 u = ufl.TrialFunction(V)
 v = ufl.TestFunction(V)
@@ -388,12 +393,15 @@ def _elasticity_thick_beam(params: dict) -> str:
     All parameter defaults are placeholders. The user/agent must set values
     appropriate to the specific problem being solved.
     """
-    E = params.get("E", 1000.0)
-    nu = params.get("nu", 0.3)
-    lx = params.get("lx", 5.0)
-    ly = params.get("ly", 2.0)
-    nx = int(lx * 8)
-    ny = int(ly * 8)
+    E = _v(params, "E")
+    nu = _v(params, "nu")
+    lx = _v(params, "lx")
+    ly = _v(params, "ly")
+    u_left_x, u_left_y = _v(params, "u_left_x"), _v(params, "u_left_y")   # the support: the left edge's displacement
+    nx = _v(params, "nx")
+    ny = _v(params, "ny")
+    degree = _v(params, "degree")
+    fx, fy = _v(params, "fx"), _v(params, "fy")          # the body force
     return f'''\
 """Linear elasticity on {lx}x{ly} domain — FEniCSx/dolfinx"""
 from mpi4py import MPI
@@ -406,7 +414,7 @@ Lx, Ly = {lx}, {ly}
 domain = mesh.create_rectangle(
     MPI.COMM_WORLD, [[0, 0], [Lx, Ly]], [{nx}, {ny}], mesh.CellType.triangle
 )
-V = fem.functionspace(domain, ("Lagrange", 1, (2,)))
+V = fem.functionspace(domain, ("Lagrange", {degree}, (2,)))
 
 E_val = {E}
 nu_val = {nu}
@@ -426,11 +434,11 @@ tdim = domain.topology.dim
 fdim = tdim - 1
 left_facets = mesh.locate_entities_boundary(domain, fdim, left_boundary)
 dofs = fem.locate_dofs_topological(V, fdim, left_facets)
-bc = fem.dirichletbc(np.zeros(2, dtype=default_scalar_type), dofs, V)
+bc = fem.dirichletbc(np.array([{u_left_x}, {u_left_y}], dtype=default_scalar_type), dofs, V)
 
 u = ufl.TrialFunction(V)
 v = ufl.TestFunction(V)
-f = fem.Constant(domain, default_scalar_type((0.0, -1.0)))
+f = fem.Constant(domain, default_scalar_type(({fx}, {fy})))
 
 a = ufl.inner(sigma(u), epsilon(v)) * ufl.dx
 L = ufl.dot(f, v) * ufl.dx

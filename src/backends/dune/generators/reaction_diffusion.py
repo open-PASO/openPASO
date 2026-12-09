@@ -1,13 +1,22 @@
 """DUNE-fem reaction-diffusion generators and knowledge."""
 
+from ..._placeholders import as_float, setting, value as _v
+
 
 def _reaction_diffusion_2d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values for your specific problem.
+    """FORMAT TEMPLATE — every problem value is a SET_<name> placeholder unless params give it; determine each one for your specific problem.
 
     Reaction-diffusion with time-stepping — DUNE-fem."""
-    nx = params.get("nx", 64)
-    dt = params.get("dt", 0.01)
-    T_end = params.get("T_end", 1.0)
+    nx = _v(params, "nx")
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # domain [0, lx] x [0, ly]
+    degree = _v(params, "degree")
+    dt = _v(params, "dt")
+    T_end = _v(params, "T_end")
+    D = _v(params, "D")                                   # diffusion coefficient
+    u_boundary = _v(params, "u_boundary")                # Dirichlet value on the boundary
+    # initial value: u0_in inside the disc |x - (u0_xc, u0_yc)|^2 < u0_r2, u0_out outside
+    u0_xc, u0_yc, u0_r2 = _v(params, "u0_xc"), _v(params, "u0_yc"), _v(params, "u0_r2")
+    u0_in, u0_out = _v(params, "u0_in"), _v(params, "u0_out")
     return f'''\
 """Reaction-diffusion: Fisher-KPP equation — DUNE-fem"""
 from dune.grid import structuredGrid
@@ -18,27 +27,32 @@ from ufl import TrialFunction, TestFunction, SpatialCoordinate, dot, grad, dx, c
 import numpy as np
 import json
 
-gridView = structuredGrid([0, 0], [1, 1], [{nx}, {nx}])
-space = lagrange(gridView, order=1)
+gridView = structuredGrid([0, 0], [{lx}, {ly}], [{nx}, {nx}])
+space = lagrange(gridView, order={degree})
 x = SpatialCoordinate(space)
 
-u_n = space.interpolate(conditional(lt((x[0]-0.5)**2 + (x[1]-0.5)**2, 0.04), 1.0, 0.0), name="u")
+u_n = space.interpolate(conditional(lt((x[0]-{u0_xc})**2 + (x[1]-{u0_yc})**2, {u0_r2}), {u0_in}, {u0_out}), name="u")
 
 u = TrialFunction(space)
 v = TestFunction(space)
 dt = {dt}
-D = 0.01
+D = {D}
 
 # Implicit Euler: (u - u_n)/dt - D*laplacian(u) + u*(u-1) = 0
 # Linearized: (u/dt + D*grad(u)*grad(v)) = u_n/dt + source
 a = (u * v / dt + D * dot(grad(u), grad(v))) * dx
 b = (u_n * v / dt + u_n * (1.0 - u_n) * v) * dx
 
-dbc = DirichletBC(space, 0)
+dbc = DirichletBC(space, {u_boundary})
 scheme = galerkin([a == b, dbc], solver="cg")
 
 t = 0.0
-for step in range(int({T_end}/{dt})):
+# a whole number of steps of the given dt to the given T_end, or a refusal naming them (a given value is
+# never shortened or stretched silently); 1e-14 is REL_FLOOR, openPASO's floating-point zero
+n_steps = round({T_end} / dt)
+if n_steps < 1 or abs({T_end} / dt - n_steps) > 1e-14 * ({T_end} / dt):
+    raise SystemExit(f"T_end / dt = {{{T_end} / dt!r}} is not a whole number of steps: set T_end and dt so that it is")
+for step in range(n_steps):
     scheme.solve(target=u_n)
     t += dt
 
@@ -67,8 +81,7 @@ KNOWLEDGE = {
                 "space galerkin scheme; UFL automatic "
                 "differentiation builds the Jacobian and "
                 "Newton iterates per time step. Manual "
-                "linearisation is not needed. (Audit "
-                "2026-06-02.)"
+                "linearisation is not needed. (Audited.)"
             ),
             (
                 "[Numerical] For STIFF reactions: use "
@@ -82,12 +95,9 @@ KNOWLEDGE = {
                 "accepted names are exactly ImplicitEuler, "
                 "CrankNicolson, DIRK23, DIRK34 and SDIRK22 "
                 "-- the std::string array in dune/fem/solver/"
-                "rungekutta/timestepcontrol.hh:154. There is "
-                "no DIRK22 scheme; an earlier version of this "
-                "entry offered it beside SDIRK22 and it "
-                "appears in no dune header. (Audit "
-                "2026-06-02; names read from the installed "
-                "headers 2026-08-09.)"
+                "rungekutta/timestepcontrol.hh:154. There is no DIRK22 scheme beside SDIRK22: it appears in no dune header. (Audited;"
+                " names read from the installed "
+                "headers.)"
             ),
             (
                 "[API] Multi-component systems (e.g. "
@@ -99,7 +109,7 @@ KNOWLEDGE = {
                 ", dimRange=2) for a 2-species mixed "
                 "space, with the reaction terms coupling "
                 "the components inside the UFL form. "
-                "(Audit 2026-06-02.)"
+                "(Audited.)"
             ),
         ],
     },

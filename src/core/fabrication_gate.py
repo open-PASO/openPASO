@@ -249,22 +249,29 @@ def _in_any_cell(q, verts, dim, tol=1e-9):
 # solver, so only unambiguous defects are reported here:
 #   * a field containing non-finite values, at ANY node (the existing gate
 #     scanned only summary headline numbers and the mesh file, so a field that
-#     was mostly NaN could still be stamped verified);
-#   * a mesh whose cells are entirely degenerate (zero measure).
-def inspect_result_artefacts(result_files, max_files: int = 12) -> list[str]:
-    """Structural defects in solver output. Returns human-readable warnings.
+#     was mostly NaN could still be stamped verified), except a component the
+#     file does not carry (quality_checks.components_not_carried);
+#   * a mesh with a cell of zero measure (no triangulation, degenerate_cell_fraction).
+def inspect_result_artefacts(result_files) -> list[str]:
+    """Structural defects in solver output, in EVERY output file. Returns human-readable warnings.
 
     Never raises: a reader failure is reported as an unverifiable artefact
-    rather than crashing the run tool.
+    rather than crashing the run tool. (Until 7 Nov 2026 it read the first 12 files, a number of its own, so a field
+    of NaN in a 13th file was not seen; quality_checks.check_result_files_finite read 25, likewise.) A component a file
+    does not carry (quality_checks.components_not_carried) is not a finding here: the finiteness scan names it in a
+    note (8 Nov 2026, batch 10H item 3).
     """
     warnings: list[str] = []
     try:
         from .mesh_independence import read_nodal_mesh
+        from .quality_checks import components_not_carried, expand_result_files
     except Exception:
         return warnings
-    for path in list(result_files)[:max_files]:
-        p = Path(path)
-        if p.suffix.lower() not in (".vtu", ".vtk", ".pvtu", ".vtp", ".msh", ".vtkhdf"):
+    # a .pvtu index is read through the pieces it lists, each file once (quality_checks.expand_result_files); an index
+    # that cannot be read, or a piece it lists that does not exist, is named by the run gate
+    files, _named_by_the_run_gate = expand_result_files(result_files)
+    for p in files:
+        if p.suffix.lower() not in (".vtu", ".vtk", ".vtp", ".msh", ".vtkhdf"):
             continue
         try:
             points, cells, fields = read_nodal_mesh(p)
@@ -277,6 +284,12 @@ def inspect_result_artefacts(result_files, max_files: int = 12) -> list[str]:
                 continue
             arr = np.asarray(values, float)
             if arr.size and not np.all(np.isfinite(arr)):
+                # A COMPONENT THE FILE DOES NOT CARRY (non-finite at every point while the field's other components
+                # are finite: 4C's z displacement of a 2-D structure) is no value of the result: not a finding here,
+                # and named in a note by the run gate's finiteness scan, which reads every array of the same files
+                # (quality_checks.components_not_carried, check_result_files_finite; 8 Nov 2026, batch 10H item 3)
+                if components_not_carried(arr):
+                    continue
                 bad = int((~np.isfinite(arr)).sum())
                 warnings.append(
                     f"{p.name}: field '{name}' has {bad}/{arr.size} non-finite "
@@ -288,22 +301,40 @@ def inspect_result_artefacts(result_files, max_files: int = 12) -> list[str]:
         try:
             frac = degenerate_cell_fraction(points, cells,
                                             dim=3 if _looks_3d(points) else 2)
-            if frac is not None and frac > 0.5:
+            # A triangulation's cells each have a nonempty interior (Ciarlet, The Finite Element Method for Elliptic
+            # Problems, 1978, section 2.1), so one cell of zero measure makes the mesh no triangulation. (Until 7 Nov
+            # 2026: more than half of the cells, a number of its own; 0 of 257 recorded triangle and tetrahedron
+            # result files hold a zero-measure cell, by either rule.)
+            if frac is not None and frac > 0.0:
                 warnings.append(
-                    f"{p.name}: {frac:.0%} of cells have zero measure — the "
+                    f"{p.name}: {100.0 * frac:.3g}% of cells have zero measure — the "
                     f"mesh is degenerate and the field on it is not a solution.")
         except BaseException:
             pass
     return warnings
 
 
-def _looks_3d(points) -> bool:
+def _identity(points) -> float:
+    """The coordinate identity of a result's own points: coord_tol(None, extent, points), the extent their largest
+    spread (tools/interface_stats.py; no printing is declared for a solver's own output, so digits None)."""
+    from tools.interface_stats import coord_tol
     p = np.asarray(points, float)
-    return p.shape[1] >= 3 and float(np.ptp(p[:, 2])) > 1e-12
+    return coord_tol(None, float(np.ptp(p, axis=0).max()) if p.size else 0.0, p)
+
+
+def _looks_3d(points) -> bool:
+    """3-D when the points' z coordinates spread beyond the coordinate identity (_identity)."""
+    p = np.asarray(points, float)
+    return p.shape[1] >= 3 and float(np.ptp(p[:, 2])) > _identity(p)
 
 
 def degenerate_cell_fraction(points, cells, *, dim: int) -> float | None:
-    """Fraction of top-dimensional cells with (near) zero measure.
+    """Fraction of top-dimensional cells with zero measure at the precision the coordinates carry.
+
+    A cell has zero measure when its height over its longest edge (a triangle: 2 x area / longest edge) or over its
+    largest face (a tetrahedron: 3 x volume / largest face area) lies within the coordinate identity of the points
+    (_identity): its vertices are then collinear (coplanar) as far as the coordinates can tell. (Until 7 Nov 2026: a
+    measure within 1e-12 of the largest cell's, a number of its own.)
 
     Independent of check_mesh_sanity's early-return chain, so a degenerate mesh
     is detected even when the mesh has other defects too.
@@ -321,13 +352,18 @@ def degenerate_cell_fraction(points, cells, *, dim: int) -> float | None:
         a, b, c = p[conn[:, 0], :2], p[conn[:, 1], :2], p[conn[:, 2], :2]
         meas = 0.5 * np.abs((b[:, 0]-a[:, 0])*(c[:, 1]-a[:, 1])
                             - (c[:, 0]-a[:, 0])*(b[:, 1]-a[:, 1]))
+        base = np.max([np.linalg.norm(b - a, axis=1), np.linalg.norm(c - b, axis=1),
+                       np.linalg.norm(a - c, axis=1)], axis=0)
+        height = np.divide(2.0 * meas, base, out=np.zeros_like(meas), where=base > 0)
     else:
         a, b, c, d = (p[conn[:, i], :3] for i in range(4))
         meas = np.abs(np.einsum("ij,ij->i", np.cross(b-a, c-a), d-a)) / 6.0
-    scale = float(meas.max()) if meas.size else 0.0
-    if scale <= 0:
-        return 1.0
-    return float((meas <= 1e-12 * scale).mean())
+        face = np.max([0.5 * np.linalg.norm(np.cross(u - v, w - v), axis=1)
+                       for v, u, w in ((a, b, c), (a, b, d), (a, c, d), (b, c, d))], axis=0)
+        height = np.divide(3.0 * meas, face, out=np.zeros_like(meas), where=face > 0)
+    if not height.size:
+        return None
+    return float((height <= _identity(p)).mean())
 
 
 # ── what the result holds: zero fields, a field that never moved, the mesh it lives on ──
@@ -389,23 +425,26 @@ def _saved_times(path: Path, max_reads: int = 3):
     return n, frames
 
 
-def result_content_findings(result_files, max_files: int = 12):
-    """(hard, notes, mesh) about what a run's output files hold.
+def result_content_findings(result_files):
+    """(hard, notes, mesh) about what a run's output files hold, read from EVERY output file.
 
     hard  -- the result is not a result: every solution field in every file is exactly 0.
     notes -- measured facts a reader needs, with no verdict: a field identical at the first and
              the last saved time of a time series.
     mesh  -- the mesh the result lives on: cells, points, bounding box, area or volume.
-    Never raises.
+    Never raises. (Until 7 Nov 2026 it read the first 12 files, a number of its own, so a nonzero field in a 13th file
+    was not seen and the hard finding could fire on a run that computed one; a .pvtu index is read through its
+    pieces, quality_checks.expand_result_files.)
     """
     hard, notes, mesh = [], [], None
     try:
         from .mesh_independence import read_nodal_mesh
+        from .quality_checks import expand_result_files
     except Exception:
         return hard, notes, mesh
     zero, nonzero = [], []
-    for path in list(result_files)[:max_files]:
-        p = Path(path)
+    files, _named_by_the_run_gate = expand_result_files(result_files)
+    for p in files:
         suffix = p.suffix.lower()
         if suffix not in _SOLUTION_SUFFIXES:
             continue
@@ -414,22 +453,20 @@ def result_content_findings(result_files, max_files: int = 12):
                 n, frames = _saved_times(p)
             except BaseException:
                 continue
-            # A TIME SERIES COUNTS TOO, as zero or as live, from its last save. It was left out of
-            # both tallies (Copilot, 2026-10-01): a run whose only output was an all-zero XDMF
-            # series passed, and a zero .vtu beside a live series read as "every field is 0".
-            if frames:
-                for name, arr in frames[-1][1].items():
-                    (zero if arr.size and not np.any(arr) else nonzero).append(f"{p.name}:{name}")
-            if n >= 3 and len(frames) >= 2:
+            # two saved times are what the comparison needs (the first and the last); "the same" is the relative zero
+            # REL_FLOOR (tools/interface_stats.py, the stated convention). Until 7 Nov 2026: at least 3 saves and
+            # 1e-12, numbers of their own.
+            from tools.interface_stats import REL_FLOOR
+            if n >= 2 and len(frames) >= 2:
                 (t0, first), (t1, last) = frames[0], frames[-1]
                 for name, arr in last.items():
                     if name not in first or first[name].shape != arr.shape:
                         continue
                     size = float(np.max(np.abs(arr))) if arr.size else 0.0
                     if size == 0.0:
-                        continue          # counted as zero above
+                        continue          # an all-zero field is judged below, from the .vtu
                     change = float(np.max(np.abs(arr - first[name]))) / size
-                    if change <= 1e-12:
+                    if change <= REL_FLOOR:
                         notes.append(
                             f"{p.name}: {n} saved times from t = {t0:.6g} to t = {t1:.6g}, and "
                             f"'{name}' is the same at the first and the last of them (they differ "
@@ -455,6 +492,9 @@ def result_content_findings(result_files, max_files: int = 12):
         for name, arr in sol.items():
             (zero if arr.size and not np.any(arr) else nonzero).append(f"{p.name}:{name}")
     if zero and not nonzero:
+        # every file is read, so the fields are named by their count with the first and the last (a display choice)
+        named = (", ".join(zero) if len(zero) <= 2 else
+                 f"{len(zero)} fields in {len({z.rsplit(':', 1)[0] for z in zero})} files, from {zero[0]} to {zero[-1]}")
         hard.append("every solution field this run wrote is exactly 0 at every node ("
-                    + ", ".join(zero) + "): the run computed no field")
+                    + named + "): the run computed no field")
     return hard, notes, mesh

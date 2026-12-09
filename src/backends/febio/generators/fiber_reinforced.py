@@ -14,17 +14,25 @@ preferred fiber direction.
 """
 
 
+from ..._placeholders import MARKUP, derived, is_placeholder, markup_value as _v, setting
+
+
 def _fiber_reinforced_3d_hgo(params: dict) -> str:
     """Holzapfel-Gasser-Ogden double-fiber-family arterial wall under
     uniaxial extension. Two symmetric fiber families at angle ±phi
     from the loading axis. Neo-Hookean isotropic matrix + fiber
     strain-energy term k1 * exp(k2 * E_f^2) - 1.
     """
-    E_iso = params.get("E", 100.0)
-    k1 = params.get("k1", 1.0)
-    k2 = params.get("k2", 5.0)
-    kappa = params.get("kappa", 0.1)
-    phi_deg = params.get("fiber_angle_deg", 40.0)
+    E_iso = _v(params, "E")
+    k1 = _v(params, "k1")
+    k2 = _v(params, "k2")
+    kappa = _v(params, "kappa")
+    phi_deg = _v(params, "fiber_angle_deg")
+    density, bulk_modulus = _v(params, "density"), _v(params, "bulk_modulus")
+    fiber_axis_a, fiber_axis_d = _v(params, "fiber_axis_a"), _v(params, "fiber_axis_d")   # "x,y,z" each
+    displacement = _v(params, "displacement")     # prescribed z-displacement of the top face
+    lx, ly, lz = _v(params, "lx"), _v(params, "ly"), _v(params, "lz")   # the box [0,lx] x [0,ly] x [0,lz]
+    u_bottom_x, u_bottom_y, u_bottom_z = _v(params, "u_bottom_x"), _v(params, "u_bottom_y"), _v(params, "u_bottom_z")   # the bottom face's displacement (its support)
     return f'''\
 <?xml version="1.0" encoding="ISO-8859-1"?>
 <febio_spec version="4.0">
@@ -39,29 +47,29 @@ def _fiber_reinforced_3d_hgo(params: dict) -> str:
   </Control>
   <Material>
     <material id="1" name="Material1" type="Holzapfel-Gasser-Ogden">
-      <density>1.0</density>
+      <density>{density}</density>
       <c>{E_iso}</c>
       <k1>{k1}</k1>
       <k2>{k2}</k2>
       <kappa>{kappa}</kappa>
       <gamma>{phi_deg}</gamma>
-      <k>1000.0</k>
+      <k>{bulk_modulus}</k>
       <mat_axis type="vector">
-        <a>1,0,0</a>
-        <d>0,1,0</d>
+        <a>{fiber_axis_a}</a>
+        <d>{fiber_axis_d}</d>
       </mat_axis>
     </material>
   </Material>
   <Mesh>
     <Nodes name="Object1">
       <node id="1">0,0,0</node>
-      <node id="2">1,0,0</node>
-      <node id="3">1,1,0</node>
-      <node id="4">0,1,0</node>
-      <node id="5">0,0,1</node>
-      <node id="6">1,0,1</node>
-      <node id="7">1,1,1</node>
-      <node id="8">0,1,1</node>
+      <node id="2">{lx},0,0</node>
+      <node id="3">{lx},{ly},0</node>
+      <node id="4">0,{ly},0</node>
+      <node id="5">0,0,{lz}</node>
+      <node id="6">{lx},0,{lz}</node>
+      <node id="7">{lx},{ly},{lz}</node>
+      <node id="8">0,{ly},{lz}</node>
     </Nodes>
     <Elements type="hex8" mat="1" name="Part1">
       <elem id="1">1,2,3,4,5,6,7,8</elem>
@@ -73,12 +81,21 @@ def _fiber_reinforced_3d_hgo(params: dict) -> str:
     <SolidDomain name="Part1" mat="Material1"/>
   </MeshDomains>
   <Boundary>
-    <bc name="fix" type="zero displacement" node_set="fix_bottom">
-      <x_dof>1</x_dof><y_dof>1</y_dof><z_dof>1</z_dof>
+    <bc name="fix_x" type="prescribed displacement" node_set="fix_bottom">
+      <dof>x</dof>
+      <value>{u_bottom_x}</value>
+    </bc>
+    <bc name="fix_y" type="prescribed displacement" node_set="fix_bottom">
+      <dof>y</dof>
+      <value>{u_bottom_y}</value>
+    </bc>
+    <bc name="fix_z" type="prescribed displacement" node_set="fix_bottom">
+      <dof>z</dof>
+      <value>{u_bottom_z}</value>
     </bc>
     <bc name="pull" type="prescribed displacement" node_set="load_top">
       <dof>z</dof>
-      <value lc="1">0.3</value>
+      <value lc="1">{displacement}</value>
     </bc>
   </Boundary>
   <LoadData>
@@ -125,10 +142,8 @@ KNOWLEDGE = {
                          "in the a-d plane. Two symmetric families at "
                          "+gamma and -gamma.",
                 "k": "Bulk modulus (penalises near-incompressibility). "
-                     "REQUIRED for a top-level HGO material: the "
-                     "default is 0, and a deck without <k> is rejected "
-                     "at initialisation with `K must be a positive "
-                     "number.`; set k/c between 100 and "
+                     "OPTIONAL only in the sense that it has a "
+                     "default; in practice set k/c between 100 and "
                      "1000 — see the [Numerical] pitfall, both ends "
                      "of the range bite.",
                 "mat_axis": "Material orientation frame: <a> = the "
@@ -141,9 +156,8 @@ KNOWLEDGE = {
                             "<a>0,0,1</a><d>1,0,0</d></mat_axis>.",
             },
             "_transversely_isotropic_falsified_2026_08_03": (
-                "CORRECTION. `transversely isotropic` was listed "
-                "here as a material type. It is NOT registered in "
-                "FEBio 4.12 — executed 2026-08-03, a deck using it "
+                "`transversely isotropic` is not a material type: it is NOT registered in "
+                "FEBio 4.12 — executed, a deck using it "
                 "is rejected with tag \"material\" (line N) : `"
                 "invalid value for attribute \"type\"`. The "
                 "registered trans-iso FEMATERIAL_ID factories on "
@@ -191,7 +205,7 @@ KNOWLEDGE = {
                 "because transverse fibers never load — a "
                 "stress-strain curve with no fiber stiffening knee is "
                 "the tell. "
-                "(Executed 2026-08-03, FEBio 4.12.0.86045466d.)"
+                "(Executed on FEBio 4.12.0.86045466d.)"
             ),
             (
                 "[Numerical] HGO fibers carry load only in TENSION: "
@@ -215,7 +229,7 @@ KNOWLEDGE = {
                 "compression-side stress was unchanged between "
                 "k1/c = 1 and k1/c = 10 — that invariance is the "
                 "proof the fiber term is gated off. "
-                "(Executed 2026-08-03, FEBio 4.12.0.86045466d.)"
+                "(Executed on FEBio 4.12.0.86045466d.)"
             ),
             (
                 "[Input] kappa is HARD-LIMITED to the closed interval "
@@ -240,7 +254,7 @@ KNOWLEDGE = {
                 "kappa = 0, 0.1, 1/3 (all accepted) and 0.34, 0.5, "
                 "1.0, -0.1 (all rejected); the boundary is exactly "
                 "1/3 and it is inclusive. "
-                "(Executed 2026-08-03, FEBio 4.12.0.86045466d.)"
+                "(Executed on FEBio 4.12.0.86045466d.)"
             ),
             (
                 "[Numerical] The bulk modulus k trades volume error "
@@ -269,7 +283,7 @@ KNOWLEDGE = {
                 "meshes. Note that a termination banner is still "
                 "printed, so check the completed-step count rather "
                 "than the banner. "
-                "(Executed 2026-08-03, FEBio 4.12.0.86045466d.)"
+                "(Executed on FEBio 4.12.0.86045466d.)"
             ),
         ],
     },

@@ -202,8 +202,7 @@ class FSIXFEMGenerator(BaseGenerator):
                     "problem type creates a discretisation named 'ale' regardless, "
                     "so grepping the log for 'ale' proves nothing either way. "
                     'Remove the sections because they are meaningless, not because '
-                    '4C will tell you. (Audit 2026-06-02; corrected by execution '
-                    '2026-08-06.)'
+                    '4C will tell you. (Verified by execution.)'
                 ),
                 (
                     '[Numerical] Ghost-penalty stabilisation controls the '
@@ -215,8 +214,7 @@ class FSIXFEMGenerator(BaseGenerator):
                     'condition number, singular-matrix or factorisation message is '
                     'printed, and a direct solver such as UMFPACK factorises '
                     'without complaint. Compare against a reference run rather than '
-                    'waiting for the solver to object. (Audit 2026-06-02; corrected '
-                    'by execution 2026-08-06.)'
+                    'waiting for the solver to object. (Verified by execution.)'
                 ),
                 (
                     '[Mesh] The structural mesh acts as the CUTTER MESH for the '
@@ -229,8 +227,7 @@ class FSIXFEMGenerator(BaseGenerator):
                     "Cut::Mesh::DebugDump line. There is no 'inside/outside "
                     "classification inconsistent' message and no silent permeation: "
                     'the run stops. Check that every face of the cutter body '
-                    'carries the coupling condition. (Audit 2026-06-02; corrected '
-                    'by execution 2026-08-06.)'
+                    'carries the coupling condition. (Verified by execution.)'
                 ),
                 (
                     '[Numerical] The Nitsche penalty is NIT_STAB_FAC in XFLUID '
@@ -242,7 +239,7 @@ class FSIXFEMGenerator(BaseGenerator):
                     'converges, reaches the result test, and the coupled '
                     'displacements and velocities are simply wrong. Leave it at the '
                     'default unless a reference solution tells you otherwise. '
-                    '(Audit 2026-06-02; corrected by execution 2026-08-06.)'
+                    '(Verified by execution.)'
                 ),
                 (
                     '[Numerical] Choose the time step so the structure does not '
@@ -256,8 +253,7 @@ class FSIXFEMGenerator(BaseGenerator):
                     'node id filled in between them. Despite being '
                     'printed with a WARNING prefix it is thrown, not logged: the '
                     'run stops and never reaches its result test. Reduce TIMESTEP '
-                    'until the message disappears. (Audit 2026-06-02; corrected by '
-                    'execution 2026-08-06.)'
+                    'until the message disappears. (Verified by execution.)'
                 ),
                 (
                     '[Output] You cannot inspect an XFSI fluid field in ParaView '
@@ -270,8 +266,7 @@ class FSIXFEMGenerator(BaseGenerator):
                     'setting INT_STRATEGY: Standard does not help, because the XFSI '
                     'adapter builds the legacy integrator regardless and the same '
                     'throw reappears. No .vtu is written either way. Use the '
-                    'Ensight .result files or the Gmsh .pos output instead. (Audit '
-                    '2026-06-02; corrected by execution 2026-08-06.)'
+                    'Ensight .result files or the Gmsh .pos output instead. (Verified by execution.)'
                 ),
                 (
                     '[Input] Fluid element blocks must use NA: Euler; there is no '
@@ -282,11 +277,10 @@ class FSIXFEMGenerator(BaseGenerator):
                     'Cannot find state dispnp in discretization fluid. '
                     'The message names neither XFEM nor '
                     'ALE nor the NA keyword that was mis-set, so it is easy to '
-                    'misread as an output or restart problem. The quoted '
-                    "'kinematic type incompatible' does not exist in 4C, and "
-                    'neither does the file it was attributed to, '
-                    '4C_fluid_xfem_factory.cpp. (Audit 2026-06-02; corrected by execution '
-                    '2026-08-06.)'
+                    'misread as an output or restart problem. There is '
+                    'no message \'kinematic type incompatible\' in 4C, and '
+                    'no file 4C_fluid_xfem_factory.cpp. (Verified by '
+                    'execution.)'
                 ),
             ],
             "typical_experiments": [
@@ -387,6 +381,8 @@ class FSIXFEMGenerator(BaseGenerator):
             # == Fluid =========================================================
             FLUID DYNAMIC:
               TIMEINTEGR: "Np_Gen_Alpha"
+              INITIALFIELD: "field_by_function"
+              STARTFUNCNO: <fluid_initial_function_id>
               TIMESTEP: <fluid_timestep>
               NUMSTEP: <fluid_num_steps>
               LINEAR_SOLVER: 1
@@ -486,12 +482,12 @@ class FSIXFEMGenerator(BaseGenerator):
                 ONOFF: [1, 1, 1, 0]
                 VAL: [<inlet_velocity_x>, <inlet_velocity_y>, <inlet_velocity_z>, 0.0]
                 FUNCT: [<inlet_ramp_function>, 0, 0, 0]
-              # Fluid: no-slip walls
+              # Fluid: walls (their velocity prescribed)
               - E: <wall_node_set_id>
                 ENTITY_TYPE: "node_set_id"
                 NUMDOF: 4
                 ONOFF: [1, 1, 1, 0]
-                VAL: [0.0, 0.0, 0.0, 0.0]
+                VAL: [<wall_velocity_x>, <wall_velocity_y>, <wall_velocity_z>, 0.0]
                 FUNCT: [0, 0, 0, 0]
               # Structure Dirichlet (optional: constrain motion)
               - E: <structure_dirichlet_node_set_id>
@@ -523,6 +519,11 @@ class FSIXFEMGenerator(BaseGenerator):
                       MAT: 1
                       NA: Euler
 
+            # the structure's initial velocity (its FUNCT holds it, a value) on the set of every structure node; its initial displacement is the reference configuration: this coupling's structure integrator reads no INITIALDISP
+            DESIGN VOL INITIAL FIELD CONDITIONS:
+              - E: <structure_volume_id>
+                FIELD: "Velocity"
+                FUNCT: <initial_structure_velocity_function_id>
             STRUCTURE GEOMETRY:
               FILE: "<structure_mesh_file>"
               ELEMENT_BLOCKS:
@@ -552,130 +553,3 @@ class FSIXFEMGenerator(BaseGenerator):
 
     # -- Validation --------------------------------------------------------
 
-    def validate_parameters(self, params: dict[str, Any]) -> list[str]:
-        issues: list[str] = []
-
-        # Check fluid viscosity
-        viscosity = params.get("DYNVISCOSITY")
-        if viscosity is not None:
-            try:
-                mu = float(viscosity)
-                if mu <= 0:
-                    issues.append(
-                        f"DYNVISCOSITY must be > 0, got {mu}."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"DYNVISCOSITY must be a positive number, "
-                    f"got {viscosity!r}."
-                )
-
-        # Check fluid density
-        density = params.get("DENSITY")
-        if density is not None:
-            try:
-                rho = float(density)
-                if rho <= 0:
-                    issues.append(
-                        f"DENSITY must be > 0, got {rho}."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"DENSITY must be a positive number, got {density!r}."
-                )
-
-        # Check Young's modulus
-        young = params.get("YOUNG")
-        if young is not None:
-            try:
-                e = float(young)
-                if e <= 0:
-                    issues.append(
-                        f"YOUNG must be > 0, got {e}."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"YOUNG must be a positive number, got {young!r}."
-                )
-
-        # Check structural density
-        dens = params.get("DENS") or params.get("structure_density")
-        if dens is not None:
-            try:
-                d = float(dens)
-                if d <= 0:
-                    issues.append(
-                        f"Structural DENS must be > 0, got {d}."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"DENS must be a positive number, got {dens!r}."
-                )
-
-        # Reject the fabricated Nitsche key outright: 4C has no such
-        # parameter and would abort with "Could not match this input".
-        if params.get("NITSCHE_PENALTY_PARAMETER") is not None:
-            issues.append(
-                "NITSCHE_PENALTY_PARAMETER does not exist in 4C.  The "
-                "Nitsche penalty factor is NIT_STAB_FAC (default 35) in "
-                "XFLUID DYNAMIC/STABILIZATION, with NIT_STAB_FAC_TANG for "
-                "the tangential term."
-            )
-
-        # Check the real Nitsche penalty keys
-        for key in ("NIT_STAB_FAC", "NIT_STAB_FAC_TANG"):
-            nitsche = params.get(key)
-            if nitsche is None:
-                continue
-            try:
-                n = float(nitsche)
-                if n <= 0:
-                    issues.append(f"{key} must be > 0, got {n}.")
-            except (TypeError, ValueError):
-                issues.append(
-                    f"{key} must be a positive number, got {nitsche!r}."
-                )
-
-        # Check coupling method against 4C's actual enum
-        coupling = params.get("COUPLING_METHOD")
-        if coupling is not None and coupling not in (
-            "Nitsche", "Hybrid_LM_Cauchy_stress", "Hybrid_LM_viscous_stress",
-        ):
-            issues.append(
-                f"COUPLING_METHOD must be one of 'Nitsche', "
-                f"'Hybrid_LM_Cauchy_stress', 'Hybrid_LM_viscous_stress', "
-                f"got {coupling!r}.  ('penalty' is not a 4C value.)"
-            )
-
-        # Check the FSI coupling algorithm
-        coupalgo = params.get("COUPALGO")
-        if coupalgo is not None and coupalgo != "iter_xfem_monolithic":
-            issues.append(
-                f"COUPALGO must be 'iter_xfem_monolithic' for XFEM FSI -- "
-                f"that is the only XFEM entry in 4C's COUPALGO enum -- "
-                f"got {coupalgo!r}."
-            )
-        if params.get("XFEM_FSI_COUPALGO") is not None:
-            issues.append(
-                "XFEM_FSI_COUPALGO does not exist in 4C.  Set COUPALGO: "
-                "iter_xfem_monolithic in FSI DYNAMIC instead."
-            )
-
-        # Warn about ALE sections
-        has_ale = params.get("has_ale_dynamic")
-        if has_ale:
-            issues.append(
-                "FSI XFEM does NOT use ALE mesh motion.  Remove the "
-                "ALE DYNAMIC section and CLONING MATERIAL MAP."
-            )
-
-        # Check fluid NA mode
-        fluid_na = params.get("fluid_NA") or params.get("NA")
-        if fluid_na is not None:
-            if str(fluid_na).upper() != "EULER":
-                issues.append(
-                    f"Fluid elements MUST use NA: Euler for XFEM FSI "
-                    f"(no ALE), got {fluid_na!r}."
-                )
-
-        return issues

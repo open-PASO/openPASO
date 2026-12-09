@@ -60,8 +60,7 @@ KNOWLEDGE["_general"] = {
         "InteriorFacetBasis: interior facet assembly (DG, error estimators)",
         "skfem.supermeshing.intersect / elementwise_quadrature: "
         "mortar / non-matching-interface assembly (domain "
-        "decomposition). CORRECTION 2026-08-03: there is NO "
-        "MortarFacetBasis in skfem 12.0.1 — it is absent from "
+        "decomposition). There is NO MortarFacetBasis in skfem 12.0.1 — it is absent from "
         "skfem, skfem.assembly and every subpackage, and no name "
         "containing 'Mortar' is exported anywhere. Build the "
         "coupling quadrature with skfem.supermeshing.intersect("
@@ -84,7 +83,7 @@ KNOWLEDGE["_general"] = {
         "JAX-based automatic differentiation via skfem.autodiff "
         "(OPTIONAL — skfem does not depend on jax; on the openPASO "
         "venv `import skfem.autodiff` raises ModuleNotFoundError, "
-        "checked 2026-08-03)",
+        "checked)",
         "Mortar / non-matching interfaces for domain "
         "decomposition via skfem.supermeshing (intersect, "
         "elementwise_quadrature) — NOT via a MortarFacetBasis "
@@ -116,9 +115,8 @@ KNOWLEDGE["_general"] = {
             "(2) basis.probes(x) / basis.interpolator(y) "
             "internally call _base_tensor_order which raises a "
             "BARE NotImplementedError() (empty message) — but "
-            "ONLY for ElementComposite, NOT for ElementVector, "
-            "contrary to the prior catalog text. Re-measured "
-            "2026-08-03 on skfem 12.0.1, MeshTri().refined(2): "
+            "ONLY for ElementComposite, NOT for ElementVector. "
+            "Measured on skfem 12.0.1, MeshTri().refined(2): "
             "Basis(m, ElementVector(ElementTriP1())).probes("
             "[[0.5],[0.5]]) returns a coo_matrix of shape "
             "(2, 50) and .interpolator(...) returns a callable "
@@ -135,8 +133,7 @@ KNOWLEDGE["_general"] = {
             "backwards compatibility`). Users mixing pre/post-"
             "2022 idioms can get unexpected refinement levels. "
             "The lowercase nrefs is the modern form. "
-            "(File walk skfem/assembly/basis/cell_basis.py "
-            "2026-06-03.)"
+            "(File walk skfem/assembly/basis/cell_basis.py.)"
         ),
     },
     "abstract_basis_extras": {
@@ -151,20 +148,17 @@ KNOWLEDGE["_general"] = {
             "b1 @ b2": ("CompositeBasis(b1, b2, "
                         "equal_dofnum=True) — DOF numbering "
                         "is SHARED between the two bases; use "
-                        "this when both bases index the same "
-                        "global DOF vector (same mesh and "
-                        "element), e.g. the DG jump pair "
-                        "InteriorFacetBasis(m, e, side=0) @ "
-                        "InteriorFacetBasis(m, e, side=1) "
-                        "(upstream ex07). Two-body mortar "
-                        "coupling uses b1 * b2 (upstream ex04)."),
+                        "this for coupled problems where both "
+                        "fields live on the same DOF indexing "
+                        "(e.g. Argyris-style high-order or "
+                        "mortar with matching DOFs)."),
             "b1 * b2": ("CompositeBasis(b1, b2, "
                         "equal_dofnum=False) — DOFs are "
                         "INDEPENDENT; use this for standard "
                         "Taylor-Hood / Mini-style mixed "
                         "formulations where velocity and "
                         "pressure have separate DOF tables. "
-                        "GAP FILLED 2026-08-03: BOTH operators "
+                        "GAP FILLED: BOTH operators "
                         "require the two bases to carry the SAME "
                         "number of quadrature points, which the "
                         "defaults do NOT give you for the very "
@@ -182,7 +176,7 @@ KNOWLEDGE["_general"] = {
                         "Basis(m, ElementTriP1(), intorder=4), "
                         "which then gives a CompositeBasis with "
                         "N = 106 = 81 + 25. (Verified "
-                        "empirically 2026-08-03 on skfem "
+                        "empirically on skfem "
                         "12.0.1.)"),
         },
         "Signal": (
@@ -212,10 +206,8 @@ KNOWLEDGE["_general"] = {
             "multiplication builds equal_dofnum=False "
             "(independent DOF tables). Wrong operator on a "
             "Taylor-Hood (velocity * pressure) gives a "
-            "singular mass-block; wrong operator on the DG "
-            "interior-facet pair (* instead of @) doubles N, "
-            "and the jump matrix cannot be added to the N×N "
-            "stiffness (ValueError: inconsistent shapes). "
+            "singular mass-block; wrong operator on Argyris-"
+            "style (b1 @ b2) gives DOF-mismatch errors. "
             "(4) Default integration order = 2 * "
             "elem.maxdeg. For P1×P1 bilinear forms this is "
             "exact, but user forms with cubic+ coefficients "
@@ -236,8 +228,7 @@ KNOWLEDGE["_general"] = {
             "pass disable_doflocs=True to skip the "
             "computation entirely (useful for large meshes "
             "where doflocs is expensive). "
-            "(File walk skfem/assembly/basis/abstract_basis.py "
-            "2026-06-03.)"
+            "(File walk skfem/assembly/basis/abstract_basis.py.)"
         ),
     },
     "form_base_class_extras": {
@@ -337,24 +328,19 @@ KNOWLEDGE["_general"] = {
             "`.assemble(basis)` explicitly. Confirmed live: "
             "skfem.__version__ '12.0.1' raises the AttributeError "
             "on the kernel-vs-_kernel mismatch. "
-            "(File walk skfem/assembly/form/functional.py "
-            "2026-06-03.) "
-            "(File walk skfem/assembly/form/form.py 2026-06-03.)"
+            "(File walk skfem/assembly/form/functional.py.) "
+            "(File walk skfem/assembly/form/form.py.)"
         ),
     },
     "coo_data_extras": {
         "description": (
-            "COOData (skfem.assembly.form.coo_data.COOData; not "
-            "re-exported from skfem or skfem.assembly) is a "
-            "plain, non-frozen @dataclass that wraps the "
-            "(indices, data, shape, local_shape) tuple returned "
-            "by Form._assemble. Its methods (__add__, fromlocal) "
-            "return new objects via dataclasses.replace, but the "
-            "instance fields can be reassigned. Most users never "
-            "touch COOData directly, but two flows DO surface it: "
-            "(a) BilinearForm.elemental(...) / .coo_data(...) "
-            "skip the CSR conversion and return the COOData, "
-            "(b) sum-of-forms "
+            "skfem.assembly.COOData is the immutable @dataclass "
+            "intermediate that BilinearForm._assemble / "
+            "LinearForm._assemble return BEFORE the scipy-CSR "
+            "conversion in .assemble(). Most users never touch "
+            "COOData directly, but two flows DO surface it: "
+            "(a) BilinearForm.coo_data(...) skips the CSR "
+            "conversion and returns the COOData, (b) sum-of-forms "
             "uses COOData.__add__ to merge contributions. Three "
             "edges hide behind the dataclass facade. Source: "
             "skfem/assembly/form/coo_data.py."),
@@ -374,8 +360,7 @@ KNOWLEDGE["_general"] = {
             "with tol=1e-15, maxiters=2 returns a non-converged "
             "vector and emits NOTHING to the "
             "skfem.assembly.form.coo_data logger. The off-by-"
-            "one means: NOT 'silenced by Python logger config' "
-            "(my earlier reading) but actually 'never reached'. "
+            "one means: NOT 'silenced by Python logger config' but actually 'never reached'. "
             "Workaround: convert to scipy CSR via .tocsr() and "
             "use scipy.sparse.linalg.cg / gmres / bicgstab, "
             "which have functioning residual-norm callbacks. "
@@ -407,8 +392,7 @@ KNOWLEDGE["_general"] = {
             "petsc.Scatter().create(...) and uses "
             "InsertMode.ADD scatter — correct for assembled "
             "vector accumulation across ranks. "
-            "(File walk skfem/assembly/form/coo_data.py "
-            "2026-06-03.)"
+            "(File walk skfem/assembly/form/coo_data.py.)"
         ),
     },
     "autodiff_extras": {
@@ -421,7 +405,7 @@ KNOWLEDGE["_general"] = {
             "linearizes a user form at a point x via "
             "jax.linearize + jax.jvp, returning the Jacobian K "
             "and the (negated) residual F). "
-            "AVAILABILITY (checked 2026-08-03 on the openPASO "
+            "AVAILABILITY (checked on the openPASO "
             "venv): jax is NOT installed, so "
             "`import skfem.autodiff` raises "
             "ModuleNotFoundError(\"No module named 'jax'\") at "
@@ -460,11 +444,11 @@ KNOWLEDGE["_general"] = {
             "out .value at the start of the form body and "
             "operate on raw jnp.ndarrays. "
             "(3) NonlinearForm.assemble returns "
-            "(K_csr, F_ndarray) — a SCIPY CSR Jacobian and a "
-            "NumPy ndarray RHS (via COOData(*vec).todefault() "
-            "on line 121), the same types as BilinearForm / "
-            "LinearForm.assemble; NonlinearForm.elemental(...) "
-            "returns the two COOData objects instead. The RHS is "
+            "(K_csr, F_vec_COOData) — SCIPY CSR for the "
+            "Jacobian, but a COOData object for the RHS (.tocsr "
+            "was already applied via .todefault on line 121). "
+            "Asymmetric return-types vs the standard pattern "
+            "where assemble yields a uniform pair. The RHS is "
             "NEGATED (`-data1` at line 209) — the Newton step "
             "you solve is K @ du = F (with F already encoding "
             "the minus sign). Users writing `du = sp.linalg."
@@ -502,9 +486,8 @@ KNOWLEDGE["_general"] = {
             "has true det=2 but skfem returns 0. Workaround "
             "until upstream fixes: use jnp.linalg.det directly "
             "instead of skfem.autodiff.helpers.det for 3D "
-            "matrices. (File walk skfem/autodiff/helpers.py "
-            "2026-06-03.) "
-            "(File walk skfem/autodiff/__init__.py 2026-06-03.)"
+            "matrices. (File walk skfem/autodiff/helpers.py.) "
+            "(File walk skfem/autodiff/__init__.py.)"
         ),
     },
     "facet_basis_extras": {
@@ -538,13 +521,9 @@ KNOWLEDGE["_general"] = {
             "only supports 4 mesh types: MeshTri / MeshQuad / "
             "MeshTet / MeshHex. Other mesh types raise "
             "NotImplementedError('Mesh type not supported.') from "
-            "the DEFAULT_TARGET lookup. The deprecation is not "
-            "silent: every call goes through the @deprecated "
-            "decorator (skfem/generic_utils.py), which emits "
-            "DeprecationWarning('trace is deprecated in favor of "
-            "Basis.interpolator + Basis.project.'); the internal "
-            "projection call adds a second DeprecationWarning. "
-            "Modern path: "
+            "the DEFAULT_TARGET lookup. The deprecation is silent "
+            "(no DeprecationWarning emitted in __init__ — only the "
+            "@deprecated decorator chain handles it). Modern path: "
             "use basis.interpolator(y) to evaluate, then "
             "basis.project(interp) onto the target basis. "
             "(4) Empty-facet construction (e.g. facets=mesh."
@@ -558,8 +537,7 @@ KNOWLEDGE["_general"] = {
             "returns a zero matrix without warning. To force "
             "stdout: logging.basicConfig(level=logging.WARNING) "
             "before construction. "
-            "(File walk skfem/assembly/basis/facet_basis.py "
-            "2026-06-03.)"
+            "(File walk skfem/assembly/basis/facet_basis.py.)"
         ),
     },
     "composite_basis_extras": {
@@ -602,8 +580,7 @@ KNOWLEDGE["_general"] = {
             "with care: split() is effectively unusable in that "
             "mode; access sub-fields via basis.bases[i] + "
             "x[:bases[i].N] directly. "
-            "(File walk skfem/assembly/basis/composite_basis.py "
-            "2026-06-03.)"
+            "(File walk skfem/assembly/basis/composite_basis.py.)"
         ),
     },
     "dofs_view_extras": {
@@ -643,7 +620,7 @@ KNOWLEDGE["_general"] = {
             "missing pymetis raises ImportError at decompose-time "
             "rather than at import-time — install gap not visible "
             "until first decomposition call. "
-            "(File walk skfem/assembly/dofs.py 2026-06-03.)"
+            "(File walk skfem/assembly/dofs.py.)"
         ),
     },
     "assembly_module_asm_shorthand": {
@@ -672,12 +649,8 @@ KNOWLEDGE["_general"] = {
                 "also all alias to the same ElementDG (lines "
                 "63-66 of skfem/element/__init__.py). The "
                 "per-shape names are kept for tutorial "
-                "compatibility — the old shape-specific DG "
-                "wrapper classes were merged into the generic "
-                "ElementDG, but separate discontinuous "
-                "first-order classes (ElementTriP1DG, "
-                "ElementQuad1DG, ElementHex1DG, ElementLineP1DG) "
-                "still exist."),
+                "compatibility — there's no shape-specific DG "
+                "class anymore."),
             "ElementTriMini": (
                 "alias for ElementTriP1B (line 67). The Mini "
                 "element is just P1+bubble; the rename to P1B "
@@ -698,10 +671,9 @@ KNOWLEDGE["_general"] = {
                 "the 'RT0' name still get the SAME class — but "
                 "users following standard FEM textbooks who "
                 "instantiate ElementTriRT0 expecting the "
-                "lowest-order element get exactly that: "
-                "ElementTriRT0 is ElementTriRT1, the lowest-order "
-                "RT element. skfem also ships ElementTriRT2, the "
-                "quadratic RT element (textbook RT1)."),
+                "lowest-order element get exactly that (lucky "
+                "coincidence: skfem only ships ONE RT order "
+                "for triangles, the lowest one)."),
             "ElementTetN0": (
                 "alias for ElementTetN1 (line 72). Same "
                 "Nédélec naming convention: skfem's 'N1' is "
@@ -709,33 +681,33 @@ KNOWLEDGE["_general"] = {
                 "element)."),
         },
         "boundary_element_map": (
-            "skfem.element.BOUNDARY_ELEMENT_MAP maps a mesh's "
-            "geometry element (Mesh.elem) to its facet element — "
-            "covers 13 types: "
+            "skfem.element.BOUNDARY_ELEMENT_MAP is the explicit "
+            "Dict[cell-Element, boundary-Element] for "
+            "FacetBasis dispatch — covers 13 cell types: "
             "ElementTriP0/P1/P2 → ElementLineP0/P1/P2, "
             "ElementQuad0/1/2 → ElementLineP0/P1/P2, "
             "ElementTetP0/P1/P2 → ElementTriP0/P1/P2, "
             "ElementHex0/1/2 → ElementQuad0/1/2, "
-            "ElementHex1DG → ElementQuad1. It is read through "
-            "Mesh.bndelem (which supplies the facet element of "
-            "MappingIsoparametric on non-affine meshes and is "
-            "used by Mesh.f2e) and by the deprecated "
-            "FacetBasis.trace(). FacetBasis never looks up the "
-            "basis element in it and takes no boundary-element "
-            "argument: its signature is FacetBasis(mesh, elem, "
-            "mapping=None, intorder=None, quadrature=None, "
-            "facets=None, dofs=None, side=0, "
-            "disable_doflocs=False), and passing "
-            "facet_quadrature=... or **{'elem': ...} raises "
-            "TypeError. A basis element's absence from the map "
-            "does not block construction (no KeyError) — "
-            "measured on skfem 12.0.1, "
-            "MeshTri().refined(2): "
+            "ElementHex1DG → ElementQuad1. ANY OTHER cell "
+            "element (TriP3, TriP4, TriBDM1, TetN1, "
+            "QuadRT1, HexRT1, etc.) is NOT in the map — "
+            "FacetBasis attempting to derive a boundary "
+            "element for those types must be constructed by "
+            "passing the boundary element EXPLICITLY via "
+            "FacetBasis(basis_mesh, cell_elem, "
+            "facet_quadrature=..., facets=..., "
+            "**{'elem': boundary_elem}). Passing only the cell element does NOT raise a KeyError. FacetBasis falls back gracefully — "
+            "measured on skfem 12.0.1, MeshTri().refined(2): "
             "FacetBasis(m, ElementTriP3()) constructs with "
             "nelems=16 and Nbfun=10, and FacetBasis also "
             "constructs cleanly for ElementTriP4, "
             "ElementTriBDM1, ElementTriRT1 and (on MeshTet) "
-            "ElementTetN1. "
+            "ElementTetN1 — all of which are absent from the "
+            "13-entry BOUNDARY_ELEMENT_MAP. The map is a "
+            "fast-path table, not a gate; the explicit-elem "
+            "escape hatch is still the way to control which "
+            "boundary element is used, but the 'KeyError on "
+            "construction' signal is stale. "
             "Source: skfem/element/__init__.py lines 45-59."
         ),
         "Signal": (
@@ -765,15 +737,10 @@ KNOWLEDGE["_general"] = {
             "modern names. Plus: skfem.asm uses an internal "
             "_sum(blocks) reducer that asserts `not isinstance("
             "out, int)` to catch the silent-zero case when the "
-            "assembly iterator is empty (an empty basis list, "
-            "e.g. asm(form, []) or asm(form, [b], [])). "
-            "AssertionError there means 'you "
+            "assembly iterator is empty (no bases passed, or "
+            "empty product). AssertionError there means 'you "
             "passed nothing assemblable', not a bug in skfem. "
-            "Calling asm(form) with no basis at all does not "
-            "reach that assert; it raises TypeError(\"<Form>."
-            "_assemble() missing 1 required positional argument: "
-            "'ubasis'\"). "
-            "(File walk skfem/assembly/__init__.py 2026-06-03.)"
+            "(File walk skfem/assembly/__init__.py.)"
         ),
     },
     "linear_system_utils": {
@@ -825,7 +792,7 @@ KNOWLEDGE["_general"] = {
             "— solver_iter_krylov(M=None) ≠ solver_iter_krylov(); "
             "the former gets no preconditioner (M=None forwarded "
             "to scipy), the latter gets a Jacobi PC silently. "
-            "(File walk skfem/utils.py 2026-06-03.)"
+            "(File walk skfem/utils.py.)"
         ),
     },
     "mortar_workflow": {
@@ -840,7 +807,11 @@ KNOWLEDGE["_general"] = {
                 "Returns (supermesh, ix1, ix2) — supermesh + element-index "
                 "arrays into each input mesh. ONLY 1D-1D or 2D-2D; 3D-3D "
                 "or 1D-vs-2D raises NotImplementedError('The given mesh "
-                "types not supported.')."),
+                "types not supported.'). On scikit-fem 12.0.1 the 1D-1D "
+                "case works only for two meshes spanning the same "
+                "interval: partly overlapping or nested 1-D meshes raise "
+                "IndexError there, while 12.0.2 returns the supermesh of "
+                "the overlap."),
             "skfem.supermeshing.elementwise_quadrature(mesh, supermesh, tind, intorder)": (
                 "Build per-element quadrature rules from a supermesh. "
                 "REQUIRES supermesh= kwarg explicitly (raises Exception "
@@ -853,15 +824,15 @@ KNOWLEDGE["_general"] = {
             "NotImplementedError('The given mesh types not supported.') "
             "— mortar in 3D is unsupported; "
             "(2) Calling intersect on 2D meshes without shapely>=2 "
-            "installed raises Exception(\"2D supermeshing requires the "
-            "package 'shapely>=2'.\") — silent until first call; "
+            "installed raises Exception('2D supermeshing requires the "
+            "package shapely>=2.') — silent until first call; "
             "(3) Calling elementwise_quadrature(mesh) without the "
-            "supermesh= kwarg raises Exception(\"elementwise_quadrature: "
-            "User must provide 'supermesh' keyword argument which has been "
-            "created using skfem.supermeshing.intersect.\") — Python "
+            "supermesh= kwarg raises Exception('elementwise_quadrature: "
+            "User must provide supermesh keyword argument which has been "
+            "created using skfem.supermeshing.intersect.') — Python "
             "won't catch the missing kwarg at signature level because "
             "supermesh has default None and the check is at runtime. "
-            "(File walk skfem/supermeshing.py 2026-06-03.)"
+            "(File walk skfem/supermeshing.py.)"
         ),
     },
 }

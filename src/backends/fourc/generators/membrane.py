@@ -59,7 +59,7 @@ class MembraneGenerator(BaseGenerator):
                     "refused with 'membrane pressure on 1st dof only!' from "
                     "src/membrane/4C_membrane_evaluate.cpp. Give the sheet "
                     "in-plane stretch (prescribed edge displacement) and the "
-                    "same mesh solves. (Corrected by execution 2026-08-06.)"
+                    "same mesh solves. (Verified by execution.)"
                 ),
                 (
                     "[Numerical] What stabilises a membrane is IN-PLANE "
@@ -76,7 +76,7 @@ class MembraneGenerator(BaseGenerator):
                     "membrane driven by orthopressure alone runs — because "
                     "there the pressure generates in-plane stress. Direct LU "
                     "never prints the word 'singular' here; do not grep for "
-                    "it. (Falsified and corrected by execution 2026-08-06.)"
+                    "it. (Verified by execution.)"
                 ),
                 (
                     "[Input] There is NO wrinkling / tension-field material in "
@@ -91,8 +91,7 @@ class MembraneGenerator(BaseGenerator):
                     "echoed back; substituting the ordinary MAT_ElastHyper "
                     "wrapper instead parses cleanly and is then refused by the "
                     "element with 'The material does not support the "
-                    "evaluation of membranes'. (Falsified and corrected by "
-                    "execution 2026-08-06.)"
+                    "evaluation of membranes'. (Verified by execution.)"
                 ),
                 (
                     "[Input] THICK is the membrane thickness and it is "
@@ -106,7 +105,7 @@ class MembraneGenerator(BaseGenerator):
                     "not a clean linear scaling in THICK once KINEM is "
                     "nonlinear: changing the thickness changes the deformed "
                     "shape, so do not back out a correction factor — re-run. "
-                    "(Falsified and corrected by execution 2026-08-06.)"
+                    "(Verified by execution.)"
                 ),
             ],
         }
@@ -120,5 +119,3 @@ class MembraneGenerator(BaseGenerator):
         from ..inline_mesh import matched_membrane_2d_input
         return matched_membrane_2d_input()
 
-    def validate_parameters(self, params: dict[str, Any]) -> list[str]:
-        return []

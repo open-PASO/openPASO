@@ -12,6 +12,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+import sys
+
 import numpy as np
 
 logger = logging.getLogger("openpaso.field_transfer")
@@ -24,26 +26,13 @@ class InterfaceData:
     values: np.ndarray        # (N,) or (N, n_comp) — field values
     field_name: str
     normal_fluxes: Optional[np.ndarray] = None  # (N,) or (N, n_comp) — outward flux/traction per point; both shapes round-trip (measured)
-    # Optional column names, one per column of `values` / `normal_fluxes`. They decide which
-    # columns form one physical field for the convergence test (see coupling_driver.field_arrays).
-    components: Optional[list] = None
-    flux_components: Optional[list] = None
-
-    def __post_init__(self):
-        for label, names, arr in (("components", self.components, self.values),
-                                  ("flux_components", self.flux_components, self.normal_fluxes)):
-            if names is None:
-                continue
-            if arr is None:
-                raise ValueError(f"'{label}' is given but its array is missing")
-            if not isinstance(names, (list, tuple)) or not all(isinstance(s, str) and s for s in names):
-                raise ValueError(f"'{label}' must be a list of non-empty column names")
-            a = np.asarray(arr)
-            ncol = a.shape[-1] if a.ndim >= 2 else 1
-            if len(names) != ncol:
-                raise ValueError(f"'{label}' names {len(names)} columns, but the array has {ncol}")
-            if len(set(names)) != len(names):
-                raise ValueError(f"'{label}' repeats a column name")
+    components: Optional[list] = None       # the declared name of each column of values (T, ux, uy), optional
+    flux_components: Optional[list] = None  # the declared name of each column of normal_fluxes (q, tx, ty), optional
+    degree: Optional[int] = None            # the Lagrange degree of the exported data on their cells (required by
+                                            # the coupling driver; participant_lib.apply_trace reads it)
+    cells: Optional[list] = None            # the cells of the exported points: node index lists into coordinates, in
+                                            # VTK order (required by the coupling driver: the stop test's weights)
+    cell_dim: Optional[int] = None          # the cells' dimension (d - 1 on an interface, d for a body field)
 
     def to_dict(self) -> dict:
         d = {
@@ -54,10 +43,16 @@ class InterfaceData:
         }
         if self.normal_fluxes is not None:
             d["normal_fluxes"] = self.normal_fluxes.tolist()
-        if self.components is not None:
+        if self.components:
             d["components"] = list(self.components)
-        if self.flux_components is not None:
+        if self.flux_components:
             d["flux_components"] = list(self.flux_components)
+        if self.degree is not None:
+            d["degree"] = int(self.degree)
+        if self.cells is not None:
+            d["cells"] = [list(map(int, c)) for c in self.cells]
+        if self.cell_dim is not None:
+            d["cell_dim"] = int(self.cell_dim)
         return d
 
     def to_json(self, path: Path):
@@ -76,7 +71,19 @@ class InterfaceData:
             normal_fluxes=fluxes,
             components=d.get("components"),
             flux_components=d.get("flux_components"),
+            degree=d.get("degree"),
+            cells=d.get("cells"),
+            cell_dim=d.get("cell_dim"),
         )
+
+
+# A VTU's cells by (VTK cell type, node count), as the meshio block names core.declared_cells reads (VTK node order):
+# the linear and quadratic cells, and the VTK Lagrange cells of degree 1 and 2, whose nodes VTK lists in the same
+# order (their parametric coordinates in VTK 9.6, which reads a file of an older Lagrange order into this one)
+_VTK_CELLS = {(5, 3): "triangle", (22, 6): "triangle6", (69, 3): "triangle", (69, 6): "triangle6",
+              (9, 4): "quad", (28, 9): "quad9", (70, 4): "quad", (70, 9): "quad9",
+              (10, 4): "tetra", (24, 10): "tetra10", (71, 4): "tetra", (71, 10): "tetra10",
+              (12, 8): "hexahedron", (29, 27): "hexahedron27", (72, 8): "hexahedron", (72, 27): "hexahedron27"}
 
 
 def extract_interface_from_vtu(
@@ -84,7 +91,7 @@ def extract_interface_from_vtu(
     field_name: str,
     interface_coord: float,
     interface_axis: int = 0,
-    tol: float = 1e-6,
+    tol: float | None = None,
 ) -> InterfaceData:
     """Extract field values at an interface plane from a VTU file.
 
@@ -105,7 +112,10 @@ def extract_interface_from_vtu(
             Ignored when interface_axis is -1.
         interface_axis: Axis perpendicular to interface (0=x, 1=y, 2=z), or -1
             for the WHOLE VOLUME (field coupling; see above).
-        tol: Tolerance for node matching.
+        tol: the distance within which a node lies on the plane; None (the default): the coordinate identity of
+            the file's points (interface_stats.coord_tol) at the significant digits the type the file stores its
+            points in carries (a float32 VTU 7, a float64 one 16, where the floating-point zero is the floor),
+            never a fixed distance.
 
     Returns:
         InterfaceData with coordinates, values, and optionally fluxes.
@@ -118,8 +128,14 @@ def extract_interface_from_vtu(
     if interface_axis == -1:
         mask = np.ones(len(points), dtype=bool)
     else:
-        # Find nodes at the interface
-        mask = np.abs(points[:, interface_axis] - interface_coord) < tol
+        # Find nodes at the interface: at the coordinate identity of the file's points
+        if tol is None:
+            from tools.interface_stats import coord_tol
+            # the significant decimal digits the stored type carries: 1 + floor(-log10(machine epsilon))
+            _dg = (1 + int(-np.log10(float(np.finfo(points.dtype).eps)))
+                   if np.issubdtype(points.dtype, np.floating) else None)
+            tol = coord_tol(_dg, float(np.ptp(points, axis=0).max()) or 1.0, points)
+        mask = np.abs(points[:, interface_axis] - interface_coord) <= tol
     if not np.any(mask):
         raise ValueError(
             f"No nodes found at {['x','y','z'][interface_axis]}={interface_coord} "
@@ -155,119 +171,153 @@ def extract_interface_from_vtu(
             f"{['x','y','z'][interface_axis]}={interface_coord}"
         )
 
+    # THE CELLS OF THE EXTRACTED POINTS, read from the file's own cells (core.declared_cells: VTK order): the faces
+    # of its volume cells that lie on the interface (all its volume cells in volume mode), their nodes renumbered to
+    # the extracted points; the cells' dimension the interface's (d - 1) or the body's (d)
+    cells_out = degree = cell_dim = None
+    try:
+        from core.declared_cells import facets, from_meshio
+        dim = points.shape[1] if float(np.ptp(points[:, -1])) > 0 or points.shape[1] == 2 else 2
+        # the file's own cells, read from the grid loaded above (its point order): each cell named by its VTK type
+        # and node count (_VTK_CELLS), grouped as meshio-named blocks
+        types, offs = np.asarray(mesh.celltypes), np.asarray(mesh.offset)
+        conn = np.asarray(mesh.cell_connectivity)
+        grouped: dict = {}
+        for t, a, b in zip(types, offs[:-1], offs[1:]):
+            name = _VTK_CELLS.get((int(t), int(b - a)))
+            if name:
+                grouped.setdefault(name, []).append(conn[a:b])
+        blocks = [(k, np.asarray(v, int)) for k, v in grouped.items()]
+        cl, deg = from_meshio(blocks, dim)
+        pos = -np.ones(len(points), int)
+        pos[indices[order]] = np.arange(len(order))
+        if interface_axis == -1:
+            cells_out, degree, cell_dim = [[int(pos[i]) for i in c] for c in cl], deg, dim
+        else:
+            on = np.zeros(len(points), bool)
+            on[indices] = True
+            F = facets(points[:, :dim], cl, deg, on)
+            if not F:
+                raise ValueError("no face of its cells lies on the interface plane")
+            cells_out, degree, cell_dim = [[int(pos[i]) for i in c] for c in F], deg, dim - 1
+    except Exception as exc:                                 # noqa: BLE001 -- said, the cells stay undeclared
+        logger.info(f"no interface cells read from {Path(vtu_path).name}: {exc}")
+
     return InterfaceData(
         coordinates=interface_points[order],
         values=interface_values[order],
         field_name=field_name,
+        cells=cells_out, degree=degree, cell_dim=cell_dim,
     )
+
+
+def _on_embedded_cells(S, cells, degree, m, U, T):
+    """Values (p, c) of the nodal field U (n, c) on declared cells of dimension m (node index lists into S (n, d) in
+    VTK order, m < d: the line cells of a 2-D interface, the face cells of a 3-D one) at the points T (p, d), each by
+    the shape functions of a cell that holds it, located in that cell's OWN geometry: the reference point r of the
+    cell's isoparametric map x(r) nearest to the point (Newton steps in the cell's tangent space, J^T J dr = J^T (p -
+    x(r)), exact in one step on a straight or flat cell, until the correction is at the coordinate identity or stops
+    falling), the point on the cell when |x(r) - p| is at the coordinate identity and r inside the reference cell.
+    Nothing is read from the other cells or fitted to the points; NaN where no cell holds a point."""
+    import tools.interface_stats as IS
+    from core.declared_cells import _inside
+    S, T = np.asarray(S, float), np.asarray(T, float)
+    U = np.asarray(U, float).reshape(len(S), -1)
+    ident = IS.coord_tol(None, float(np.ptp(S, axis=0).max()) or 1.0, S)        # the coordinate identity
+    V = np.full((len(T), U.shape[1]), np.nan)
+    groups: dict = {}
+    for c in cells:
+        groups.setdefault(IS.cell_type(m, len(c), degree), []).append([int(i) for i in c])
+    for key, conn in groups.items():
+        conn = np.asarray(conn, int)
+        Xc = S[conn]                                                     # (c, n, d)
+        lo, hi = Xc.min(axis=1) - ident, Xc.max(axis=1) + ident
+        r0 = np.mean(np.asarray(IS.REFERENCE_NODES[key], float), axis=0)
+        for pi in np.flatnonzero(np.isnan(V[:, 0])):
+            for ci in np.flatnonzero(np.all((T[pi] >= lo) & (T[pi] <= hi), axis=1)):
+                X = Xc[ci]
+                tol = ident / max(float(np.ptp(X, axis=0).max()), IS.REL_FLOOR)   # until J is known
+                r, last = r0.copy(), None
+                # at most p + 1 steps (p the bits of a double's significand): Newton converges quadratically to a
+                # regular preimage and at rate 1/2 to a double one, so a step that at least halves reaches the
+                # identity within p + 1 steps (core.declared_cells._invert_maps); a step that is not a number, or
+                # that does not fall, ends it (the point is then judged by its residual below, as any other)
+                for _step in range(sys.float_info.mant_dig + 1):
+                    phi, dphi = IS.shape(key, r[None, :])
+                    J = X.T @ dphi[0]                                    # (d, m), the cell's tangent vectors
+                    try:
+                        G = np.linalg.solve(J.T @ J, J.T)                # (m, d): the map's inverse on the cell
+                        dr = G @ (T[pi] - phi[0] @ X)
+                    except np.linalg.LinAlgError:
+                        break
+                    if not np.all(np.isfinite(dr)):
+                        break
+                    tol = ident * float(np.max(np.sum(np.abs(G), axis=1)))   # the identity in reference units
+                    r = r + dr
+                    size = float(np.max(np.abs(dr)))
+                    if size <= tol or (last is not None and size >= last):
+                        break
+                    last = size
+                phi, _dphi = IS.shape(key, r[None, :])
+                if np.linalg.norm(phi[0] @ X - T[pi]) <= ident and _inside(key, r[None, :], np.asarray([tol]))[0]:
+                    V[pi] = phi[0] @ U[conn[ci]]
+                    break
+    return V
 
 
 def interpolate_to_points(
     source: InterfaceData,
     target_coords: np.ndarray,
-    method: str = "linear",
+    method: str = "own",
+    degree: int = 1,
 ) -> np.ndarray:
-    """Interpolate interface data onto target coordinates.
-
-    Uses scipy.interpolate.griddata for non-matching meshes.
-    For 1D interfaces (e.g. y-values along x=const), uses interp1d.
-
-    VECTOR FIELDS ARE MAPPED COMPONENT BY COMPONENT. `source.values` may be
-    (N,) for a scalar or (N, n_comp) for a displacement, velocity or traction,
-    and the two are NOT interchangeable here: `np.interp` takes only a 1-D
-    `fp`, so the 1-D branch used to raise on any vector field, and the
-    NaN-backfill in the 2-D branch indexed a coordinate array with a
-    2-D boolean mask. Every component is interpolated on its own and the
-    components are stacked back, so the returned shape always matches
-    `source.values` in its trailing dimension.
-
-    Args:
-        source: InterfaceData from the source solver.
-        target_coords: (M, dim) target node positions.
-        method: Interpolation method ('nearest', 'linear', 'cubic').
+    """The source's interface data at the target coordinates, read by the source's OWN declared cells (its "cells",
+    "degree" and "cell_dim"): each target point by the shape functions of a source cell that holds it, located in that
+    cell's own geometry (core.declared_cells.Elements for cells of the points' dimension, _on_embedded_cells for the
+    cells of an interface; no plane or line is fitted to the points). Targets at the source's own points (the coordinate identity)
+    take its values. Vector fields component by component: the returned shape matches `source.values` in its trailing
+    dimension. ValueError when the source declares no cells or a target lies in none of them (nothing is
+    interpolated linearly, extrapolated or read from the nearest point). `method` and `degree` are not used (kept for
+    callers).
 
     Returns:
-        Interpolated values at target coordinates: (M,) for a scalar source,
-        (M, n_comp) for a vector one.
+        Values at target coordinates: (M,) for a scalar source, (M, n_comp) for a vector one.
     """
+    from tools.interface_stats import coord_tol
     src_coords = np.atleast_2d(np.asarray(source.coordinates, float))
     raw = np.asarray(source.values, float)
     vector = raw.ndim >= 2 and raw.shape[-1] > 1
     src_values = raw.reshape(len(src_coords), -1) if raw.size else raw.reshape(0, 1)
     target_coords = np.atleast_2d(np.asarray(target_coords, float))
-    ncomp = src_values.shape[1]
 
     def _shape(a):
         return a if vector else a.ravel()
 
-    # THE INTERFACE'S OWN DIMENSION, not the number of coordinate columns that
-    # happen to vary. Dropping constant columns is right only for an
-    # axis-aligned interface: a flat patch that is TILTED in 3-D varies in all
-    # three columns while being a 2-D manifold, and handing those three columns
-    # to Qhull raises "initial simplex is not full dimensional" — the same
-    # class of mistake as measuring a surface with a path length. So the
-    # intrinsic dimension comes from an SVD of the centred coordinates and the
-    # interpolation happens in the interface's OWN principal coordinates, which
-    # also fixes the 1-D branch for any interface that is not parallel to an
-    # axis. Target points are projected with the SAME basis.
     if len(src_coords) == 0:
-        return _shape(np.zeros((len(target_coords), ncomp)))
-    origin = src_coords.mean(axis=0)
-    centred = src_coords - origin
-    try:
-        u_, sv, vt = np.linalg.svd(centred, full_matrices=False)
-    except np.linalg.LinAlgError:
-        sv, vt = np.zeros(1), np.eye(src_coords.shape[1])
-    rank = int(np.sum(sv > 1e-8 * sv[0])) if sv.size and sv[0] > 0 else 0
-
-    if rank == 0:
-        # Single location — return that constant, per component
-        return _shape(np.tile(src_values[0], (len(target_coords), 1)))
-
-    src_p = centred @ vt[:rank].T
-    # THE TWO SIDES NEED NOT CARRY THE SAME NUMBER OF COLUMNS. A source read
-    # from a VTU always has three (VTK stores z even for a plane problem) while
-    # a target assembled in Python commonly has two, and slicing the target to
-    # the source's width does not widen it: `target[:, :3]` on an (M, 2) array
-    # is still (M, 2), so subtracting the 3-vector `origin` raised
-    # "operands could not be broadcast together with shapes (9,2) (3,)" and the
-    # skfem<->skfem poisson_dd coupling died in its update step. The previous
-    # implementation never met this because it indexed the target by the
-    # source's VARYING axes only, which for a plane interface are columns the
-    # target does have.
-    #
-    # A column the target omits is taken to sit at the interface's own position
-    # along that axis — it contributes zero once centred, which is exactly
-    # right for the constant axis this case is about, and is the same answer
-    # the axis-dropping version gave.
-    tgt = np.tile(origin, (len(target_coords), 1))
+        raise ValueError("the source carries no points")
     shared = min(src_coords.shape[1], target_coords.shape[1])
-    tgt[:, :shared] = target_coords[:, :shared]
-    tgt_p = (tgt - origin) @ vt[:rank].T
-
-    if rank == 1:
-        # 1D interface — use numpy interp (robust, no scipy needed)
-        s, t = src_p[:, 0], tgt_p[:, 0]
-        order = np.argsort(s)
-        out = np.column_stack([
-            np.interp(t, s[order], src_values[order, c])
-            for c in range(ncomp)])
-        return _shape(out)
-
-    # 2D+ interface — use scipy griddata in the interface's own coordinates
-    from scipy.interpolate import griddata
-    cols = []
-    for c in range(ncomp):
-        col = np.asarray(griddata(src_p, src_values[:, c], tgt_p,
-                                  method=method), float).ravel()
-        # Fill NaN (extrapolation) with nearest
-        nans = ~np.isfinite(col)
-        if np.any(nans):
-            col[nans] = np.asarray(
-                griddata(src_p, src_values[:, c], tgt_p[nans],
-                         method="nearest"), float).ravel()
-        cols.append(col)
-    return _shape(np.column_stack(cols))
+    S, T = src_coords[:, :shared], target_coords[:, :shared]
+    ext = float(np.ptp(np.vstack([S, T]), axis=0).max()) or 1.0
+    ident = coord_tol(None, ext, np.vstack([S, T]))
+    from scipy.spatial import cKDTree
+    dist, j = cKDTree(S).query(T, p=np.inf)                 # the coordinate identity, not a nearest-point reading
+    if np.all(dist <= ident):
+        return _shape(src_values[j])
+    if source.cells is None or source.degree is None or source.cell_dim is None:
+        raise ValueError("the source declares no cells (exports \"cells\", \"degree\", \"cell_dim\"): its data are "
+                         "read only by its own elements")
+    from core.declared_cells import Elements
+    m = int(source.cell_dim)
+    if m == 0:                                              # vertex cells: the data are at the source's points only
+        raise ValueError(f"{int(np.sum(dist > ident))} target point(s) lie in no cell of the source "
+                         f"(its cells are its points)")
+    if m == shared:                                         # cells of the points' own dimension (a body field)
+        V = Elements(S, source.cells, int(source.degree)).evaluate(src_values, T)
+    else:                                                   # interface cells: each read in its own geometry
+        V = _on_embedded_cells(S, source.cells, int(source.degree), m, src_values, T)
+    if not np.all(np.isfinite(V)):
+        raise ValueError(f"{int(np.sum(~np.isfinite(V).all(axis=1)))} target point(s) lie in no cell of the source")
+    return _shape(V)
 
 
 def format_for_fenics(
@@ -276,214 +326,242 @@ def format_for_fenics(
     interface_axis: int = 0,
     interface_coord: float = 0.5,
 ) -> str:
-    """Format interface data as FEniCS Python code snippet.
+    """Format interface data as a FEniCS Python code snippet that applies them at this side's interface.
 
-    Generates code that applies Dirichlet or Neumann BC at the interface.
+    bc_type 'dirichlet' (data this side imposes) gives `bc_interface`, a dirichletbc on the interface dofs;
+    'neumann' (data entering as a functional) gives `_fn` and `ds_iface` for the load `L += inner(_fn, v) * ds_iface`.
 
-    SCALAR AND VECTOR fields take different code. For a vector field (a
-    displacement, a velocity, a traction) the FEniCSx space is BLOCKED: one
-    row of `tabulate_dof_coordinates()` per NODE, and component c of node n at
-    scalar index `n*bs + c`. The scalar snippet writes
-    `func.x.array[i] = np.interp(...)` with `i` a node index, which on a
-    blocked space writes component 0 of node i and leaves every other component
-    at zero — and `np.interp` refuses a 2-D `fp` in the first place. So the
-    vector form loops over components and indexes `n*bs + c`.
+    THE TRANSFER PRINCIPLE (openpaso_interface.apply_trace, on both sides' declared cells): the snippet carries the
+    source's own field, its "degree" on its declared "cells", onto the FEniCS space's own interface nodes: evaluated
+    there for Dirichlet data, the L2 projection onto the space's trace on its own interface cells for Neumann data
+    (the integrals exact on the common refinement of the two sides' cells); a source of degree 0 (one value per cell)
+    is projected for both. This side's interface cells are the faces of V's cells (in VTK order, vtk_permutation of
+    its element's reference points) whose nodes all lie on the interface (OwnElements.facets). Positions are the
+    coordinates along the interface: the axes other than `interface_axis` (one on a line interface of a 2-D space,
+    the two in-plane ones on a plane of a 3-D space). Nothing is interpolated linearly, extrapolated or read from the
+    nearest point. The snippet imports openpaso_interface (the participant library, on a participant's import path
+    under couple and couple_levels) and reads V (the function space), domain, fdim, fem, mesh (dolfinx.mesh), np and,
+    for a Neumann load, ufl.
+
+    SCALAR AND VECTOR fields: for a vector field (a displacement, a velocity, a traction) the FEniCSx space is
+    BLOCKED: one row of `tabulate_dof_coordinates()` per NODE, and component c of node n at scalar index `n*bs + c`.
+    Writing `func.x.array[i]` with `i` a node index fills component 0 of node i and leaves every other component at
+    zero, so the snippet loops over components and indexes `n*bs + c`.
 
     Args:
-        interface_data: Field values at the interface. `values` may be (N,) or
-            (N, n_comp).
+        interface_data: the source's interface data: `values` (N,) or (N, n_comp) (one row per cell at degree 0),
+            its declared `cells` and `degree`.
         bc_type: 'dirichlet' or 'neumann'.
-        interface_axis: Axis of the interface (0=x, 1=y).
+        interface_axis: Axis of the interface (0=x, 1=y, 2=z).
         interface_coord: Coordinate of the interface.
 
     Returns:
-        Python code snippet for FEniCS.
+        Python code snippet for FEniCS. ValueError when the data declare no cells or degree (they are read only by
+        their own elements), or for a volume field (interface_axis -1: no interface to apply them at).
     """
+    if interface_data.cells is None or interface_data.degree is None:
+        raise ValueError("the interface data declare no cells (\"cells\", \"degree\"): they are carried onto the "
+                         "FEniCS side only by their own elements")
+    if int(interface_axis) < 0:
+        raise ValueError("a volume field (interface_axis -1) has no interface plane to apply it at")
     coords = np.atleast_2d(np.asarray(interface_data.coordinates, float))
     raw = np.asarray(interface_data.values, float)
     vector = raw.ndim >= 2 and raw.shape[-1] > 1
-    values = raw.reshape(len(coords), -1) if raw.size else raw.reshape(0, 1)
+    values = raw.reshape(raw.shape[0], -1) if raw.size else raw.reshape(0, 1)
     ncomp = values.shape[1]
-
-    # Determine tangential axis
-    tangential_axes = [i for i in range(coords.shape[1]) if i != interface_axis]
-    tang_ax = tangential_axes[0] if tangential_axes else 0
-
-    tang_vals = coords[:, tang_ax].tolist()
     field_vals = (values.tolist() if vector else values.ravel().tolist())
+    cells = [[int(i) for i in c] for c in interface_data.cells]
+    deg = int(interface_data.degree)
 
     axis_name = ['x', 'y', 'z'][interface_axis]
-    what = "vals" if bc_type == "dirichlet" else "flux"
     kind = ("Dirichlet BC" if bc_type == "dirichlet"
             else "Neumann BC (flux/traction)")
     header = f"""\
 # Interface {kind} from coupled solver
-# {len(tang_vals)} nodes at {axis_name}={interface_coord}, \
-{ncomp} component(s) per node
-_interface_tang = np.array({tang_vals})
-_interface_{what} = np.array({field_vals})
+# the source: {len(coords)} points at {axis_name}={interface_coord}, its {len(cells)} cells of degree {deg}, \
+{ncomp} component(s)
+from openpaso_interface import OwnElements, apply_trace, coord_tol, vtk_permutation
+_src_xyz = np.array({coords.tolist()})
+_src_vals = np.array({field_vals})
+_src_cells = {cells}
+_src_degree = {deg}
+# THE COORDINATE IDENTITY of this side's mesh (openPASO's coord_tol at full precision): a node is on the interface
+# plane when its coordinate is the plane's within it
+_ident = coord_tol(None, float(np.ptp(domain.geometry.x, axis=0).max()), [[float(np.abs(domain.geometry.x).max())]])
 
 def interface_marker(x):
-    return np.isclose(x[{interface_axis}], {interface_coord})
+    return np.abs(x[{interface_axis}] - {interface_coord}) <= _ident
+
+interface_facets = mesh.locate_entities_boundary(domain, fdim, interface_marker)
+_iface_nodes = fem.locate_dofs_topological(V, fdim, interface_facets)
 """
     # ONE assignment body for both the scalar and the vector case: `bs` is the
     # space's own block size, so the scalar case (bs == 1) reduces to
-    # `array[n]` exactly as before.
+    # `array[n]`.
     fill = f"""\
+# THIS SIDE'S INTERFACE CELLS: V's cells in VTK order, their faces whose nodes all lie on the interface, as
+# positions in _iface_nodes; the positions along the interface: the axes other than {interface_axis}
 _bs = V.dofmap.index_map_bs
-_coords = V.tabulate_dof_coordinates()
+_gdim = domain.geometry.dim
+_deg = V.element.basix_element.degree
+_X = V.tabulate_dof_coordinates()[:, :_gdim]
+_perm = vtk_permutation(V.element.basix_element.points.tolist())
+_on = {{int(_d) for _d in _iface_nodes}}
+_vcells = [[int(_c[_i]) for _i in _perm] for _c in np.asarray(V.dofmap.list)
+           if sum(int(_d) in _on for _d in _c) >= _gdim]
+_at = {{int(_d): _i for _i, _d in enumerate(_iface_nodes)}}
+_iface_cells = [[_at[_n] for _n in _f] for _f in OwnElements(_X.tolist(), _vcells, _deg).facets(lambda _n: _n in _on)]
+_tan = [_a for _a in range(_gdim) if _a != {interface_axis}]
+_x = (_X[_iface_nodes][:, _tan] if len(_tan) > 1 else _X[_iface_nodes, _tan[0]]).tolist()
+_xp = (_src_xyz[:, _tan] if len(_tan) > 1 else _src_xyz[:, _tan[0]]).tolist()
+
+# THE SOURCE'S FIELD AT THIS SIDE'S INTERFACE NODES, by the transfer principle (component by component)
+_vals = np.asarray(apply_trace(_x, _xp, _src_vals.tolist(), _deg, _src_degree, {bc_type == "dirichlet"},
+                               _iface_cells, _src_cells), float).reshape(len(_x), -1)
+_fn = fem.Function(V)
 _ncomp = {ncomp}
-for _n in _iface_nodes:
-    _tang = _coords[_n, {tang_ax}]
+for _i, _n in enumerate(_iface_nodes):
     for _c in range(min(_ncomp, _bs)):
-        _col = (_interface_{what} if _ncomp == 1
-                else _interface_{what}[:, _c])
-        _fn.x.array[_n * _bs + _c] = np.interp(_tang, _interface_tang, _col)
+        _fn.x.array[_n * _bs + _c] = _vals[_i, _c]
 """
     if bc_type == "dirichlet":
         return header + f"""
-interface_facets = mesh.locate_entities_boundary(domain, fdim, interface_marker)
-_iface_nodes = fem.locate_dofs_topological(V, fdim, interface_facets)
-
-# Interpolate coupled values onto FEniCS DOFs (component by component)
-_fn = fem.Function(V)
 {fill}
 bc_interface = fem.dirichletbc(_fn, _iface_nodes)
 """
     return header + f"""
-interface_facets = mesh.locate_entities_boundary(domain, fdim, interface_marker)
 facet_tags = mesh.meshtags(domain, fdim, np.sort(interface_facets),
                             np.full(len(interface_facets), 99, dtype=np.int32))
 ds_iface = ufl.Measure("ds", domain=domain, subdomain_data=facet_tags)(99)
 
-# Interpolate flux/traction values (component by component)
-_fn = fem.Function(V)
-_coords0 = V.tabulate_dof_coordinates()
-_iface_nodes = np.where(
-    np.isclose(_coords0[:, {interface_axis}], {interface_coord}))[0]
 {fill}
 # Add to RHS:  L += ufl.inner(_fn, v) * ds_iface     (vector)
 #              L += _fn * v * ds_iface               (scalar)
 """
 
 
+def read_interface_cells(spec) -> dict:
+    """{"coordinates" (n, d), "cells", "degree", "cell_dim"} of a side's interface as it DECLARES it: an InterfaceData,
+    a dict, or the path of a JSON file holding them (a side's exports.json declares its interface nodes, cells, degree
+    and cell dimension). ValueError naming what is missing; nothing is inferred from the coordinates."""
+    if isinstance(spec, InterfaceData):
+        d = {"coordinates": spec.coordinates, "cells": spec.cells, "degree": spec.degree, "cell_dim": spec.cell_dim}
+    elif isinstance(spec, dict):
+        d = spec
+    else:
+        try:
+            d = json.loads(Path(str(spec)).read_text())
+        except (OSError, ValueError) as exc:
+            raise ValueError(f"the interface file {spec} cannot be read as JSON ({exc})") from exc
+    missing = [k for k in ("coordinates", "cells", "degree") if d.get(k) is None]
+    if missing:
+        raise ValueError(f"the interface declares no {', '.join(missing)}: its nodes, cells (node index lists in VTK "
+                         f"order) and degree are read as declared, never inferred")
+    return {"coordinates": np.atleast_2d(np.asarray(d["coordinates"], float)),
+            "cells": [[int(i) for i in c] for c in d["cells"]], "degree": int(d["degree"]),
+            "cell_dim": int(d["cell_dim"]) if d.get("cell_dim") is not None else None}
+
+
+def _in_plane_axes(points: np.ndarray, normal_axis, m: int) -> list:
+    """The m coordinate axes an interface's points spread along, its normal axis excluded (one along a line, two in
+    a plane); ValueError when they do not number m."""
+    axes = [a for a in range(points.shape[1]) if a != normal_axis and float(np.ptp(points[:, a])) > 0.0]
+    if len(axes) != m:
+        raise ValueError(f"the interface's points spread along {len(axes)} axes, its cells are {m}-dimensional")
+    return axes
+
+
+def _hat_funct(s: np.ndarray, cells: list, q: np.ndarray, var: str) -> str:
+    """A 4C SYMBOLIC_FUNCTION_OF_SPACE_TIME (no table: an expression) of the piecewise-linear function with nodal
+    values q at the positions s along a line, on the degree-1 line `cells` (node index pairs): the sum of q_j times
+    the hat function of node j, max(0, min((t - s_l)/(s_j - s_l), (s_r - t)/(s_r - s_j))) with its own neighbours
+    s_l, s_r (one side only at an end node), written with fabs (min(a, b) = (a + b - |a - b|)/2, max(0, t) =
+    (t + |t|)/2): exact at every node and linear on every cell."""
+    nb: dict = {}
+    for a, b in cells:
+        lo, hi = (a, b) if s[a] < s[b] else (b, a)
+        nb.setdefault(hi, {})["l"] = lo
+        nb.setdefault(lo, {})["r"] = hi
+    terms = []
+    for j, n in sorted(nb.items()):
+        if float(q[j]) == 0.0:
+            continue
+        parts = []
+        if "l" in n:
+            parts.append(f"(({var}) - ({s[n['l']]:.17e}))/({s[j] - s[n['l']]:.17e})")
+        if "r" in n:
+            parts.append(f"(({s[n['r']]:.17e}) - ({var}))/({s[n['r']] - s[j]:.17e})")
+        m = parts[0] if len(parts) == 1 else f"0.5*({parts[0]} + {parts[1]} - fabs({parts[0]} - {parts[1]}))"
+        terms.append(f"({float(q[j]):.17e})*0.5*({m} + fabs({m}))")
+    return " + ".join(terms) if terms else "0.0"
+
+
 def format_for_4c_neumann(
     interface_data: InterfaceData,
     line_id: int = 3,
+    target=None,
+    interface_axis: Optional[int] = None,
+    funct_id: int = 1,
 ) -> str:
-    """Format interface flux data as 4C DESIGN LINE NEUMANN CONDITIONS.
+    """The source's interface data `values` (a flux density, or a traction by its components, on the source's own
+    declared cells: "cells", "degree") as a 4C Neumann condition on the 4C side's OWN interface cells (`target`: its
+    interface "coordinates", "cells" in VTK order, "degree", "cell_dim", e.g. its exports.json; read_interface_cells).
 
-    For uniform flux, returns a single Neumann condition.
-    For non-uniform, returns per-node conditions via DESIGN POINT NEUMANN.
-
-    Args:
-        interface_data: Flux values at the interface.
-        line_id: Design line ID for the interface.
-
-    Returns:
-        YAML snippet for 4C input file.
-    """
-    values = interface_data.values
-    mean_flux = float(np.mean(values))
-
-    # Check if flux is approximately uniform
-    if np.std(values) < 1e-8 * abs(mean_flux) if mean_flux != 0 else np.std(values) < 1e-12:
-        return f"""\
-DESIGN LINE NEUMANN CONDITIONS:
-  - E: {line_id}
-    NUMDOF: 1
-    ONOFF: [1]
-    VAL: [{mean_flux:.10e}]
-    FUNCT: [0]
-"""
-    else:
-        # Non-uniform: use per-node point Neumann (approximate via uniform for now)
-        # Full non-uniform would need FUNCT definition — use mean as approximation
-        logger.warning(
-            f"Non-uniform flux (std={np.std(values):.2e}) approximated by mean={mean_flux:.6e}"
-        )
-        return f"""\
-DESIGN LINE NEUMANN CONDITIONS:
-  - E: {line_id}
-    NUMDOF: 1
-    ONOFF: [1]
-    VAL: [{mean_flux:.10e}]
-    FUNCT: [0]
-"""
-
-
-def compute_interface_flux_fenics_code(
-    interface_axis: int = 0,
-    interface_coord: float = 0.5,
-    field_name: str = "temperature",
-    conductivity: float = 1.0,
-) -> str:
-    """Generate FEniCS code that computes the normal heat flux at the interface.
-
-    The flux is q = -k * dT/dn evaluated at interface nodes.
-    This code should be appended to the FEniCS solve script.
-
-    Returns:
-        Python code that writes interface_data.json with coordinates, values, and fluxes.
-    """
-    axis_name = ['x', 'y', 'z'][interface_axis]
-    tang_axes = [i for i in range(3) if i != interface_axis]
-
-    return f"""\
-
-# === Compute interface flux ===
-import json as _json
-
-# Project gradient
-V_grad = fem.functionspace(domain, ("DG", 0, (gdim,)))
-grad_T = fem.Function(V_grad)
-
-# Use L2 projection for gradient
-_u_grad = ufl.TrialFunction(V_grad)
-_v_grad = ufl.TestFunction(V_grad)
-_a_grad = ufl.inner(_u_grad, _v_grad) * ufl.dx
-_L_grad = ufl.inner(ufl.grad(uh), _v_grad) * ufl.dx
-from dolfinx.fem.petsc import LinearProblem as _LP
-_prob_grad = _LP(_a_grad, _L_grad, petsc_options_prefix="grad",
-    petsc_options={{"ksp_type": "preonly", "pc_type": "lu"}})
-grad_T = _prob_grad.solve()
-
-# Extract interface node values and flux
-_coords = V.tabulate_dof_coordinates()
-_mask = np.abs(_coords[:, {interface_axis}] - {interface_coord}) < 1e-6
-_iface_dofs = np.where(_mask)[0]
-_iface_coords = _coords[_iface_dofs]
-_iface_T = uh.x.array[_iface_dofs]
-
-# Normal flux: q_n = -k * dT/d{axis_name}
-# Use finite difference from nearby nodes for robustness
-_h = 1e-4
-_flux = np.zeros(len(_iface_dofs))
-for _ii, _dof in enumerate(_iface_dofs):
-    _pt = _coords[_dof].copy()
-    # Find nearest interior node
-    _dists = np.linalg.norm(_coords - _pt, axis=1)
-    _dists[_mask] = 1e10  # exclude interface nodes
-    _nearest = np.argmin(_dists)
-    _dx = _coords[_nearest, {interface_axis}] - _pt[{interface_axis}]
-    if abs(_dx) > 1e-12:
-        _flux[_ii] = -{conductivity} * (uh.x.array[_nearest] - uh.x.array[_dof]) / _dx
-    else:
-        _flux[_ii] = 0.0
-
-# Sort by tangential coordinate
-_order = np.argsort(_iface_coords[:, {tang_axes[0]}])
-_iface_data = {{
-    "field_name": "{field_name}",
-    "n_points": int(len(_iface_dofs)),
-    "coordinates": _iface_coords[_order].tolist(),
-    "values": _iface_T[_order].tolist(),
-    "normal_fluxes": _flux[_order].tolist(),
-}}
-with open("interface_data.json", "w") as _f:
-    _json.dump(_iface_data, _f, indent=2)
-print(f"Interface: {{len(_iface_dofs)}} nodes, T=[{{_iface_T.min():.4f}}, {{_iface_T.max():.4f}}], flux=[{{_flux.min():.4e}}, {{_flux.max():.4e}}]")
-"""
+    Natural data are carried by the consistent L2 projection (the transfer principle; participant_lib apply_trace):
+    q_h in the 4C side's degree-k trace space with int q_h phi_j = int q phi_j for every one of its test functions
+    phi_j, the integrals exact on the common refinement of the two sides' cells, so the load 4C assembles is the
+    source's flux integrated against 4C's own test functions and its total is the source's total. On a degree-1 line
+    q_h itself is written as a FUNCT (its piecewise-linear expression, exact on every cell) on DESIGN LINE `line_id`,
+    one FUNCT per component numbered from `funct_id`; otherwise (degree 2, or a face of a 3-D side) the consistent
+    nodal loads (M q_h)_j, M the target's interface mass matrix, as DESIGN POINT NEUMANN, E the design point of the
+    4C side's interface node j (1-based, in the order of the target's coordinates). ValueError when either side
+    declares no cells or degree: a flux is never replaced by its mean or read between points."""
+    from participant_lib.openpaso_interface import apply_trace
+    from tools.interface_stats import mass_matrix
+    if interface_data.cells is None or interface_data.degree is None:
+        raise ValueError("the source declares no cells or degree (\"cells\", \"degree\"): its flux is carried only "
+                         "by the L2 projection on both sides' declared cells")
+    if target is None:
+        raise ValueError("the 4C side's interface cells are not given (target_interface: a JSON file with its "
+                         "interface \"coordinates\", \"cells\" in VTK order, \"degree\" and \"cell_dim\", e.g. its "
+                         "exports.json): the flux is L2-projected onto them, never replaced by its mean")
+    tg = read_interface_cells(target)
+    T, tcells, tk = tg["coordinates"], tg["cells"], tg["degree"]
+    S = np.atleast_2d(np.asarray(interface_data.coordinates, float))
+    m = tg["cell_dim"] or interface_data.cell_dim or 1
+    if interface_data.cell_dim is not None and int(interface_data.cell_dim) != m:
+        raise ValueError(f"the source's cells are {interface_data.cell_dim}-dimensional, the 4C side's {m}-dimensional")
+    d = min(S.shape[1], T.shape[1])
+    axes = _in_plane_axes(np.vstack([S[:, :d], T[:, :d]]), interface_axis, m)
+    raw = np.asarray(interface_data.values, float)
+    rows = raw.reshape(len(S), -1)
+    ncomp = rows.shape[1]
+    pos = (lambda P: P[:, axes[0]].tolist()) if m == 1 else (lambda P: [tuple(p) for p in P[:, axes].tolist()])
+    q = np.asarray(apply_trace(pos(T), pos(S), rows.tolist(), tk, int(interface_data.degree), False, tcells,
+                               [[int(i) for i in c] for c in interface_data.cells]), float).reshape(len(T), -1)
+    total = mass_matrix(T[:, axes], tcells, tk, m) @ q                       # (M q_h)_j = int q phi_j
+    head = (f"# {interface_data.field_name}: the source's flux on its {len(interface_data.cells)} cells of degree "
+            f"{interface_data.degree}, L2-projected onto the 4C side's {len(tcells)} interface cells of degree {tk}\n"
+            f"# (int q_h phi_j = int q phi_j for every 4C test function; total of each component: "
+            + ", ".join(f"{float(v):.10e}" for v in total.sum(axis=0)) + ")\n")
+    ones = ", ".join(["1"] * ncomp)
+    if tk == 1 and m == 1:
+        var = "xyz"[axes[0]]
+        s = T[:, axes[0]]
+        ids = [funct_id + c for c in range(ncomp)]
+        out = (head + "DESIGN LINE NEUMANN CONDITIONS:\n"
+               f"  - E: {line_id}\n    NUMDOF: {ncomp}\n    ONOFF: [{ones}]\n"
+               f"    VAL: [{', '.join(['1.0'] * ncomp)}]\n    FUNCT: [{', '.join(str(i) for i in ids)}]\n")
+        for c, fid in enumerate(ids):
+            out += (f"FUNCT{fid}:\n  - SYMBOLIC_FUNCTION_OF_SPACE_TIME: "
+                    f"\"{_hat_funct(s, tcells, q[:, c], var)}\"\n")
+        return out
+    out = head + ("# E: the design point of the 4C side's interface node j (1-based, in the order of its "
+                  "coordinates)\nDESIGN POINT NEUMANN CONDITIONS:\n")
+    for j, row in enumerate(total):
+        out += (f"  - E: {j + 1}\n    NUMDOF: {ncomp}\n    ONOFF: [{ones}]\n"
+                f"    VAL: [{', '.join(f'{float(v):.17e}' for v in row)}]\n    FUNCT: [{', '.join(['0'] * ncomp)}]\n")
+    return out
 
 
 def extract_full_field_from_vtu(

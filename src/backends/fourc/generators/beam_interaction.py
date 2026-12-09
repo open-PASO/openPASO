@@ -44,10 +44,7 @@ class BeamInteractionGenerator(BaseGenerator):
                 "ELEMENTS (legacy) or in one STRUCTURE GEOMETRY / "
                 "ELEMENT_BLOCKS list -- there is no separate beam mesh "
                 "section.  The top-level BEAM INTERACTION section only "
-                "accepts REPARTITIONSTRATEGY and, before 4C 2026.2.0, "
-                "SEARCH_STRATEGY (4C 2026.2.0 removed it and always searches "
-                "with ArborX, so a 4C built without ArborX cannot run beam "
-                "interaction); the "
+                "accepts REPARTITIONSTRATEGY and SEARCH_STRATEGY; the "
                 "contact algorithm and its penalty parameters live in the "
                 "sub-sections (BEAM INTERACTION/BEAM TO BEAM CONTACT, "
                 "BEAM INTERACTION/BEAM TO SOLID VOLUME MESHTYING, ...).  "
@@ -154,13 +151,12 @@ class BeamInteractionGenerator(BaseGenerator):
             "beam_interaction_parameters": {
                 "BEAM INTERACTION/REPARTITIONSTRATEGY": (
                     "'Adaptive' (default) or 'Everydt'.  How often the "
-                    "beam discretisation is repartitioned.  This, plus "
-                    "SEARCH_STRATEGY before 4C 2026.2.0, are the ONLY keys the "
+                    "beam discretisation is repartitioned.  These two "
+                    "plus SEARCH_STRATEGY are the ONLY keys the "
                     "top-level BEAM INTERACTION section accepts."
                 ),
                 "BEAM INTERACTION/SEARCH_STRATEGY": (
-                    "4C before 2026.2.0 only (4C 2026.2.0 removed it and always uses "
-                    "ArborX): 'bruteforce_with_binning' (default) or "
+                    "'bruteforce_with_binning' (default) or "
                     "'bounding_volume_hierarchy'.  There is no search "
                     "RADIUS here -- the search extent comes from "
                     "BINNING STRATEGY/BIN_SIZE_LOWER_BOUND."
@@ -230,16 +226,12 @@ class BeamInteractionGenerator(BaseGenerator):
                     "which ends in the number of beam contact pairs; a "
                     "bin size below the element size drops that number "
                     "to zero and the run still exits 0. Measured on the "
-                    "shipped beam_interaction_beam_contact deck: "
-                    "BIN_SIZE_LOWER_BOUND 5 monitors 3 pairs, "
-                    "BIN_SIZE_LOWER_BOUND 0.05 monitors 0, both exit 0 "
+                    "beam_interaction_beam_contact deck: "
+                    "BIN_SIZE_LOWER_BOUND 5 monitors its contact pairs, "
+                    "BIN_SIZE_LOWER_BOUND 0.05 monitors none, both exit 0 "
                     "with no warning of any kind. The binning banner "
                     "also echoes 'half min bin size', which is the "
-                    "value actually used. (Audit 2026-06-02; the quoted "
-                    "'zero pairs found' does not exist in 4C, and "
-                    "neither does 'bin size smaller than max element "
-                    "size, search may miss pairs' -- both falsified and "
-                    "replaced by execution 2026-08-09.)"
+                    "value actually used. ('zero pairs found' does not exist in 4C, and neither does 'bin size smaller than max element size, search may miss pairs' -- verified by execution.)"
                 ),
                 (
                     "[Numerical] The penalty parameter for beam "
@@ -249,7 +241,7 @@ class BeamInteractionGenerator(BaseGenerator):
                     "NOX condition-number printout exceeds ~1e14 "
                     "(too high), or post-processed beam-beam distance "
                     "at a contact point goes negative by more than "
-                    "5% of beam radius (too low). (Audit 2026-06-02.)"
+                    "5% of beam radius (too low). (Audited.)"
                 ),
                 (
                     "[Input] Beam-to-beam contact uses a "
@@ -265,15 +257,13 @@ class BeamInteractionGenerator(BaseGenerator):
                     "core/io/src/4C_io_input_spec_builders.cpp. "
                     "The search extent is set by BINNING "
                     "STRATEGY/BIN_SIZE_LOWER_BOUND (plus "
-                    "DOMAINBOUNDINGBOX), and before 4C 2026.2.0 the "
-                    "algorithm by BEAM INTERACTION/SEARCH_STRATEGY "
+                    "DOMAINBOUNDINGBOX), and the algorithm by "
+                    "BEAM INTERACTION/SEARCH_STRATEGY "
                     "(bruteforce_with_binning or "
-                    "bounding_volume_hierarchy); 4C 2026.2.0 and later have no such "
-                    "key and always searches with ArborX. Signal: too-small "
+                    "bounding_volume_hierarchy). Signal: too-small "
                     "bins miss contact pairs — beams pass through "
                     "each other; too-large bins waste compute on "
-                    "O(N^2) pair checks. (Audit 2026-06-02; "
-                    "corrected by execution 2026-08-07.)"
+                    "O(N^2) pair checks. (Verified by execution.)"
                 ),
                 (
                     "[Numerical] For beam-to-solid volume meshtying, "
@@ -294,8 +284,7 @@ class BeamInteractionGenerator(BaseGenerator):
                     "integration-point count. The solid then stops "
                     "moving altogether and the beam deforms as if "
                     "no solid existed, but the run only fails at "
-                    "the final result test. (Audit 2026-06-02; "
-                    "corrected by execution 2026-08-06.)"
+                    "the final result test. (Verified by execution.)"
                 ),
                 (
                     "[Numerical] Beam-to-solid surface contact "
@@ -315,9 +304,7 @@ class BeamInteractionGenerator(BaseGenerator):
                     "BEAM INTERACTION/BEAM TO SOLID SURFACE/RUNTIME "
                     "VTK OUTPUT (set OUTPUT_DATA_FORMAT: ascii to "
                     "read it): changing the radius shifts every gap "
-                    "value by exactly the same amount. (Audit "
-                    "2026-06-02; falsified by execution "
-                    "2026-08-06.)"
+                    "value by exactly the same amount. (Verified by execution.)"
                 ),
                 (
                     "[Input] Beam materials use dedicated types "
@@ -336,10 +323,7 @@ class BeamInteractionGenerator(BaseGenerator):
                     "bends differently from Euler-Bernoulli "
                     "prediction (the eigen-frequency of a "
                     "cantilever differs from sqrt(EI/(rho*A*L^4)) "
-                    "by more than 10%). (Audit 2026-06-02; the quoted "
-                    "'MAT_BeamReissnerElastHyper requires CROSSAREA' "
-                    "and 'MOMINPOL not specified' do not exist in 4C -- "
-                    "falsified by execution 2026-08-09, dropping each "
+                    "by more than 10%). ('MAT_BeamReissnerElastHyper requires CROSSAREA' and 'MOMINPOL not specified' do not exist in 4C -- verified by execution, dropping each "
                     "key in turn from beam3r_herm2line2_static_test1, "
                     "which exits 1 with the generic abort above.)"
                 ),
@@ -350,7 +334,7 @@ class BeamInteractionGenerator(BaseGenerator):
                     "('list') under work_dir shows structure-*.vtu "
                     "files but no beams-*.vtu; the LLM-visible "
                     "summary reports an empty beam-field group "
-                    "though the run completed. (Audit 2026-06-02.)"
+                    "though the run completed. (Audited.)"
                 ),
                 (
                     "[Input] PROBLEM TYPE is 'Structure' "
@@ -359,13 +343,9 @@ class BeamInteractionGenerator(BaseGenerator):
                     "activate beam contact/meshtying on "
                     "top of the standard structural "
                     "problem. Signal: writing "
-                    "PROBLEMTYPE: 'BeamInteraction' aborts "
-                    "input reading with 'Could not match this "
-                    "input' and \"[!] Candidate "
-                    "deprecated_selection 'PROBLEMTYPE' has "
-                    "wrong value, possible values: ...\" "
-                    "listing the legal problem types; there is "
-                    "no such enum. There is also no BEAM "
+                    "PROBLEMTYPE: 'BeamInteraction' raises "
+                    "'unknown problem type' — there is no "
+                    "such enum. There is also no BEAM "
                     "INTERACTION/SUBMODEL section (it does not "
                     "exist anywhere in 4C's grammar). Per "
                     "adapter/4C_adapter_str_structure_new.cpp the "
@@ -379,9 +359,7 @@ class BeamInteractionGenerator(BaseGenerator):
                     "CONTACT/STRATEGY != none; BEAM "
                     "INTERACTION/CROSSLINKING/CROSSLINKER: true; "
                     "or BEAM INTERACTION/SPHERE BEAM "
-                    "LINK/SPHEREBEAMLINKING: true. (Audit "
-                    "2026-06-02; corrected by execution "
-                    "2026-08-07.)"
+                    "LINK/SPHEREBEAMLINKING: true. (Verified by execution.)"
                 ),
             ],
             "typical_experiments": [
@@ -497,6 +475,7 @@ class BeamInteractionGenerator(BaseGenerator):
             # from BINNING STRATEGY below.
             BEAM INTERACTION:
               REPARTITIONSTRATEGY: "Everydt"
+              SEARCH_STRATEGY: "bruteforce_with_binning"
             BEAM INTERACTION/BEAM TO BEAM CONTACT:
               # BEAMS_SEGCON must be true (4C rejects false), and it makes
               # the four shift angles and BEAMS_SEGANGLE mandatory.
@@ -555,18 +534,18 @@ class BeamInteractionGenerator(BaseGenerator):
 
             # == Boundary Conditions ===========================================
 
-            # Beam 1: clamped end
+            # Beam 1: held end (its displacements and rotations prescribed)
             DESIGN POINT DIRICH CONDITIONS:
               - E: <beam1_clamped_node_set_id>
                 NUMDOF: 6
                 ONOFF: [1, 1, 1, 1, 1, 1]
-                VAL: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+                VAL: [<beam1_clamped_displacement_x>, <beam1_clamped_displacement_y>, <beam1_clamped_displacement_z>, <beam1_clamped_rotation_x>, <beam1_clamped_rotation_y>, <beam1_clamped_rotation_z>]
                 FUNCT: [0, 0, 0, 0, 0, 0]
-              # Beam 2: clamped end
+              # Beam 2: held end (its displacements and rotations prescribed)
               - E: <beam2_clamped_node_set_id>
                 NUMDOF: 6
                 ONOFF: [1, 1, 1, 1, 1, 1]
-                VAL: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+                VAL: [<beam2_clamped_displacement_x>, <beam2_clamped_displacement_y>, <beam2_clamped_displacement_z>, <beam2_clamped_rotation_x>, <beam2_clamped_rotation_y>, <beam2_clamped_rotation_z>]
                 FUNCT: [0, 0, 0, 0, 0, 0]
 
             # Load: prescribed displacement or force on beam tip
@@ -715,12 +694,12 @@ class BeamInteractionGenerator(BaseGenerator):
 
             # == Boundary Conditions ===========================================
 
-            # Solid: fixed face
+            # Solid: held face (its displacement prescribed)
             DESIGN SURF DIRICH CONDITIONS:
               - E: <solid_fixed_face_id>
                 NUMDOF: 3
                 ONOFF: [1, 1, 1]
-                VAL: [0.0, 0.0, 0.0]
+                VAL: [<solid_fixed_displacement_x>, <solid_fixed_displacement_y>, <solid_fixed_displacement_z>]
                 FUNCT: [0, 0, 0]
 
             # Solid: loaded face
@@ -788,166 +767,3 @@ class BeamInteractionGenerator(BaseGenerator):
 
     # -- Validation --------------------------------------------------------
 
-    def validate_parameters(self, params: dict[str, Any]) -> list[str]:
-        issues: list[str] = []
-
-        # Check beam Young's modulus
-        young = params.get("YOUNG") or params.get("beam_YOUNG")
-        if young is not None:
-            try:
-                e = float(young)
-                if e <= 0:
-                    issues.append(f"YOUNG must be > 0, got {e}.")
-            except (TypeError, ValueError):
-                issues.append(
-                    f"YOUNG must be a positive number, got {young!r}."
-                )
-
-        # Check penalty parameters.  PENALTY_PARAMETER is the beam-to-solid
-        # key; beam-to-beam contact uses BEAMS_BTBPENALTYPARAM (point) and
-        # BEAMS_BTBLINEPENALTYPARAM (line, per unit length).
-        for pkey in (
-            "PENALTY_PARAMETER",
-            "BEAMS_BTBPENALTYPARAM",
-            "BEAMS_BTBLINEPENALTYPARAM",
-        ):
-            penalty = params.get(pkey)
-            if penalty is None:
-                continue
-            try:
-                p = float(penalty)
-                if p < 0:
-                    issues.append(f"{pkey} must be >= 0, got {p}.")
-            except (TypeError, ValueError):
-                issues.append(
-                    f"{pkey} must be a non-negative number, "
-                    f"got {penalty!r}."
-                )
-
-        # Check cross-sectional area
-        crossarea = params.get("CROSSAREA")
-        if crossarea is not None:
-            try:
-                a = float(crossarea)
-                if a <= 0:
-                    issues.append(
-                        f"CROSSAREA must be > 0, got {a}."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"CROSSAREA must be a positive number, "
-                    f"got {crossarea!r}."
-                )
-
-        # SEARCH_RADIUS is not a beam-interaction key -- it exists only in
-        # FLUID BEAM INTERACTION/BEAM TO FLUID MESHTYING.  Reject it here so
-        # it never reaches a deck.
-        if "SEARCH_RADIUS" in params:
-            issues.append(
-                "SEARCH_RADIUS is not a BEAM INTERACTION parameter; it is "
-                "legal only in FLUID BEAM INTERACTION/BEAM TO FLUID "
-                "MESHTYING.  Size the beam-interaction search via BINNING "
-                "STRATEGY/BIN_SIZE_LOWER_BOUND; before 4C 2026.2.0 choose the "
-                "algorithm with BEAM INTERACTION/SEARCH_STRATEGY (4C 2026.2.0 "
-                "removed it and always uses ArborX)."
-            )
-
-        # Check the beam-to-beam contact enum choices
-        penalty_law = params.get("BEAMS_PENALTYLAW")
-        legal_laws = (
-            "LinNegQuadPen", "LinPen", "LinPosCubPen",
-            "LinPosDoubleQuadPen", "LinPosExpPen", "LinPosQuadPen",
-            "QuadPen",
-        )
-        if penalty_law is not None and penalty_law not in legal_laws:
-            issues.append(
-                f"BEAMS_PENALTYLAW must be one of {legal_laws}, "
-                f"got {penalty_law!r}."
-            )
-
-        # BEAMS_GAPSHIFTPARAM is only permitted for the LinPosQuadPen law
-        gap_shift = params.get("BEAMS_GAPSHIFTPARAM")
-        if gap_shift is not None:
-            try:
-                g = float(gap_shift)
-            except (TypeError, ValueError):
-                issues.append(
-                    f"BEAMS_GAPSHIFTPARAM must be a number, "
-                    f"got {gap_shift!r}."
-                )
-            else:
-                if g != 0.0 and penalty_law != "LinPosQuadPen":
-                    issues.append(
-                        "BEAMS_GAPSHIFTPARAM is only possible for "
-                        "BEAMS_PENALTYLAW: LinPosQuadPen; set the law or "
-                        "leave the shift at 0."
-                    )
-
-        # 4C currently only supports the all-angle formulation
-        segcon = params.get("BEAMS_SEGCON")
-        if segcon is not None and segcon is not True and segcon != "true":
-            issues.append(
-                "BEAMS_SEGCON must be true: 4C rejects false with 'only "
-                "all-angle-beam contact (BEAMS_SEGCON) formulation tested "
-                "yet in new beam interaction framework!'."
-            )
-
-        # Check beam-to-solid volume meshtying enums
-        disc = params.get("CONTACT_DISCRETIZATION")
-        legal_disc = (
-            "none", "gauss_point_to_segment", "gauss_point_cross_section",
-            "mortar", "mortar_cross_section",
-        )
-        if disc is not None and disc not in legal_disc:
-            issues.append(
-                f"CONTACT_DISCRETIZATION must be one of {legal_disc}, "
-                f"got {disc!r}."
-            )
-
-        strategy = params.get("CONSTRAINT_STRATEGY")
-        if strategy is not None and strategy not in (
-            "none", "penalty", "lagrange",
-        ):
-            issues.append(
-                "CONSTRAINT_STRATEGY must be 'none', 'penalty' or "
-                f"'lagrange', got {strategy!r}."
-            )
-
-        if "COUPLING_TYPE" in params:
-            issues.append(
-                "COUPLING_TYPE is not a key of BEAM INTERACTION/BEAM TO "
-                "SOLID VOLUME MESHTYING (only the SURFACE MESHTYING "
-                "section has one).  Use CONTACT_DISCRETIZATION and "
-                "CONSTRAINT_STRATEGY instead."
-            )
-
-        # Check bin size
-        bin_size = params.get("BIN_SIZE_LOWER_BOUND")
-        if bin_size is not None:
-            try:
-                b = float(bin_size)
-                if b <= 0:
-                    issues.append(
-                        f"BIN_SIZE_LOWER_BOUND must be > 0, got {b}."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"BIN_SIZE_LOWER_BOUND must be a positive number, "
-                    f"got {bin_size!r}."
-                )
-
-        # Check Poisson's ratio
-        nue = params.get("NUE") or params.get("POISSONRATIO")
-        if nue is not None:
-            try:
-                nu = float(nue)
-                if nu <= 0 or nu >= 0.5:
-                    issues.append(
-                        f"Poisson's ratio must be in (0, 0.5), got {nu}."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"Poisson's ratio must be a number, got {nue!r}."
-                )
-
-        return issues

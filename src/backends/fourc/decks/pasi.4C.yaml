@@ -1,7 +1,9 @@
+# Settings kept as written (not problem values; each decides how 4C solves, never the problem): VERBOSITY, INTERVAL_STEPS, RESULTSEVERY and RESTARTEVERY (output); BIN_SIZE_LOWER_BOUND and DOMAINBOUNDINGBOX (the neighbour search: the box must enclose the particle and the whole wall for all time); COUPLING partitioned_twowaycoup with ITEMAX and the CONVTOL* stops (the coupling loop); PHASE_TO_DYNLOADBALFAC (load balancing); NORMALCONTACTLAW (the contact law's form); LOADLIN true (the load's linearization); SOLVER 1 UMFPACK (a direct solve).
+# Structure, not problem values: PARTICLE_WALL_SOURCE DiscretCondition with PARTICLE_WALL_MOVING and PARTICLE_WALL_LOADED makes the coupling two-way; the named SIDE entities select faces of the generated plate; INITIALDISP/STARTFUNCNO, the Velocity INITIAL FIELD condition on DVOL 1 (the plate's every node) and INITIAL_VELOCITY_FIELD name the FUNCTs that hold the initial state (values).
 # PASI: particle-structure interaction, partitioned two-way coupling.
-# A single DEM sphere (r = 0.5) rests on an elastic plate and is pressed into
-# it by gravity. The plate is a 4 x 4 x 1 HEX8 slab generated inline by
-# STRUCTURE DOMAIN and clamped on all four side faces. Its top face z+ carries
+# A DEM sphere rests on an elastic plate and is pressed into
+# it by gravity. The plate is a HEX8 slab generated inline by
+# STRUCTURE DOMAIN and held on its side faces. Its top face z+ carries
 # the DESIGN SURFACE PARTICLE WALL condition, i.e. it is the contact wall the
 # particle sees. Because PARTICLE_WALL_MOVING/LOADED are on, the particle
 # contact force is applied to the structure and the deformed wall is fed back
@@ -25,9 +27,9 @@ BINNING STRATEGY:
 PASI DYNAMIC:
   RESULTSEVERY: 10
   RESTARTEVERY: 150
-  TIMESTEP: 0.0005
-  NUMSTEP: 150
-  MAXTIME: 0.075
+  TIMESTEP: <timestep>
+  NUMSTEP: <number_of_steps>
+  MAXTIME: <end_time>
   COUPLING: partitioned_twowaycoup
   ITEMAX: 20
   CONVTOLSCALEDDISP: 1e-06
@@ -37,29 +39,33 @@ PASI DYNAMIC:
 # Particle field: explicit DEM.
 PARTICLE DYNAMIC:
   INTERACTION: "DEM"
-  GRAVITY_ACCELERATION: "0.0 0.0 -9.81"
+  GRAVITY_ACCELERATION: "<gravity>"
   PHASE_TO_DYNLOADBALFAC: "phase1 1.0"
   PHASE_TO_MATERIAL_ID: "phase1 1"
   PARTICLE_WALL_SOURCE: "DiscretCondition"
   PARTICLE_WALL_MOVING: true
   PARTICLE_WALL_LOADED: true
+PARTICLE DYNAMIC/INITIAL AND BOUNDARY CONDITIONS:
+  INITIAL_VELOCITY_FIELD: "phase1 3"
 # Contact law. REL_PENETRATION + MAX_VELOCITY fix the normal spring stiffness
 # k_n = 2/3*pi*r_max*rho_max*v_max^2/c^2.
 PARTICLE DYNAMIC/DEM:
   NORMALCONTACTLAW: "NormalLinearSpringDamp"
-  MAX_RADIUS: 0.5
-  MAX_VELOCITY: 0.5
-  REL_PENETRATION: 0.01
-  COEFF_RESTITUTION: 0.8
-  POISSON_RATIO: 0.3
+  MAX_RADIUS: <max_radius>
+  MAX_VELOCITY: <max_velocity>
+  REL_PENETRATION: <relative_penetration>
+  COEFF_RESTITUTION: <restitution_coefficient>
+  POISSON_RATIO: <poisson_ratio>
 # Structure field: implicit, mass- and stiffness-proportional damping so the
 # plate settles instead of ringing.
 STRUCTURAL DYNAMIC:
   DAMPING: "Rayleigh"
-  M_DAMP: 1
-  K_DAMP: 0.02
+  M_DAMP: <rayleigh_mass_coefficient>
+  K_DAMP: <rayleigh_stiffness_coefficient>
   LOADLIN: true
   LINEAR_SOLVER: 1
+  INITIALDISP: "displacement_by_function"
+  STARTFUNCNO: 1
 SOLVER 1:
   SOLVER: "UMFPACK"
 STRUCT NOX/Printing:
@@ -70,27 +76,56 @@ STRUCT NOX/Printing:
 MATERIALS:
   - MAT: 1
     MAT_ParticleDEM:
-      INITRADIUS: 0.5
-      INITDENSITY: 1
+      INITRADIUS: <particle_initradius>
+      INITDENSITY: <particle_initdensity>
   - MAT: 2
     MAT_ParticleWallDEM:
-      FRICT_COEFF_TANG: 0.2
+      FRICT_COEFF_TANG: <wall_frict_coeff_tang>
   - MAT: 3
     MAT_Struct_StVenantKirchhoff:
-      YOUNG: 100000
-      NUE: 0.3
-      DENS: 1
+      YOUNG: <plate_young>
+      NUE: <plate_nue>
+      DENS: <plate_dens>
+FUNCT1:
+  - COMPONENT: 0
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_structure_displacement_x>"
+  - COMPONENT: 1
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_structure_displacement_y>"
+  - COMPONENT: 2
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_structure_displacement_z>"
+FUNCT2:
+  - COMPONENT: 0
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_structure_velocity_x>"
+  - COMPONENT: 1
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_structure_velocity_y>"
+  - COMPONENT: 2
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_structure_velocity_z>"
+FUNCT3:
+  - COMPONENT: 0
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<phase1_initial_velocity_x>"
+  - COMPONENT: 1
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<phase1_initial_velocity_y>"
+  - COMPONENT: 2
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<phase1_initial_velocity_z>"
+# the structure's initial velocity (FUNCT holds it, a value) on the set of every structure node
+DESIGN VOL INITIAL FIELD CONDITIONS:
+  - E: 1
+    FIELD: "Velocity"
+    FUNCT: 2
 PARTICLES:
-  - "TYPE phase1 POS 0.0 0.0 0.5"
+  # one line per particle, "TYPE phase1 POS x y z"
+  <particles>
 DESIGN SURF DIRICH CONDITIONS:
   - E: 2
     NUMDOF: 3
     ONOFF: [1, 1, 1]
-    VAL: [0, 0, 0]
+    VAL: [<plate_sides_displacement_x>, <plate_sides_displacement_y>, <plate_sides_displacement_z>]
     FUNCT: [0, 0, 0]
 DESIGN SURFACE PARTICLE WALL:
   - E: 1
     MAT: 2
+DVOL-NODE TOPOLOGY:
+  - "VOLUME structure DVOL 1"
 DSURF-NODE TOPOLOGY:
   - "SIDE structure z+ DSURFACE 1"
   - "SIDE structure x- DSURFACE 2"
@@ -99,9 +134,9 @@ DSURF-NODE TOPOLOGY:
   - "SIDE structure y+ DSURFACE 2"
 # Inline mesh generation: no external mesh file needed.
 STRUCTURE DOMAIN:
-  bottom_corner_point: [-1.0, -1.0, -0.1]
-  top_corner_point: [1.0, 1.0, 0.0]
-  subdivisions: [4, 4, 1]
+  bottom_corner_point: <plate_bottom_corner>
+  top_corner_point: <plate_top_corner>
+  subdivisions: <plate_subdivisions>
   auto_partition: false
   elements:
     SOLID:

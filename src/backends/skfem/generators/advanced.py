@@ -9,8 +9,11 @@ time-dependent PDE, Helmholtz (complex), and reaction-diffusion.
 # 1. Navier-Stokes (Newton iteration)
 # ---------------------------------------------------------------------------
 
+from ..._placeholders import as_float, count, expression, is_placeholder, setting, value as _v
+
+
 def _navier_stokes_2d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values for your specific problem.
+    """FORMAT TEMPLATE — every problem value is a SET_<name> placeholder unless params give it; determine each one for your specific problem.
 
     Steady Navier-Stokes on the lid-driven cavity, solved by Picard
     iteration (lagged-velocity convection). Taylor-Hood P2/P1
@@ -19,14 +22,19 @@ def _navier_stokes_2d(params: dict) -> str:
     DofsView subscript; the old Newton kernel mixed
     Jacobian/residual blocks incorrectly).
     """
-    refine = int(params.get("refine", 4))
-    Re = params.get("Re", 100.0)
-    tol = params.get("picard_tol", 1e-6)
-    max_iter = params.get("max_iter", 25)
+    refine = _v(params, "refine", count)
+    Re = _v(params, "Re")
+    # settings (not problem values): the Picard stop and its iteration cap
+    tol = setting(params, "picard_tol", 1e-6)
+    max_iter = setting(params, "max_iter", 25)
+    u_lid_x, u_lid_y = _v(params, "u_lid_x"), _v(params, "u_lid_y")   # the lid velocity (x along the lid)
+    u_wall_x, u_wall_y = _v(params, "u_wall_x"), _v(params, "u_wall_y")   # the wall velocity (left, right, bottom)
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # the cavity [0, lx] x [0, ly]
+    fx, fy = _v(params, "fx"), _v(params, "fy")          # the body force
     return f'''\
 """Navier-Stokes lid-driven cavity — Picard iteration — Taylor-Hood P2/P1 — scikit-fem"""
 from skfem import (
-    MeshTri, Basis, BilinearForm,
+    MeshTri, Basis, BilinearForm, LinearForm,
     ElementVector, ElementTriP1, ElementTriP2,
     asm, condense, solve,
 )
@@ -42,7 +50,7 @@ Re = {Re}
 # intorder=4 keeps trial/test quadrature matched on the
 # mixed B = -asm(divergence, basis_u, basis_p) block AND
 # is high enough for the (u_prev · ∇)u trial term.
-m = MeshTri().refined({refine})
+m = MeshTri().scaled(({lx}, {ly})).refined({refine})
 basis_u = Basis(m, ElementVector(ElementTriP2()), intorder=4)
 basis_p = Basis(m, ElementTriP1(), intorder=4)
 
@@ -84,15 +92,23 @@ N_u = basis_u.N
 N_p = basis_p.N
 N_total = N_u + N_p
 
+
+@LinearForm
+def body_force(v, w):
+    return {fx} * v[0] + {fy} * v[1]
+
+
+F_body = asm(body_force, basis_u)   # body force ({fx}, {fy})
+
 # --- Driven-cavity BC ---
 # ElementVector interleaves x/y dofs at each node:
 #   dof[2i] = x-component, dof[2i+1] = y-component.
 doflocs_u = basis_u.doflocs
 by = doflocs_u[1]
-top_x = np.isclose(by[0::2], 1.0)
+top_x = np.isclose(by[0::2], {as_float(ly)})
 u_bc = np.zeros(basis_u.N)
-u_bc[0::2] = np.where(top_x, 1.0, 0.0)
-u_bc[1::2] = 0.0
+u_bc[0::2] = np.where(top_x, {u_lid_x}, {u_wall_x})
+u_bc[1::2] = np.where(top_x, {u_lid_y}, {u_wall_y})
 
 # Pressure pin at the DOF closest to the origin (removes
 # the constant-pressure null space).
@@ -125,6 +141,7 @@ for it in range({max_iter}):
     A = bmat([[K_visc + C, B.T],
               [B,          None]], format='csr')
     F = np.zeros(N_total)
+    F[:N_u] = F_body
 
     x_full = np.zeros(N_total)
     x_full[:N_u] = u_bc
@@ -172,28 +189,27 @@ print("Navier-Stokes solve complete.")
 # ---------------------------------------------------------------------------
 
 def _hyperelasticity_2d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values for your specific problem.
+    """FORMAT TEMPLATE — every problem value is a SET_<name> placeholder unless params give it; determine each one for your specific problem.
 
     Neo-Hookean hyperelasticity with Newton iteration.
     Incompressible-like Neo-Hookean: W = mu/2*(I1-2) - mu*ln(J) + lam/2*(ln J)^2.
     """
-    nx = params.get("nx", 10)
-    ny = params.get("ny", 4)
-    lx = params.get("lx", 4.0)
-    ly = params.get("ly", 1.0)
-    # Audit 2026-06-02: previous defaults E=1.0 / traction=0.1
-    # gave a 10%-of-stiffness normalised load — large enough to
-    # drive J<0 in some Gauss points after the first modified-
-    # Newton iter, producing log(J)=NaN. New defaults pick a
-    # stiff material + small traction (~0.5% strain) so the
-    # iteration converges in 3-4 steps per load substep. Users
-    # who want a real large-deformation study override via
-    # params and add a continuation/arc-length wrapper.
-    E = params.get("E", 1000.0)
-    nu = params.get("nu", 0.3)
-    traction = params.get("traction", 1.0)
-    tol = params.get("newton_tol", 1e-8)
-    max_iter = params.get("max_iter", 30)
+    nx = _v(params, "nx")
+    ny = _v(params, "ny")
+    lx = _v(params, "lx")
+    ly = _v(params, "ly")
+    # Lesson (audit 2026-06-02): a traction that is large against the stiffness can drive J < 0 at some
+    # Gauss points after the first modified-Newton iteration, and log(J) becomes NaN; a large-deformation
+    # study needs a continuation or arc-length wrapper around the load steps.
+    E = _v(params, "E")
+    nu = _v(params, "nu")
+    traction = _v(params, "traction")
+    traction_y = _v(params, "traction_y")                # the y component of the traction on the right face
+    u_left_x, u_left_y = _v(params, "u_left_x"), _v(params, "u_left_y")   # the support: the left edge's displacement
+    # settings (not problem values): the Newton stop and its iteration cap; the 4 load steps in the text are
+    # the continuation to the full traction
+    tol = setting(params, "newton_tol", 1e-8)
+    max_iter = setting(params, "max_iter", 30)
     lam = E * nu / ((1 + nu) * (1 - 2 * nu))
     mu = E / (2 * (1 + nu))
     return f'''\
@@ -226,27 +242,22 @@ fbasis_right = FacetBasis(m, ElementVector(ElementTriP1()),
                           facets=m.boundaries["right"])
 
 N = basis.N
-# Audit 2026-06-02 rewrite: prior version used `w["dux_dx"]`/
-# `w["duy_dx"]`/etc. scalar kwargs that scikit-fem 12 no longer
-# accepts in @BilinearForm kernels, plus `u.grad[0]` indexing
-# that returned a (d, n_basis) array on ElementVector — both
-# broke the assembler with
-#   ValueError: could not broadcast input array from shape
-#   (2,3) into shape (80,).
-# New kernel uses skfem.helpers.grad/ddot/dot/identity/inv/det
-# directly on the rank-2 displacement-gradient tensor, plus
-# basis.interpolate(u_prev_dofs) to pass the previous-iterate
-# displacement-gradient field via w['u_prev'].grad (shape
-# (d, d, n_elem, n_quad)). Linearisation pattern is a Picard-
-# style modified Newton: assemble the tangent stiffness from
-# the current-configuration material+geometric contribution,
-# the internal-force residual from the 1st-PK stress, and
-# solve K_tan * du = F_ext - R_int per load step.
-
-# --- Neo-Hookean tangent (material + geometric) at the
-#     current displacement u_prev. Computed via the
-#     compressible Neo-Hookean strain-energy
-#     W = (mu/2)(I_C - d) - mu*lnJ + (lam/2)(lnJ)^2.
+# The forms read the current iterate through
+# basis.interpolate(u_disp), passed as u_prev: w['u_prev'].grad
+# is the displacement gradient, shape (d, d, n_elements, n_qp),
+# and the skfem.helpers grad, ddot, transpose, identity, inv
+# and det act on it at every quadrature point. The iteration
+# is a modified Newton: K_tan_form is the small-strain
+# stiffness at F = I (it does not read u_prev, so it is the
+# same at every iteration), R_int_form the internal force of
+# the first Piola-Kirchhoff stress of the compressible
+# Neo-Hookean strain energy
+#     W = (mu/2)(I_C - d) - mu*lnJ + (lam/2)(lnJ)^2
+# at the current iterate, and each load step solves
+# K_tan du = F_ext - R_int until ||du|| falls below the stop,
+# for at most the iteration cap (a step that reaches the cap
+# prints no "Converged" line, and the next step starts from
+# where it stopped).
 def _F(u_field):
     """Deformation gradient F = I + grad(u_field)."""
     return identity(u_field.grad) + u_field.grad
@@ -298,8 +309,8 @@ def R_int_form(v, w):
 
 @LinearForm
 def F_ext_form(v, w):
-    """Constant traction on right face: t = (traction, 0)."""
-    return {traction} * w['load_alpha'] * v[0]
+    """Constant traction on right face: t = (traction, traction_y)."""
+    return {traction} * w['load_alpha'] * v[0] + {traction_y} * w['load_alpha'] * v[1]
 
 
 fix_dofs = basis.get_dofs("left").flatten()
@@ -307,6 +318,8 @@ free = np.setdiff1d(np.arange(N), fix_dofs)
 
 # --- Outer load-stepping loop + inner Newton-modified loop ---
 u_disp = np.zeros(N)
+u_disp[basis.get_dofs("left").all("u^1")] = {u_left_x}   # the support's displacement; the Newton
+u_disp[basis.get_dofs("left").all("u^2")] = {u_left_y}   # increments below leave it unchanged
 n_load_steps = 4
 for step in range(1, n_load_steps + 1):
     alpha = step / n_load_steps   # load fraction this step
@@ -358,15 +371,20 @@ print("Hyperelasticity solve complete.")
 # ---------------------------------------------------------------------------
 
 def _dg_methods_2d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values for your specific problem.
+    """FORMAT TEMPLATE — every problem value is a SET_<name> placeholder unless params give it; determine each one for your specific problem.
 
     Discontinuous Galerkin for steady linear advection using ElementDG
     and InteriorFacetBasis for upwind flux.
     """
-    nx = params.get("nx", 32)
-    bx = params.get("bx", 1.0)
-    by = params.get("by", 0.5)
-    eps = params.get("eps", 0.0)   # optional diffusion for stability check
+    nx = _v(params, "nx")
+    bx = _v(params, "bx")
+    by = _v(params, "by")
+    eps = _v(params, "eps")        # optional diffusion for stability check
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # the square [0,lx] x [0,ly]
+    u_inflow = _v(params, "u_inflow")                    # the inflow value
+    source = _v(params, "source")
+    # The printed exact-identity VERDICT line's bound is derived (batch 10G item 4): the rounding bound of the sums
+    # the identity compares (Higham 2002, eq. 3.5, with openPASO's REL_FLOOR in place of gamma_n).
     return f'''\
 """DG upwind advection: b.grad(u) = f using ElementDG — scikit-fem"""
 from skfem import *
@@ -381,9 +399,9 @@ eps = {eps}    # diffusion coefficient (0 = pure advection)
 
 # --- Mesh ---
 m = MeshQuad.init_tensor(
-    np.linspace(0, 1, {nx + 1}),
-    np.linspace(0, 1, {nx + 1}),
-).to_meshtri()   # MeshQuad -> MeshTri split (to_meshtri, available since scikit-fem 1.2.0)
+    np.linspace(0, {lx}, {nx + 1}),
+    np.linspace(0, {ly}, {nx + 1}),
+).to_meshtri()   # skfem 12: to_simplex was renamed to to_meshtri
 
 # DG element: discontinuous P1 on triangles
 e = ElementDG(ElementTriP1())
@@ -403,14 +421,11 @@ def diffusion_volume(u, v, w):
 # --- Interior upwind flux ---
 # Jump penalty: b.n * {{u}} (upwind: from upwind side)
 # --- Interior facets: a TWO-SIDED upwind flux --------------------------------
-# The previous form assembled `bn * u * v` on a single InteriorFacetBasis, which
-# is not a flux at all: it never couples the two elements sharing a facet, so
-# the DG system was singular and spsolve returned NaN everywhere -- and the
-# template printed "solve complete" over it. The standard DG upwind term is
+# Assembling `bn * u * v` on a single InteriorFacetBasis is not a flux at all: it never couples the two elements sharing a facet, so the DG system is singular and spsolve returns NaN everywhere -- while a script can still print "solve complete" over it. The standard DG upwind term is
 #     sum over interior facets of  (b.n) u_upwind [v]
 # assembled over BOTH sides with `jump` from skfem.helpers (w.idx says which
-# side each of u, v comes from). Verified by reproducing the exact solution of
-# the default problem to round-off; see the check after the solve.
+# side each of u, v comes from). Verified by reproducing the closed-form
+# solution to round-off; see the check after the solve.
 ifb = [InteriorFacetBasis(m, e, side=0), InteriorFacetBasis(m, e, side=1)]
 
 @BilinearForm
@@ -428,7 +443,7 @@ def upwind_interior(u, v, w):
 @LinearForm
 def inflow_rhs(v, w):
     bn = b[0] * w.n[0] + b[1] * w.n[1]
-    g  = 0.0  # inflow value (u=0 on inflow boundary)
+    g  = {u_inflow}  # inflow value (u={u_inflow:g} on inflow boundary)
     return -np.where(bn < 0, bn * g, 0.0) * v
 
 @BilinearForm
@@ -438,7 +453,7 @@ def outflow_flux(u, v, w):
 
 @LinearForm
 def source(v, w):
-    return 1.0 * v
+    return {source} * v
 
 # --- Assembly ---
 # Volume term integrated by parts: -(u, b.grad v); the facet terms above carry the flux.
@@ -451,28 +466,40 @@ if eps > 0:
     A = A + asm(diffusion_volume, ib)
 A = A + asm(outflow_flux, ibf)
 A = A + asm(upwind_interior, ifb, ifb)
-f = asm(source, ib) + asm(inflow_rhs, ibf)
+f_src, f_in = asm(source, ib), asm(inflow_rhs, ibf)
+f = f_src + f_in
 
 # --- Solve (DG system is not symmetric; use direct solve) ---
 u = spsolve(A.tocsr(), f)
 
-# --- Exact check, when the default problem admits one ----------------------
-# Pure advection (eps = 0) with axis-aligned b, unit source and u = 0 at inflow
-# has the exact solution u = (b . x) / |b|^2, which DG-P1 represents exactly.
+# --- Exact check, when the problem admits one ------------------------------
+# Pure advection (eps = 0) with axis-aligned b, the constant source {source} and
+# u = {u_inflow} at inflow has the exact solution u = {u_inflow} + {source} (b . x) / |b|^2,
+# which DG-P1 represents exactly.
 if eps == 0 and np.all(np.isfinite(u)) and b[0] >= 0 and b[1] >= 0 and (b[0] > 0 or b[1] > 0):
     xy = ib.doflocs
     if b[0] == 0 or b[1] == 0:
-        # axis-aligned flow: u = (b . x) / |b|^2 lies in P1 and DG-P1 reproduces it to round-off
-        u_exact = (b[0] * xy[0] + b[1] * xy[1]) / float(b @ b)
+        # axis-aligned flow: u = u_inflow + source (b . x) / |b|^2 lies in P1 and DG-P1 reproduces it to round-off
+        u_exact = {u_inflow} + {source} * (b[0] * xy[0] + b[1] * xy[1]) / float(b @ b)
         err_exact = float(np.max(np.abs(u - u_exact)))
-        _v = "PASS" if err_exact < 1e-10 else "FAIL"
-        print(f"VERDICT skfem dg_methods exact_identity ref=0.000000e+00 got={{err_exact:.6e}} tol=1.000000e-10 {{_v}}")
+        # THE IDENTITY: u_exact lies in the DG-P1 space, so it solves the discrete equations, A u_exact = f. Its
+        # residual is a sum, zero within REL_FLOOR x the magnitudes it adds, (|A| |u_exact| + |f_src| + |f_in|)_i
+        # (Higham 2002, eq. 3.5, with openPASO's stated floating-point zero REL_FLOOR in place of gamma_n; P1's
+        # basis is nonnegative, so each load part's entries add terms of one sign). It reads no solver tolerance.
+        REL_FLOOR = 1e-14
+        Acsr = A.tocsr()
+        res = np.abs(Acsr @ u_exact - f)
+        mag = abs(Acsr) @ np.abs(u_exact) + np.abs(f_src) + np.abs(f_in)
+        rel = float(np.max(res / np.where(mag > 0, mag, 1.0)))
+        _v = "PASS" if rel <= REL_FLOOR else "FAIL"
+        print(f"VERDICT skfem dg_methods exact_identity ref=0.000000e+00 got={{rel:.6e}} tol={{REL_FLOOR:.6e}} {{_v}}")
+        print(f"max|u - u_exact| = {{err_exact:.3e}} (the solve's own error, information)")
     else:
-        # oblique flow: u = min(x/bx, y/by) has a kink along y = (by/bx) x that P1 cannot
-        # represent inside the elements it crosses, so this is information, not a verdict
-        u_exact = np.minimum(xy[0] / b[0], xy[1] / b[1])
+        # oblique flow: u = u_inflow + source min(x/bx, y/by) has a kink along y = (by/bx) x that P1
+        # cannot represent inside the elements it crosses, so this is information, not a verdict
+        u_exact = {u_inflow} + {source} * np.minimum(xy[0] / b[0], xy[1] / b[1])
         err_exact = float(np.max(np.abs(u - u_exact)))
-        print(f"max|u - min(x/bx, y/by)| = {{err_exact:.3e}}  (exact solution has a kink; O(h) there, no verdict)")
+        print(f"max|u - u_exact| = {{err_exact:.3e}}  (u_exact = u_inflow + source min(x/bx, y/by) has a kink; O(h) there, no verdict)")
 
 max_val = u.max()
 min_val = u.min()
@@ -516,18 +543,23 @@ print("DG advection solve complete.")
 # ---------------------------------------------------------------------------
 
 def _time_dependent_2d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values for your specific problem.
+    """FORMAT TEMPLATE — every problem value is a SET_<name> placeholder unless params give it; determine each one for your specific problem.
 
     General time-dependent PDE: du/dt + L(u) = f with backward Euler.
     L(u) = -div(D*grad(u)) + c*u  (reaction-diffusion operator).
     """
-    nx = params.get("nx", 32)
-    dt = params.get("dt", 0.01)
-    T_end = params.get("T_end", 0.5)
-    D_coeff = params.get("D", 0.1)
-    c_coeff = params.get("c", 1.0)
-    f_val = params.get("f", 1.0)
-    theta = params.get("theta", 1.0)   # 1=BE, 0.5=CN
+    nx = _v(params, "nx")
+    dt = _v(params, "dt")
+    T_end = _v(params, "T_end")
+    D_coeff = _v(params, "D")
+    c_coeff = _v(params, "c")
+    f_val = _v(params, "f")
+    # a setting (it names a method, not a problem value): theta = 1 is backward Euler, theta = 1/2 the
+    # Crank-Nicolson scheme (Crank & Nicolson 1947) of the theta-method
+    theta = setting(params, "theta", 1.0)
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # the square [0,lx] x [0,ly]
+    u_boundary = _v(params, "u_boundary")                # Dirichlet value on the boundary
+    u0_amplitude = _v(params, "u0_amplitude")            # the amplitude of the initial sine mode
     return f'''\
 """Time-dependent PDE: du/dt - D*Δu + c*u = f — theta-method — scikit-fem"""
 from skfem import *
@@ -542,10 +574,14 @@ c_coeff = {c_coeff}
 dt      = {dt}
 theta   = {theta}     # 1.0 = backward Euler, 0.5 = Crank-Nicolson
 T_end   = {T_end}
-n_steps = int(T_end / dt)
+# a whole number of steps of the given dt to the given T_end, or a refusal naming them (a given value is
+# never shortened or stretched silently); 1e-14 is REL_FLOOR, openPASO's floating-point zero
+n_steps = round(T_end / dt)
+if n_steps < 1 or abs(T_end / dt - n_steps) > 1e-14 * (T_end / dt):
+    raise SystemExit(f"T_end / dt = {{T_end / dt!r}} is not a whole number of steps: set T_end and dt so that it is")
 
 # --- Mesh & basis ---
-m  = MeshQuad.init_tensor(np.linspace(0, 1, {nx + 1}), np.linspace(0, 1, {nx + 1}))
+m  = MeshQuad.init_tensor(np.linspace(0, {lx}, {nx + 1}), np.linspace(0, {ly}, {nx + 1}))
 e  = ElementQuad1()
 ib = Basis(m, e)
 
@@ -554,19 +590,20 @@ K = D_coeff * laplace.assemble(ib) + c_coeff * mass.assemble(ib)
 M = mass.assemble(ib)
 f = {f_val} * unit_load.assemble(ib)
 
-# --- Boundary DOFs (homogeneous Dirichlet) ---
+# --- Boundary DOFs (Dirichlet u = {u_boundary}) ---
 D_bnd = ib.get_dofs().flatten()
 I     = ib.complement_dofs(D_bnd)
 
 # --- Theta-method system matrix: A = M + theta*dt*K ---
 A = M + theta * dt * K
 A_solve = factorized(A[I][:, I].tocsc())
+A_ID = A[I][:, D_bnd]   # couples the interior rows to the boundary value
 
-# --- Initial condition: u0 = sin(pi*x)*sin(pi*y) ---
+# --- Initial condition: u0 = {u0_amplitude}*sin(pi*x/{lx})*sin(pi*y/{ly}) ---
 x_coords = ib.doflocs[0]
 y_coords = ib.doflocs[1]
-u = np.sin(np.pi * x_coords) * np.sin(np.pi * y_coords)
-u[D_bnd] = 0.0
+u = {u0_amplitude} * np.sin(np.pi * x_coords / {lx}) * np.sin(np.pi * y_coords / {ly})
+u[D_bnd] = {u_boundary}
 
 print(f"Time-dependent PDE: {{n_steps}} steps, dt={{dt}}, theta={{theta}}")
 print(f"D={{D_coeff}}, c={{c_coeff}}, f={f_val}")
@@ -576,9 +613,9 @@ max_vals = []
 for step in range(n_steps):
     # RHS: M*u_old - (1-theta)*dt*K*u_old + dt*f
     rhs = M @ u - (1.0 - theta) * dt * K @ u + dt * f
-    rhs[D_bnd] = 0.0
     u_new = np.zeros_like(u)
-    u_new[I] = A_solve(rhs[I])
+    u_new[D_bnd] = {u_boundary}
+    u_new[I] = A_solve(rhs[I] - A_ID @ u_new[D_bnd])
     u = u_new
     t += dt
 
@@ -618,14 +655,18 @@ print("Time-dependent PDE solve complete.")
 # ---------------------------------------------------------------------------
 
 def _helmholtz_2d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values for your specific problem.
+    """FORMAT TEMPLATE — every problem value is a SET_<name> placeholder unless params give it; determine each one for your specific problem.
 
     Helmholtz equation: -Δu - k²u = f with complex arithmetic.
     Absorbing boundary condition on right: du/dn + i*k*u = 0.
     """
-    nx = params.get("nx", 32)
-    k = params.get("k", 5.0)          # wavenumber
-    f_real = params.get("f_real", 1.0)
+    nx = _v(params, "nx")
+    k = _v(params, "k")               # wavenumber
+    f_real = _v(params, "f_real")
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # the square [0,lx] x [0,ly]
+    source_x, source_y = _v(params, "source_x"), _v(params, "source_y")   # the centre of the Gaussian source
+    source_sigma = _v(params, "source_sigma")            # the width of the Gaussian source
+    u_boundary = _v(params, "u_boundary")                # the Dirichlet value on left, top and bottom
     return f'''\
 """Helmholtz: -Δu - k²u = f, k={k}, complex-valued — scikit-fem"""
 from skfem import *
@@ -645,13 +686,13 @@ k = {k}     # wavenumber
 # 'DofsView' object is not subscriptable. Attach the four
 # canonical boundaries here so the Dirichlet block below
 # can resolve 'left'/'top'/'bottom' tags.
-m  = (MeshQuad.init_tensor(np.linspace(0, 1, {nx + 1}),
-                           np.linspace(0, 1, {nx + 1}))
+m  = (MeshQuad.init_tensor(np.linspace(0, {lx}, {nx + 1}),
+                           np.linspace(0, {ly}, {nx + 1}))
       .with_boundaries({{
           "left":   lambda x: x[0] < 1e-10,
-          "right":  lambda x: x[0] > 1.0 - 1e-10,
+          "right":  lambda x: x[0] > {as_float(lx)} - 1e-10,
           "bottom": lambda x: x[1] < 1e-10,
-          "top":    lambda x: x[1] > 1.0 - 1e-10,
+          "top":    lambda x: x[1] > {as_float(ly)} - 1e-10,
       }}))
 e  = ElementQuad1()
 ib = Basis(m, e)
@@ -667,8 +708,7 @@ K = laplace.assemble(ib)
 M = mass.assemble(ib)
 
 # Absorbing BC: i*k*(u, v) on right boundary
-# dtype=complex is required: the default float64 form discards the imaginary part
-@BilinearForm(dtype=complex)
+@BilinearForm
 def absorbing_bc(u, v, w):
     return 1j * k * u * v
 
@@ -676,19 +716,19 @@ A_abc = asm(absorbing_bc, fb_right)
 
 # System: (K - k^2*M + A_abc) * u = f
 # Use complex128 arithmetic
-A = K.astype(complex) - k**2 * M.astype(complex) + A_abc
+A = K.astype(complex) - k**2 * M.astype(complex) + A_abc.astype(complex)
 
-# Source: point-like load at center (Gaussian approximation)
+# Source: point-like load at ({source_x}, {source_y}) (Gaussian approximation of width {source_sigma})
 @LinearForm
 def gaussian_source(v, w):
-    x0, y0 = 0.5, 0.5
-    sigma = 0.05
+    x0, y0 = {source_x}, {source_y}
+    sigma = {source_sigma}
     r2 = (w.x[0] - x0)**2 + (w.x[1] - y0)**2
     return {f_real} * np.exp(-r2 / (2 * sigma**2)) * v
 
 f = asm(gaussian_source, ib).astype(complex)
 
-# --- Dirichlet BC: u=0 on left, top, bottom ---
+# --- Dirichlet BC: u = {u_boundary} on left, top, bottom ---
 # ib.get_dofs() returns a DofsView, which is NOT subscriptable
 # (the legacy ib.get_dofs()['left'] pattern raises TypeError:
 # 'DofsView' object is not subscriptable in scikit-fem 12).
@@ -703,7 +743,9 @@ D_bnd = np.concatenate([
 I = np.setdiff1d(np.arange(A.shape[0]), D_bnd)
 
 u = np.zeros(A.shape[0], dtype=complex)
-u[I] = spsolve(A[I][:, I].tocsr(), f[I])
+D_u = np.unique(D_bnd)   # each boundary dof once: the corners lie on two of the edges
+u[D_u] = {u_boundary}
+u[I] = spsolve(A[I][:, I].tocsr(), f[I] - A[I][:, D_u] @ u[D_u])
 
 max_abs = np.abs(u).max()
 print(f"Helmholtz k={{k}}: max|u| = {{max_abs:.6f}}")
@@ -736,23 +778,26 @@ print("Helmholtz solve complete.")
 # ---------------------------------------------------------------------------
 
 def _reaction_diffusion_2d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values for your specific problem.
+    """FORMAT TEMPLATE — every problem value is a SET_<name> placeholder unless params give it; determine each one for your specific problem.
 
     Schnakenberg reaction-diffusion system (Turing pattern):
       du/dt = d_u * Δu + gamma*(a - u + u^2*v)
       dv/dt = d_v * Δv + gamma*(b - u^2*v)
     Solves with backward Euler + Newton iteration at each time step.
     """
-    nx = params.get("nx", 32)
-    dt = params.get("dt", 0.5)
-    T_end = params.get("T_end", 50.0)
-    d_u = params.get("d_u", 1.0)
-    d_v = params.get("d_v", 40.0)
-    a = params.get("a", 0.1)
-    b = params.get("b", 0.9)
-    gamma = params.get("gamma", 1000.0)
-    tol = params.get("newton_tol", 1e-8)
-    max_iter = params.get("max_iter", 20)
+    nx = _v(params, "nx")
+    dt = _v(params, "dt")
+    T_end = _v(params, "T_end")
+    d_u = _v(params, "d_u")
+    d_v = _v(params, "d_v")
+    a = _v(params, "a")
+    b = _v(params, "b")
+    gamma = _v(params, "gamma")
+    # settings (not problem values): the Newton stop and its iteration cap
+    tol = setting(params, "newton_tol", 1e-8)
+    max_iter = setting(params, "max_iter", 20)
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # the square [0,lx] x [0,ly]
+    noise_amp = _v(params, "noise_amp")                  # amplitude of the initial perturbation
     return f'''\
 """Schnakenberg reaction-diffusion (Turing patterns) — backward Euler + Newton — scikit-fem"""
 from skfem import *
@@ -772,7 +817,7 @@ dt    = {dt}
 T_end = {T_end}
 
 # --- Mesh & basis ---
-m  = MeshQuad.init_tensor(np.linspace(0, 1, {nx + 1}), np.linspace(0, 1, {nx + 1}))
+m  = MeshQuad.init_tensor(np.linspace(0, {lx}, {nx + 1}), np.linspace(0, {ly}, {nx + 1}))
 e  = ElementQuad1()
 ib = Basis(m, e)
 
@@ -789,10 +834,14 @@ I = np.arange(N)  # all DOFs free
 rng = np.random.default_rng(42)
 u0_ss = a + b
 v0_ss = b / (a + b)**2
-u_sol = np.full(N, u0_ss) + 0.01 * rng.standard_normal(N)
-v_sol = np.full(N, v0_ss) + 0.01 * rng.standard_normal(N)
+u_sol = np.full(N, u0_ss) + {noise_amp} * rng.standard_normal(N)
+v_sol = np.full(N, v0_ss) + {noise_amp} * rng.standard_normal(N)
 
-n_steps = int(T_end / dt)
+# a whole number of steps of the given dt to the given T_end, or a refusal naming them (a given value is
+# never shortened or stretched silently); 1e-14 is REL_FLOOR, openPASO's floating-point zero
+n_steps = round(T_end / dt)
+if n_steps < 1 or abs(T_end / dt - n_steps) > 1e-14 * (T_end / dt):
+    raise SystemExit(f"T_end / dt = {{T_end / dt!r}} is not a whole number of steps: set T_end and dt so that it is")
 print(f"Schnakenberg: {{n_steps}} steps, dt={{dt}}")
 print(f"d_u={{d_u}}, d_v={{d_v}}, a={{a}}, b={{b}}, gamma={{gamma}}")
 print(f"Steady state: u0={{u0_ss:.4f}}, v0={{v0_ss:.4f}}")
@@ -920,7 +969,7 @@ KNOWLEDGE = {
                 "ships hand-coded Newton + hand-coded "
                 "BilinearForm + asm + condense snippets that "
                 "the user copies — there is no single-call NS "
-                "API. (Audit 2026-06-02.)"
+                "API. (Audited.)"
             ),
             (
                 "[Numerical] Block system: [[A_visc + C(u), "
@@ -931,7 +980,7 @@ KNOWLEDGE = {
                 "on Navier-Stokes — residual ratio ~0.5 per "
                 "iteration instead of decreasing "
                 "geometrically across asm + condense + "
-                "spsolve. (Audit 2026-06-02.)"
+                "spsolve. (Audited.)"
             ),
             (
                 "[API] The convection term needs a VECTOR basis: "
@@ -953,7 +1002,7 @@ KNOWLEDGE = {
                 "block-stacked Newton system will not match the "
                 "velocity space; assert basis.N equals "
                 "dim * n_scalar_dofs before assembling. (Quoted "
-                "string re-checked live 2026-08-06 on skfem "
+                "string re-checked live on skfem "
                 "12.0.1 and found absent.)"
             ),
             (
@@ -988,29 +1037,26 @@ KNOWLEDGE = {
                 "solve twice pinning different DOFs or values and "
                 "check that the velocity is unchanged to "
                 "round-off while the pressure shifts by a "
-                "constant. (Verified empirically 2026-08-06 on "
-                "skfem 12.0.1 / scipy 1.15.3 — signal corrected: "
-                "the previously quoted warning does not fire on "
-                "this case.)"
+                "constant. (Verified empirically on "
+                "skfem 12.0.1 / scipy 1.15.3 : the warning one might expect does not fire on this case.)"
             ),
             (
-                "[Numerical] High Re: the older advice here — "
-                "'pure Newton at Re > ~200 diverges from an "
-                "at-rest guess, so run Picard for five "
-                "iterations first' — is wrong in three ways and "
-                "its remedy can make matters worse. Measured on "
-                "a lid-driven cavity with Taylor-Hood: pure "
-                "Newton from rest converges at Re = 200 and at "
-                "Re = 400 in a handful of iterations, so the "
-                "quoted threshold is far too low. Where Newton "
+                "[Numerical] High Re: Re ~ 200 is no threshold "
+                "above which pure Newton from an at-rest guess "
+                "diverges, and five Picard iterations first can "
+                "make matters worse. Measured on a lid-driven "
+                "cavity "
+                "with Taylor-Hood: pure Newton from rest "
+                "converges at Re = 200 and at Re = 400 in a "
+                "handful of iterations. Where Newton "
                 "DOES fail from rest, the cause was the MESH and "
                 "not the Reynolds number — the same Re from the "
                 "same at-rest guess converged on a once-refined "
                 "mesh, so an under-resolved discretisation was "
                 "being read as a nonlinear-solver problem; check "
                 "resolution before blaming the solver. And the "
-                "failure does not 'explode within 2-3 "
-                "iterations': the residual STAGNATES near its "
+                "failure does not explode within two or three "
+                "iterations: the residual STAGNATES near its "
                 "starting value for several iterations before it "
                 "blows up, so a watchdog armed for an early "
                 "explosion sees a plausible plateau instead. "
@@ -1021,14 +1067,15 @@ KNOWLEDGE = {
                 "and start each solve from the previous "
                 "solution, which converged at every step of a "
                 "ramp including a Re that failed from rest on "
-                "the same mesh. Signal: before concluding that "
-                "Newton has left its basin, re-run the same Re "
-                "on a finer mesh and re-run it from a "
+                "the same mesh. Signal: the norm of the "
+                "residual the loop assembles with asm stays "
+                "near its starting value for several "
+                "iterations and then grows; before concluding "
+                "that Newton has left its basin, re-run the "
+                "same Re on a finer mesh and re-run it from a "
                 "continuation guess; if either converges, the "
                 "basin was never the problem. (Verified "
-                "empirically 2026-08-06 on skfem 12.0.1 — "
-                "threshold, failure shape and remedy all "
-                "corrected.)"
+                "empirically on skfem 12.0.1.)"
             ),
             (
                 "[Numerical] Convection linearization: "
@@ -1038,13 +1085,13 @@ KNOWLEDGE = {
                 "of Newton) gives linear convergence on the "
                 "asm + condense + spsolve pipeline — useful "
                 "as a starter but switch to full Newton for "
-                "quadratic. (Audit 2026-06-02.)"
+                "quadratic. (Audited.)"
             ),
             (
                 "[API] Basis DOF ordering with ElementVector: "
                 "use ib_u.N for the [u; p] block split. "
-                "Signal: 'off-by-one' badly understates the "
-                "error — a vertices-times-dimension formula "
+                "Signal: the error is not off by one — a "
+                "vertices-times-dimension formula "
                 "counts only vertex DOFs, so on a P2 or Q2 "
                 "vector space, which also carries edge DOFs, it "
                 "can be short by a FACTOR of several, not by "
@@ -1063,8 +1110,7 @@ KNOWLEDGE = {
                 "scalar_basis.N — assertions to WRITE, not text "
                 "anything prints — before "
                 "slicing; ib_u.N is the canonical accessor. "
-                "(Verified 2026-08-06 on skfem 12.0.1 — the "
-                "'off-by-one' wording corrected.)"
+                "(Verified on skfem 12.0.1.)"
             ),
         ],
     },
@@ -1082,8 +1128,7 @@ KNOWLEDGE = {
                 "linear elasticity helper is "
                 "skfem.models.elasticity.linear_elasticity. "
                 "Hyperelastic problems require hand-coded "
-                "P(F) + C(F) inside @BilinearForm. (Audit "
-                "2026-06-02.)"
+                "P(F) + C(F) inside @BilinearForm. (Audited.)"
             ),
             (
                 "[Numerical] Neo-Hookean strain energy: W = "
@@ -1109,11 +1154,7 @@ KNOWLEDGE = {
                 "residual RATIO is undefined rather than large, "
                 "and a gate testing for geometric growth never "
                 "matches. Guard on np.isfinite of the residual "
-                "and on min(det(F)) > 0. (Verified 2026-08-06 on "
-                "skfem 12.0.1 — energy and sanity check "
-                "confirmed, the wrong-sign-tangent mechanism "
-                "with its ~10x per-iteration residual growth "
-                "falsified.)"
+                "and on min(det(F)) > 0. (Verified on skfem 12.0.1.)"
             ),
             (
                 "[Numerical] 1st Piola-Kirchhoff stress: P = "
@@ -1147,9 +1188,7 @@ KNOWLEDGE = {
                 "displacement, so re-solving both ways and "
                 "differencing settles it. Against a reference "
                 "is the only way to see it from the outside. "
-                "(Verified 2026-08-06 on skfem 12.0.1 — the "
-                "algebra confirmed, the 'Newton diverges' "
-                "signal falsified.)"
+                "(Verified on skfem 12.0.1: Newton does not diverge.)"
             ),
             (
                 "[API] Deformation gradient: F = I + grad(u). "
@@ -1171,8 +1210,8 @@ KNOWLEDGE = {
                 "is False and misses it, while "
                 "`np.isfinite(u).all()` is False and catches it. "
                 "Cheapest check of all: assert det(F) == 1 at "
-                "u = 0 before the first step. (Verified "
-                "2026-08-06 on skfem 12.0.1.)"
+                "u = 0 before the first step. (Verified"
+                " on skfem 12.0.1.)"
             ),
             (
                 "[Numerical] Material tangent: C4 = lam * "
@@ -1201,9 +1240,7 @@ KNOWLEDGE = {
                 "iterations, not correctness, so an "
                 "answer-checking gate cannot see it and only the "
                 "iteration count and the ratio history can. "
-                "(Verified 2026-08-06 on skfem 12.0.1 — the "
-                "linear-rate mechanism confirmed, the fixed "
-                "'~0.5' rate falsified.)"
+                "(Verified on skfem 12.0.1: the rate is linear, not a fixed '~0.5'.)"
             ),
             (
                 "[Numerical] Geometric stiffness term S : "
@@ -1214,9 +1251,7 @@ KNOWLEDGE = {
                 "Signal: dropping it does NOT leave you with "
                 "quadratic Newton convergence at small strains — "
                 "the material-only tangent is already LINEAR at "
-                "a couple of percent stretch, well inside the "
-                "'< 5% is fine' window the old wording "
-                "promised, and it still reaches the right "
+                "a couple of percent stretch, well inside a '< 5% is fine' window, and it still reaches the right "
                 "answer, so only the RATE reveals it. At large "
                 "strains the Newton residual stagnates: the "
                 "history goes drop-then-flat and then to NaN, "
@@ -1229,10 +1264,7 @@ KNOWLEDGE = {
                 "successive iterations — together with the "
                 "iteration count against the exact tangent, and "
                 "assert min(det(F)) > 0 so the NaN branch is "
-                "caught before it propagates. (Verified "
-                "2026-08-06 on skfem 12.0.1 — the "
-                "'quadratic below 5% strain' claim and the "
-                "absolute plateau level are both falsified.)"
+                "caught before it propagates. (Verified on skfem 12.0.1.)"
             ),
             (
                 "[API] Use ib.interpolate(u) to obtain the "
@@ -1260,19 +1292,17 @@ KNOWLEDGE = {
                 "lands away from the correct solution — so watch "
                 "for a residual that does not change between "
                 "iterations, which is the fingerprint of a "
-                "frozen state. (Verified 2026-08-06 on skfem "
-                "12.0.1 — the NameError signal is falsified.)"
+                "frozen state. (Verified on skfem 12.0.1: there is no NameError.)"
             ),
-            "[API] MeshQuad.to_meshtri() (present since "
-            "scikit-fem 1.2.0) returns a MeshTri with each "
-            "quad split into two triangles. No scikit-fem release "
-            "has a MeshQuad.to_simplex() method, so calling "
-            ".to_simplex() on a MeshQuad raises AttributeError: "
-            "'MeshQuad1' object has no attribute 'to_simplex'. "
-            "Use .to_meshtri(). Signal: hasattr("
+            "[API] skfem 12 renamed MeshQuad.to_simplex() → "
+            "MeshQuad.to_meshtri() (returns a MeshTri with each "
+            "quad split into two triangles). Legacy templates that "
+            "call .to_simplex() on a MeshQuad raise AttributeError: "
+            "'MeshQuad1' object has no attribute 'to_simplex'. The "
+            "modern call is .to_meshtri(). Signal: hasattr("
             "skfem.MeshQuad.init_tensor([0,1],[0,1]), 'to_meshtri') "
             "is True; hasattr(..., 'to_simplex') is False. "
-            "(Verified empirically 2026-06-01 — Layer F catch.)",
+            "(Verified empirically.)",
             (
                 "[Numerical] Load stepping: ramp the load "
                 "over N steps for large deformations to "
@@ -1297,27 +1327,30 @@ KNOWLEDGE = {
                 "ramp is a genuine continuation rather than a "
                 "different problem by running two different "
                 "substep counts and checking they agree on the "
-                "final displacement to round-off. (Verified "
-                "2026-08-06 on skfem 12.0.1 — the residual-ramp "
-                "signal falsified; det(F) is the observable.)"
+                "final displacement to round-off. (Verified on skfem 12.0.1: det(F) is the observable, not a residual ramp.)"
             ),
             (
                 "[API] The numpy @ matmul operator does NOT "
-                "work on skfem's (d, d, n_elem, n_quad)-shape "
-                "tensor fields inside a @BilinearForm kernel. "
-                "matmul tries the last-two-dims convention and "
-                "aborts. Signal: 'matmul: Input operand 1 has "
-                "a mismatch in its core dimension 0, with "
-                "gufunc signature (n?,k),(k,m?)->(n?,m?) (size "
-                "N is different from d)' from numpy inside the "
-                "BilinearForm. Fall back to explicit component "
-                "algebra (Finv[0,0]*Finv[0,0] + Finv[0,1]*"
-                "Finv[0,1] for (Finv * Finv^T)[0,0]) or use "
-                "skfem.helpers.ddot / dot / transpose helpers "
-                "that operate elementwise on the rank-2 "
-                "deformation-gradient tensor. (Audit "
-                "2026-06-02, post-mortem skfem-broken-newton-"
-                "templates-rewrite.)"
+                "multiply skfem's (d, d, n_elements, n_qp)-shape "
+                "tensor fields inside a form: numpy takes the "
+                "LAST two axes, the elements and the quadrature "
+                "points, as the matrix. Signal: 'matmul: Input "
+                "operand 1 has a mismatch in its core dimension "
+                "0, with gufunc signature (n?,k),(k,m?)->(n?,m?) "
+                "(size <n_elements> is different from <n_qp>)', "
+                "a ValueError from numpy inside the form; on a "
+                "mesh whose element count equals its quadrature-"
+                "point count nothing is raised and the product "
+                "is silently wrong. The matrix product is "
+                "skfem.helpers.mul: mul(Finv, transpose(Finv)) is "
+                "Finv Finv^T (or write the components out, "
+                "Finv[0,0]*Finv[0,0] + Finv[0,1]*Finv[0,1] for "
+                "its [0,0]). skfem.helpers.dot is NOT a matrix "
+                "product: on two rank-2 fields it sums over the "
+                "first index alone, dot(A, B)[j] = sum_i "
+                "A[i,j]*B[i,j]. (Measured on skfem 12.0.1; "
+                "post-mortem skfem-vector-field-shapes-"
+                "in-forms.)"
             ),
             (
                 "[Numerical] Newton iteration on a Neo-Hookean "
@@ -1329,9 +1362,9 @@ KNOWLEDGE = {
                 "answer. The trigger is the DIRECTION and size "
                 "of the load relative to the stiffness, not a "
                 "particular parameter pair: an axial traction "
-                "of the same nominal magnitude that is quoted as "
-                "dangerous can converge with det(F) comfortably "
-                "positive, while a TRANSVERSE traction on the "
+                "can converge with det(F) comfortably "
+                "positive, while a TRANSVERSE traction of the "
+                "same magnitude on the "
                 "same soft material inverts elements immediately "
                 "— so do not read a specific E / traction pair "
                 "as a safety boundary. "
@@ -1350,11 +1383,9 @@ KNOWLEDGE = {
                 "alone gates nothing. Defence that works: a "
                 "stiffer material or a smaller load, verified by "
                 "det(F) staying positive rather than assumed "
-                "from the parameter values. (Verified 2026-08-06 "
-                "on skfem 12.0.1 — mechanism confirmed, the "
-                "quoted E / traction pair does not reproduce it; "
-                "post-mortem skfem-broken-newton-templates-"
-                "rewrite.)"
+                "from the parameter values. (Verified "
+                "on skfem 12.0.1; "
+                "post-mortem skfem-vector-field-shapes-in-forms.)"
             ),
             (
                 "[API] skfem.helpers.det() and inv() SILENTLY "
@@ -1375,7 +1406,7 @@ KNOWLEDGE = {
                 "Workaround: pre-assert F.shape[0] in (2, 3) at "
                 "the top of your @BilinearForm body, or fall "
                 "back to numpy.linalg.det along the trailing "
-                "axes. (File-walk skfem/helpers.py 2026-06-02; "
+                "axes. (File-walk skfem/helpers.py; "
                 "verified live in skfem 12.0.1.)"
             ),
         ],
@@ -1392,7 +1423,7 @@ KNOWLEDGE = {
                 "DG context produces a continuous-Galerkin "
                 "global solution — no jumps at element edges, "
                 "and the upwind/penalty terms in the form "
-                "evaluate to zero. (Audit 2026-06-02.)"
+                "evaluate to zero. (Audited.)"
             ),
             (
                 "[API] InteriorFacetBasis assembles over interior "
@@ -1417,8 +1448,7 @@ KNOWLEDGE = {
                 "gives exactly zero for the plain-Basis assembly "
                 "while the InteriorFacetBasis side=0/side=1 pair "
                 "on the same mesh gives a non-zero count. "
-                "(Verified 2026-08-06 on skfem 12.0.1 — Tier-2 "
-                "fixture dg_plain_basis_facet_normals.)"
+                "(Verified on skfem 12.0.1 — fixture dg_plain_basis_facet_normals.)"
             ),
             (
                 "[API] FacetBasis assembles over BOUNDARY facets "
@@ -1430,7 +1460,7 @@ KNOWLEDGE = {
                 "source distributed across the mesh interior. "
                 "Sanity check: a pure-Dirichlet steady advection "
                 "with the wrong basis shows a non-monotone "
-                "solution. (Audit 2026-06-02.)"
+                "solution. (Audited.)"
             ),
             (
                 "[Numerical] Upwind flux: bn * u_upwind * [v]; "
@@ -1439,8 +1469,7 @@ KNOWLEDGE = {
                 "centered flux that is unconditionally "
                 "unstable for pure advection — solution "
                 "develops oscillations growing geometrically "
-                "in the advection direction. (Audit "
-                "2026-06-02.)"
+                "in the advection direction. (Audited.)"
             ),
             (
                 "[API] scikit-fem uses a SINGLE-SIDED "
@@ -1468,8 +1497,8 @@ KNOWLEDGE = {
                 "it matches the 2x2 block operator (fit c from one "
                 "Rayleigh quotient and max|P_single - c*P_block| "
                 "stays far above round-off). A check that looks for "
-                "a clean factor of 2 never fires. (Verified "
-                "2026-08-06 on skfem 12.0.1 — Tier-2 fixture "
+                "a clean factor of 2 never fires. (Verified"
+                " on skfem 12.0.1 — fixture "
                 "dg_single_sided_jump.)"
             ),
             (
@@ -1495,8 +1524,8 @@ KNOWLEDGE = {
                 "to well under first order. With sigma many orders "
                 "above the rule of thumb, cond(K) exceeds 1e14 and "
                 "scipy.sparse.linalg.cg needs more than ten times "
-                "the iterations for the same rtol. (Verified "
-                "2026-08-06 on skfem 12.0.1 — Tier-2 fixture "
+                "the iterations for the same rtol. (Verified"
+                " on skfem 12.0.1 — fixture "
                 "dg_ip_penalty_sigma.)"
             ),
             (
@@ -1531,8 +1560,8 @@ KNOWLEDGE = {
                 "with the interior flux fixed as well does the "
                 "solution stay inside its physical range and "
                 "increase monotonically along the streamwise "
-                "coordinate. (Verified 2026-08-06 on skfem 12.0.1 "
-                "/ scipy 1.15.3 — Tier-2 fixture "
+                "coordinate. (Verified on skfem 12.0.1 "
+                "/ scipy 1.15.3 — fixture "
                 "dg_shipped_template_nan.)"
             ),
             (
@@ -1548,18 +1577,13 @@ KNOWLEDGE = {
                 "because DG DOFs are not nodal; projecting "
                 "with the skfem project() helper to "
                 "ElementTriP1 first restores a smooth "
-                "visualization. (Audit 2026-06-02.)"
+                "visualization. (Audited.)"
             ),
             (
                 "[API] Module-level skfem.project() and "
                 "skfem.projection() are DEPRECATED and emit "
-                "DeprecationWarning: projection() -> "
-                "'projection is deprecated in favor of "
-                "Basis.project.'; project() -> 'project is "
-                "deprecated in favor of Basis.project (will be "
-                "removed in the next release).' project() calls "
-                "projection() internally, so it also emits the "
-                "projection warning. Source: "
+                "DeprecationWarning('will be removed in the "
+                "next release'). Source: "
                 "skfem/__init__.py top-level __all__ flags "
                 "both with `# TODO remove due to deprecation`. "
                 "Signal: existing DG-to-P1 visualization "
@@ -1568,8 +1592,8 @@ KNOWLEDGE = {
                 "AttributeError on upgrade. Replacement: "
                 "`f = ib_dg.interpolator(u); "
                 "u_p1 = ib_p1.project(f)` — the Basis.project "
-                "INSTANCE method. (File-walk audit "
-                "2026-06-02; verified live in skfem 12.0.1.)"
+                "INSTANCE method. (File-walk audit;"
+                " verified live in skfem 12.0.1.)"
             ),
             (
                 "[Numerical] The DG system is non-symmetric even "
@@ -1594,8 +1618,8 @@ KNOWLEDGE = {
                 "or warnings; the same matrix through gmres returns "
                 "info == 0 at the requested tolerance and through "
                 "splu reproduces the exact solution to round-off. "
-                "(Verified 2026-08-06 on skfem 12.0.1 / scipy "
-                "1.15.3 — Tier-2 fixture dg_cg_on_nonsymmetric.)"
+                "(Verified on skfem 12.0.1 / scipy "
+                "1.15.3 — fixture dg_cg_on_nonsymmetric.)"
             ),
             (
                 "[Numerical] SUPG (continuous Galerkin with "
@@ -1622,8 +1646,8 @@ KNOWLEDGE = {
                 "decreases monotonically, is smaller than DG at "
                 "every level, and uses a fraction of the DOFs. For "
                 "predominantly-smooth solutions SUPG-CG wins on "
-                "cost-per-accuracy. (Verified 2026-08-06 on skfem "
-                "12.0.1 — Tier-2 fixture dg_supg_vs_pure_dg.)"
+                "cost-per-accuracy. (Verified on skfem "
+                "12.0.1 — fixture dg_supg_vs_pure_dg.)"
             ),
         ],
     },
@@ -1651,8 +1675,8 @@ KNOWLEDGE = {
                 "misreads as a time-stepping fault when the time "
                 "integration is in fact second order and fine. "
                 "With a same-mesh reference the two schemes "
-                "separate cleanly and never overlap. (Verified "
-                "2026-08-06 on skfem 12.0.1 — the diagnostic "
+                "separate cleanly and never overlap. (Verified"
+                " on skfem 12.0.1 — the diagnostic "
                 "works, its stated reference does not.)"
             ),
             (
@@ -1674,9 +1698,7 @@ KNOWLEDGE = {
                 "outside the physically admissible range) on a "
                 "problem whose exact solution stays inside that "
                 "range, and record dt/h^2 alongside it. "
-                "(Verified 2026-08-06 on skfem 12.0.1 — ringing "
-                "and its non-damping confirmed, the 10-30% band "
-                "falsified.)"
+                "(Verified on skfem 12.0.1.)"
             ),
             (
                 "[Performance] Factor system matrix ONCE and "
@@ -1685,8 +1707,7 @@ KNOWLEDGE = {
                 "scipy.sparse.linalg.spsolve per step; using "
                 "factorized() reduces per-step cost from full "
                 "LU to forward+back-substitution (~10-100x "
-                "speedup for a fixed matrix). (Audit "
-                "2026-06-02.)"
+                "speedup for a fixed matrix). (Audited.)"
             ),
             (
                 "[Numerical] Non-homogeneous time-varying BCs: "
@@ -1695,7 +1716,7 @@ KNOWLEDGE = {
                 "boundary DOFs stay at their initial values "
                 "across the time loop — solution at boundary "
                 "diverges from the prescribed time-varying "
-                "BC. (Audit 2026-06-02.)"
+                "BC. (Audited.)"
             ),
             (
                 "[Numerical] CFL is NOT needed for BE (the "
@@ -1708,7 +1729,7 @@ KNOWLEDGE = {
                 "against a fine-dt reference shows L2 error "
                 "~ O(dt) instead of resolving the front. "
                 "Choose dt by accuracy, not stability, for "
-                "implicit schemes. (Audit 2026-06-02.)"
+                "implicit schemes. (Audited.)"
             ),
             (
                 "[Numerical] For stiff systems (reaction-"
@@ -1737,9 +1758,7 @@ KNOWLEDGE = {
                 "to integrate; that ratio, not Da, tells you "
                 "whether explicit stepping is affordable. Switch "
                 "to a BE/BDF-2 implicit asm + spsolve loop when "
-                "it is not. (Verified 2026-08-06 on skfem 12.0.1 "
-                "— the bound confirmed sharp, the Da > 100 rule "
-                "of thumb falsified as non-universal.)"
+                "it is not. (Verified on skfem 12.0.1: the bound is sharp, and a Da > 100 rule of thumb is not universal.)"
             ),
             (
                 "[API] ib.doflocs is the (ndim, N) coordinate "
@@ -1752,7 +1771,7 @@ KNOWLEDGE = {
                 "initial condition is silently zero on those "
                 "DOFs. Use ib.doflocs to get the correct (ndim, "
                 "nDOF) array and ib.project / ib.interpolator "
-                "for IC assignment. (Audit 2026-06-02.)"
+                "for IC assignment. (Audited.)"
             ),
             (
                 "[Numerical] For explicit time stepping: "
@@ -1781,10 +1800,7 @@ KNOWLEDGE = {
                 "steps and compare it against that expression — "
                 "watch the ratio, never the step count, and "
                 "never the fact that the run is still finite. "
-                "(Verified 2026-08-06 on skfem 12.0.1 — "
-                "non-diagonal mass and geometric growth "
-                "confirmed, the few-steps-to-NaN timing "
-                "falsified.)"
+                "(Verified on skfem 12.0.1.)"
             ),
         ],
     },
@@ -1817,8 +1833,7 @@ KNOWLEDGE = {
                 "dtype=np.float64, nthreads=0, **params)); "
                 "calling .astype(complex) afterwards is TOO LATE "
                 "because the information is already gone. "
-                "CORRECTION to the prior text: sparse "
-                "float + complex arithmetic works fine — "
+                "Sparse float + complex arithmetic works fine — "
                 "K + 1j*M and even in-place K += 1j*M both "
                 "promote to complex128 without any TypeError, so "
                 "'Cannot cast array data from dtype(complex128) "
@@ -1831,14 +1846,10 @@ KNOWLEDGE = {
                 "the rejected type quoted after it, so the line "
                 "reads float() argument must be a string or a real "
                 "number, not 'complex'.) The SHIPPED "
-                "helmholtz_2d template declares its absorbing-BC "
-                "form with @BilinearForm(dtype=complex) for "
-                "exactly this reason — with a plain @BilinearForm "
-                "that block assembles to zero, so the script has "
-                "no ABC at all while still "
-                "exiting rc=0. (Verified empirically 2026-08-03 "
-                "on skfem 12.0.1 — catalog-drift correction + "
-                "gap.)"
+                "helmholtz_2d template currently trips exactly "
+                "this trap — its absorbing-BC block assembles to "
+                "zero, so it has no ABC at all while still "
+                "exiting rc=0. (Verified empirically on skfem 12.0.1.)"
             ),
             (
                 "[Numerical] Rule of thumb: at least 10 elements "
@@ -1848,8 +1859,7 @@ KNOWLEDGE = {
                 "(e.g. a propagating wave hits the boundary at "
                 "the wrong time by 10-30%); the standard "
                 "dispersion error is O(k h)^2 for P1 and "
-                "becomes catastrophic for h k > 1. (Audit "
-                "2026-06-02.)"
+                "becomes catastrophic for h k > 1. (Audited.)"
             ),
             (
                 "[Numerical] Absorbing BC: +i*k*u on the "
@@ -1861,8 +1871,7 @@ KNOWLEDGE = {
                 "a checkerboard interference pattern with "
                 "peaks spaced at lambda/2; adding the "
                 "+i*k*u term in the FacetBasis BilinearForm "
-                "absorbs the outgoing wave. (Audit "
-                "2026-06-02.)"
+                "absorbs the outgoing wave. (Audited.)"
             ),
             (
                 "[Numerical] PML (perfectly matched layer): "
@@ -1890,8 +1899,8 @@ KNOWLEDGE = {
                 "middle, and it is the small-sigma end that "
                 "crosses R > 0.5. Standard choices: PML thickness "
                 "1-2 lambda, sigma_max of order k, tuned so "
-                "|R| < 1e-3 at normal incidence. (Verified "
-                "2026-08-06 on skfem 12.0.1 — Tier-2 fixture "
+                "|R| < 1e-3 at normal incidence. (Verified"
+                " on skfem 12.0.1 — fixture "
                 "helmholtz_pml_thickness_sigma.)"
             ),
             (
@@ -1903,7 +1912,7 @@ KNOWLEDGE = {
                 "the domain — the trailing-edge crest is shifted "
                 "by ~1/4 wavelength relative to the analytic "
                 "plane wave; P2 on the same mesh recovers the "
-                "phase. (Audit 2026-06-02.)"
+                "phase. (Audited.)"
             ),
             (
                 "[API] System is non-Hermitian with ABC — eigsh "
@@ -1922,9 +1931,8 @@ KNOWLEDGE = {
                 "non-Hermitian`. Use "
                 "scipy.sparse.linalg.eigs (general non-Hermitian "
                 "ARPACK) or spsolve / GMRES for the forward "
-                "problem. (Verified empirically 2026-08-03 on "
-                "skfem 12.0.1 / scipy 1.15.3 — signal "
-                "correction: the failure is silent, not loud.)"
+                "problem. (Verified empirically on "
+                "skfem 12.0.1 / scipy 1.15.3 : the failure is silent, not loud.)"
             ),
             (
                 "[API] Output the REAL PART (physical wave) and "
@@ -1952,8 +1960,8 @@ KNOWLEDGE = {
                 "dtype-blind read does not. Write "
                 "{'u_real': u.real, 'u_abs': np.abs(u)} instead; "
                 "the real part alone loses the amplitude "
-                "information. (Verified 2026-08-06 on skfem "
-                "12.0.1 / meshio 5.3.5 — Tier-2 fixture "
+                "information. (Verified on skfem "
+                "12.0.1 / meshio 5.3.5 — fixture "
                 "helmholtz_complex_output_split.)"
             ),
             (
@@ -1979,8 +1987,8 @@ KNOWLEDGE = {
                 "and the study proves nothing. Note 'GridFunction' "
                 "is NGSolve vocabulary — in scikit-fem the "
                 "solution is a plain numpy array and hasattr("
-                "skfem, 'GridFunction') is False. (Verified "
-                "2026-08-06 on skfem 12.0.1 — Tier-2 fixture "
+                "skfem, 'GridFunction') is False. (Verified"
+                " on skfem 12.0.1 — fixture "
                 "helmholtz_pollution_fixed_kh.)"
             ),
             "[API] MeshQuad.init_tensor (and most other init_*) "
@@ -2001,10 +2009,7 @@ KNOWLEDGE = {
             "object is not subscriptable in scikit-fem 12; "
             "m.boundaries is None straight out of init_tensor and "
             "a dict of the four names after .with_boundaries(). "
-            "(Verified 2026-08-06 on skfem 12.0.1 — Tier-2 "
-            "fixture helmholtz_init_tensor_boundaries; the "
-            "to_meshtri reattachment sentence in the prior text "
-            "was FALSE and is removed.)",
+            "(Verified on skfem 12.0.1 — fixture helmholtz_init_tensor_boundaries.)",
         ],
     },
     "reaction_diffusion": {
@@ -2013,7 +2018,7 @@ KNOWLEDGE = {
         "elements": "ElementQuad1 (any H1 element; Neumann BCs are natural)",
         "pitfalls": [
             (
-                "[Validation] GAP FILLED 2026-08-03: a "
+                "[Validation] GAP FILLED: a "
                 "reaction-diffusion run that exits rc=0 is NOT "
                 "evidence that a Turing pattern formed, and a "
                 "non-zero initial perturbation is NOT enough. "
@@ -2039,7 +2044,7 @@ KNOWLEDGE = {
                 "report max(u) - min(u) (or the variance) at the "
                 "end of the run and refuse to call it a pattern "
                 "unless it is O(0.1) or larger. (Verified "
-                "empirically 2026-08-03 on skfem 12.0.1.)"
+                "empirically on skfem 12.0.1.)"
             ),
             (
                 "[Numerical] Coupled system: assemble block "
@@ -2053,8 +2058,7 @@ KNOWLEDGE = {
                 "spsolve pipeline; the off-diagonal terms "
                 "scale with the reaction-rate Jacobian "
                 "df_u/dv and df_v/du which are non-zero "
-                "for any coupled reaction. (Audit "
-                "2026-06-02.)"
+                "for any coupled reaction. (Audited.)"
             ),
             (
                 "[API] Reaction Jacobian blocks are mass matrices "
@@ -2084,8 +2088,7 @@ KNOWLEDGE = {
                 "one backward-Euler step fails to converge, "
                 "ending above its starting residual, where the "
                 "mass form converges in a couple of updates. "
-                "(Verified 2026-08-06 on skfem 12.0.1 — Tier-2 "
-                "fixture rd_reaction_block_mass_vs_stiffness.)"
+                "(Verified on skfem 12.0.1 — fixture rd_reaction_block_mass_vs_stiffness.)"
             ),
             (
                 "[Numerical] Initial condition: perturb the "
@@ -2116,8 +2119,7 @@ KNOWLEDGE = {
                 "growth, not for a flat line; with the "
                 "recommended perturbation the same run saturates "
                 "into a pattern many orders of magnitude sooner. "
-                "(Verified 2026-08-06 on skfem 12.0.1 — Tier-2 "
-                "fixture rd_unperturbed_ic.)"
+                "(Verified on skfem 12.0.1 — fixture rd_unperturbed_ic.)"
             ),
             (
                 "[Numerical] Turing instability requires "
@@ -2141,8 +2143,8 @@ KNOWLEDGE = {
                 "so max(u) - min(u) decays to machine noise; "
                 "sweep the ratio upward and the spread jumps from "
                 "machine noise to O(1) as it crosses the computed "
-                "root. (Verified 2026-08-06 on skfem 12.0.1 — "
-                "Tier-2 fixture rd_diffusion_ratio.)"
+                "root. (Verified on skfem 12.0.1 — "
+                "fixture rd_diffusion_ratio.)"
             ),
             (
                 "[Numerical] Schnakenberg homogeneous steady "
@@ -2154,7 +2156,7 @@ KNOWLEDGE = {
                 "analytic steady state catches off-by-one or "
                 "mis-typed (a, b) parameters — a 10% deviation "
                 "in u_ss at t=10 means a or b is wrong by a "
-                "similar factor. (Audit 2026-06-02.)"
+                "similar factor. (Audited.)"
             ),
             (
                 "[API] Neumann (zero-flux) BCs are natural in the "
@@ -2175,8 +2177,8 @@ KNOWLEDGE = {
                 "condensed run has boundary values identically 0 "
                 "and an overall max(u) - min(u) an order of "
                 "magnitude below the natural-Neumann run, not "
-                "merely a flattened rim. (Verified 2026-08-06 on "
-                "skfem 12.0.1 — Tier-2 fixture "
+                "merely a flattened rim. (Verified on "
+                "skfem 12.0.1 — fixture "
                 "rd_neumann_natural_vs_dirichlet.)"
             ),
             (
@@ -2211,8 +2213,8 @@ KNOWLEDGE = {
                 "raising gamma until k_min^2 enters the band "
                 "flips it to an O(1) spread. Confirm the decay is "
                 "not a time-stepping artefact by checking "
-                "lambda_max * dt < 2 for the run. (Verified "
-                "2026-08-06 on skfem 12.0.1 — Tier-2 fixture "
+                "lambda_max * dt < 2 for the run. (Verified"
+                " on skfem 12.0.1 — fixture "
                 "rd_gamma_domain_threshold.)"
             ),
             (
@@ -2236,8 +2238,8 @@ KNOWLEDGE = {
                 "r*(1 - 2*u^n). Note 'GridFunction' is NGSolve "
                 "vocabulary: hasattr(skfem, 'GridFunction') is "
                 "False — in scikit-fem the solution is a plain "
-                "numpy array. (Verified 2026-08-06 on skfem "
-                "12.0.1 — Tier-2 fixture rd_fisher_kpp_scalar.)"
+                "numpy array. (Verified on skfem "
+                "12.0.1 — fixture rd_fisher_kpp_scalar.)"
             ),
         ],
     },

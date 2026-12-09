@@ -173,10 +173,11 @@ def two_sided_jumps(side_a, side_b, coord_tol: float = 1e-6):
     # speaks only where a whole channel is dead across the pair.
     #
     # NOT THE SAME QUESTION AS "did this side export anything". A Dirichlet side
-    # legitimately holds the seam at zero and exports a real recovered flux -- so
-    # a check reading ONE side's exports.json must leave values-zero-and-flux-real
-    # alone. This reads BOTH sides' interface files for a level and asks whether a
-    # whole channel is dead across the pair, which is a different condition.
+    # legitimately holds the seam at zero and exports a real recovered flux, and
+    # correct cells do exactly that -- so a check reading ONE side's exports.json
+    # must leave values-zero-and-flux-real alone. This reads BOTH sides' interface
+    # files for a level and asks whether a whole channel is dead across the pair,
+    # which is a different condition and occurs in no correct cell here.
     _ROUNDOFF = 1e-14
     su, sq = _rms(scale_u), _rms(scale_q)
     dead = [name for name, scale in (("value", su), ("flux", sq))
@@ -231,111 +232,6 @@ def recover_flux_from_field(field_pts, field_vals, iface_pts, k_normal,
             d012 = (d12 - d01) / (x2 - x0)
             dv = d01 + d012 * (2 * iface_coord - x0 - x1)
             est.append(-k_normal * dv * outward_sign)
-        out.append(tuple(est))
-    return out
-
-
-def _lagrange3(xs, ys, x: float) -> float:
-    """Three-point Lagrange value at x. The nodes need not be equispaced."""
-    tot = 0.0
-    for i in range(3):
-        term = ys[i]
-        for j in range(3):
-            if i != j:
-                term *= (x - xs[j]) / (xs[i] - xs[j])
-        tot += term
-    return tot
-
-
-def _interp_tangential(column: dict, target: tuple, ncomp: int):
-    """Value at an arbitrary tangential point inside one normal column.
-
-    ``column`` maps a tangential key (tuple of the non-normal coordinates) to a
-    value tuple.  Interpolation is tensor-product three-point Lagrange, applied
-    one tangential axis at a time, so it works in 2-D (one tangential axis) and
-    3-D (two) without special-casing either.
-    """
-    if not column:
-        return None
-    if not target:                                  # nothing left to reduce
-        return next(iter(column.values()))
-    axis_vals = sorted({k[0] for k in column})
-    if len(axis_vals) < 3:
-        return None
-    near = sorted(axis_vals, key=lambda a: abs(a - target[0]))[:3]
-    near.sort()
-    sub = []
-    for a in near:
-        red = {k[1:]: v for k, v in column.items() if k[0] == a}
-        got = _interp_tangential(red, target[1:], ncomp)
-        if got is None:
-            return None
-        sub.append(got)
-    return tuple(_lagrange3(near, [s[c] for s in sub], target[0])
-                 for c in range(ncomp))
-
-
-def recover_normal_derivative(field_pts, field_vals, iface_pts,
-                              normal_axis: int, iface_coord: float,
-                              outward_sign: float):
-    """``-du/dn`` at the interface probes, from the agent's own FIELD file.
-
-    WHY THIS EXISTS AND `recover_flux_from_field` DOES NOT SUFFICE. That
-    function keys the field columns on the EXACT tangential coordinate of each
-    interface probe, so it only works when the interface probes sit on the
-    field grid's tangential lines.  They do not, and by construction: measured
-    on a recorded coupled submission, the field grid is a midpoint rule on the
-    subdomain box while the interface probes are a midpoint rule on a
-    sub-interval of the interface at twice the density — **no interface probe
-    shares a tangential coordinate with the field grid.**  So the recovery returned
-    ``None`` for every point of every coupled submission ever graded, and the
-    consistency check downstream could only ever answer NOT_ASSESSED.
-
-    That is the sixth time in this campaign a mechanism was built, documented
-    with measured numbers, and could not reach the case it was built for.  It
-    is also the real reason issue #78 sat open behind "needs a key-schema
-    field": the blocker was geometric, not schematic.
-
-    METHOD. The field probes form a tensor grid, so for each of the three
-    normal columns nearest the interface the value at the probe's tangential
-    position is obtained by three-point Lagrange interpolation (error
-    ``O(h_t^3)``), and the normal derivative at the interface is then the
-    derivative of the quadratic through those three columns (``O(h_n^2)``,
-    one-sided).  Ample for its purpose, which is catching an ``O(1)``
-    invention, and far short of grading an order.
-
-    Returns one value per interface point: ``-du/dn`` in the OUTWARD direction
-    of this subdomain, or ``None`` where three columns were not available.
-    """
-    if not field_pts or not iface_pts:
-        return [None] * len(iface_pts)
-    ncomp = len(field_vals[0])
-    cols: dict = {}
-    for p, v in zip(field_pts, field_vals):
-        n = round(p[normal_axis], 9)
-        t = tuple(round(c, 9) for i, c in enumerate(p) if i != normal_axis)
-        cols.setdefault(n, {})[t] = v
-    normals = sorted(cols)
-    if len(normals) < 3:
-        return [None] * len(iface_pts)
-    near = sorted(normals, key=lambda a: abs(a - iface_coord))[:3]
-    near.sort()
-    out = []
-    for p in iface_pts:
-        t = tuple(round(c, 9) for i, c in enumerate(p) if i != normal_axis)
-        vals = [_interp_tangential(cols[a], t, ncomp) for a in near]
-        if any(v is None for v in vals):
-            out.append(None)
-            continue
-        est = []
-        for c in range(ncomp):
-            y0, y1, y2 = (v[c] for v in vals)
-            x0, x1, x2 = near
-            d01 = (y1 - y0) / (x1 - x0)
-            d12 = (y2 - y1) / (x2 - x1)
-            d012 = (d12 - d01) / (x2 - x0)
-            dv = d01 + d012 * (2 * iface_coord - x0 - x1)
-            est.append(-dv * outward_sign)          # = -du/dn, coefficient-free
         out.append(tuple(est))
     return out
 
@@ -538,88 +434,6 @@ def flux_ratio_consistency(reported, dudn, spread_tol: float = 0.30,
         verdict, detail = "NOT_ASSESSED", _not_assessed_detail(per_comp)
     return {"verdict": verdict, "detail": detail, "per_component": per_comp,
             "spread_tolerance": spread_tol}
-
-
-def flux_multiple_consistency(reported, dudn, rtol: float = 0.30,
-                              floor_frac: float = 0.05, components=None):
-    """Is the reported flux a CONSTANT multiple of the field's normal derivative?
-
-    Read as the best constant multiple, ``k = sum(q g) / sum(g g)`` over the
-    interface points, and how far the flux lies from it: ``misfit = |q - k g| /
-    |q|`` (root mean square). Same verdicts as :func:`flux_ratio_consistency`:
-    CONSISTENT (misfit within ``rtol``, ``k > 0``), SIGN_CONVENTION (a clean
-    multiple with ``k < 0``), INCONSISTENT, NOT_ASSESSED.
-
-    WHY NOT THE SPREAD OF q / g. The ratio is ill-conditioned wherever the normal
-    derivative passes through zero and next to a corner of the interface, where
-    a one-sided difference is least accurate. Measured on right fields read leg by
-    leg across a bent interface: the 10-90 % spread of q / g read 130 % -> 204 %
-    -> 43 % over three levels, while the misfit of the best constant multiple read
-    36 % -> 28 % -> 11 %; on a straight one 31 % -> 12 % -> 8 % against 12 % -> 5 %
-    -> 3 %. Each point weighs by its own gradient, so a point where both pass
-    through zero moves nothing. A scaled flux keeps a small misfit: its ``k`` is
-    what shows it, against the stated coefficient.
-    """
-    pairs = [(r, g) for r, g in zip(reported, dudn) if g is not None]
-    if not pairs:
-        return {"verdict": "NOT_ASSESSED",
-                "detail": "the field could not be interpolated to the "
-                          "interface probes (fewer than three probe columns, "
-                          "or the field probes are not a tensor grid)"}
-    ncomp = min(len(pairs[0][0]), len(pairs[0][1]))
-    want = ([c for c in components if 0 <= c < ncomp] if components is not None
-            else list(range(ncomp)))
-    per_comp = []
-    for c in want:
-        _nf = _nonfinite_note(pairs, c)
-        if _nf:
-            per_comp.append(_nf)
-            continue
-        q = [float(r[c]) for r, _g in pairs]
-        g = [float(d[c]) for _r, d in pairs]
-        qq, gg = sum(v * v for v in q), sum(v * v for v in g)
-        if qq <= 0.0:
-            per_comp.append({"component": c, "verdict": "NOT_ASSESSED",
-                             "detail": "the reported flux is identically zero, so there is "
-                                       "no profile to compare with the field"})
-            continue
-        grms = math.sqrt(gg / len(g))
-        if gg <= 0.0 or sum(1 for v in g if abs(v) >= floor_frac * grms) < 3:
-            per_comp.append({"component": c, "verdict": "NOT_ASSESSED",
-                             "detail": ("the submitted field is flat at the interface: its "
-                                        "normal derivative is identically zero" if gg <= 0.0 else
-                                        "fewer than three interface points carry a normal "
-                                        "derivative above 5% of its own RMS")})
-            continue
-        k = sum(a * b for a, b in zip(q, g)) / gg
-        misfit = math.sqrt(sum((a - k * b) ** 2 for a, b in zip(q, g)) / qq)
-        per_comp.append({"component": c, "implied_coefficient": k, "misfit": misfit,
-                         "n_points": len(q),
-                         "verdict": ("INCONSISTENT" if misfit > rtol else
-                                     "SIGN_CONVENTION" if k < 0 else "CONSISTENT")})
-    bad = [d for d in per_comp if d["verdict"] == "INCONSISTENT"]
-    flipped = [d for d in per_comp if d["verdict"] == "SIGN_CONVENTION"]
-    ok = [d for d in per_comp if d["verdict"] == "CONSISTENT"]
-    if bad:
-        verdict, detail = "INCONSISTENT", (
-            "the reported interface flux is not a constant multiple of the normal "
-            "derivative of the submitted field: it differs from the best such multiple by "
-            + ", ".join(f"{d['misfit']:.0%} (component {d['component']})" for d in bad))
-    elif flipped:
-        verdict, detail = "SIGN_CONVENTION", (
-            "the reported flux is a constant multiple of the field's normal derivative, "
-            "with the OPPOSITE sign on component(s) "
-            + ", ".join(str(d["component"]) for d in flipped)
-            + ": the outward-normal convention the task states was not followed")
-    elif ok:
-        verdict, detail = "CONSISTENT", (
-            "the reported flux is the submitted field's normal derivative times a "
-            "constant, as it must be: implied coefficient "
-            + ", ".join(f"{d['implied_coefficient']:.4g} (misfit {d['misfit']:.1%})" for d in ok))
-    else:
-        verdict, detail = "NOT_ASSESSED", _not_assessed_detail(per_comp)
-    return {"verdict": verdict, "detail": detail, "per_component": per_comp,
-            "misfit_tolerance": rtol}
 
 
 def flux_consistency(reported, recovered, rtol: float = 0.25):

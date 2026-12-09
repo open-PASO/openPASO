@@ -78,6 +78,8 @@ def main() -> int:
             shutil.rmtree(w)
         w.mkdir(parents=True)
         shutil.copy(src, w / Path(src).name)
+        if (Path(src).parent / "config.json").is_file():      # the participant's declarations: its interface, its
+            shutil.copy(Path(src).parent / "config.json", w / "config.json")   # element (none declared: the n = 1 case)
 
     calls = [0]
 
@@ -91,9 +93,14 @@ def main() -> int:
     def G(y):
         calls[0] += 1
         y = np.asarray(y, float).reshape(shape)
+        # B's field as B exports it: its points, the cells it declares on them (node index lists in VTK order), their
+        # degree and dimension, its values y. A reads B's own field from these, as it does in the coupling.
         payload = {B_NAME: {"field_name": eb["field_name"],
                             "n_points": int(len(coords)),
                             "coordinates": coords.tolist(),
+                            "cells": eb["cells"],
+                            "degree": eb["degree"],
+                            "cell_dim": eb["cell_dim"],
                             "values": y.tolist()}}
         a = _run(wa, A_CMD, payload)
         b = _run(wb, B_CMD, {A_NAME: a})
@@ -108,24 +115,32 @@ def main() -> int:
                 options={"fatol": FTOL, "disp": False, "maxiter": MAXITER,
                          "jac_options": {"rdiff": RDIFF}})
     y = sol.x.reshape(shape)
-    res = float(np.linalg.norm(R(sol.x)))
+    r = R(sol.x)
+    res = float(np.linalg.norm(r))
     rel = res / max(float(np.linalg.norm(y)), 1e-300)
+    # THE METHOD'S OWN TEST: the solver stops when the largest entry of R is at most FTOL, the tolerance stated
+    # above; the state handed back is judged by that same test, and by nothing else
+    res_max = float(np.max(np.abs(r))) if r.size else 0.0
+    reached = bool(sol.success) and res_max <= FTOL
 
     Path("monolithic.json").write_text(json.dumps({
         "field_name": eb["field_name"],
         "n_points": int(len(coords)),
         "coordinates": coords.tolist(),
+        "cells": eb["cells"],            # B's declared cells, degree and dimension: the field y lives on them
+        "degree": eb["degree"],
+        "cell_dim": eb["cell_dim"],
         "values": y.tolist(),
         "meta": {"method": "Newton-Krylov on the coupled interface residual",
                  "success": bool(sol.success), "message": str(sol.message),
-                 "evaluations": int(calls[0]),
+                 "evaluations": int(calls[0]), "fatol": FTOL, "residual_max": res_max,
                  "residual_norm": res, "residual_relative": rel},
     }, indent=2))
     print(f"[reference] success={sol.success} evals={calls[0]} "
-          f"|R|={res:.3e} rel={rel:.3e}", flush=True)
-    # A reference that did not reach its own root is not a reference. Exit
-    # non-zero so `couple` reports NOT CHECKED rather than comparing against it.
-    return 0 if (sol.success and rel < 1e-6) else 1
+          f"max|R|={res_max:.3e} (FTOL {FTOL:.1e}) |R|={res:.3e} rel={rel:.3e}", flush=True)
+    # A reference that did not reach its own root, by its own stated test (max |R| <= FTOL), is not a reference.
+    # Exit non-zero so `couple` reports NOT CHECKED rather than comparing against it.
+    return 0 if reached else 1
 
 
 if __name__ == "__main__":

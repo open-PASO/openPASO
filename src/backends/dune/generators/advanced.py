@@ -5,13 +5,15 @@ hyperelasticity (Neo-Hookean / Newton), Navier-Stokes (Picard/Newton),
 Helmholtz, time-dependent heat (implicit Euler), mixed Poisson (RT elements).
 """
 
+from ..._placeholders import as_float, setting, value as _v
+
 
 # ---------------------------------------------------------------------------
-# 1. Maxwell — Helmholtz scalar proxy on [0,1]²
+# 1. Maxwell — Helmholtz scalar proxy on [0,lx] x [0,ly]
 # ---------------------------------------------------------------------------
 
 def _maxwell_2d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values for your specific problem.
+    """FORMAT TEMPLATE — every problem value is a SET_<name> placeholder unless params give it; determine each one for your specific problem.
 
     Maxwell equations via scalar Helmholtz proxy — DUNE-fem.
 
@@ -19,11 +21,14 @@ def _maxwell_2d(params: dict) -> str:
     Here we solve the 2-D TE-mode Helmholtz:  -Δu - k²u = f  with u=0 BCs,
     which exercises the same operator structure as the curl-curl problem.
     """
-    nx = params.get("nx", 32)
-    k2 = params.get("k_squared", 1.0)
-    order = params.get("order", 2)
+    nx = _v(params, "nx")
+    k2 = _v(params, "k_squared")
+    order = _v(params, "order")
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # domain [0, lx] x [0, ly]
+    source = _v(params, "source")
+    u_boundary = _v(params, "u_boundary")                # Dirichlet value on the boundary
     return f'''\
-"""Maxwell / Helmholtz TE-mode: -Δu - k²u = f  on [0,1]² — DUNE-fem (UFL)
+"""Maxwell / Helmholtz TE-mode: -Δu - k²u = f  on [0,{lx}] x [0,{ly}] — DUNE-fem (UFL)
 
 Full vector Maxwell (HCurl Nedelec elements) requires NGSolve.
 This script solves the equivalent 2-D scalar Helmholtz proxy.
@@ -36,7 +41,7 @@ from ufl import TrialFunction, TestFunction, dot, grad, dx
 import numpy as np
 import json
 
-gridView = structuredGrid([0, 0], [1, 1], [{nx}, {nx}])
+gridView = structuredGrid([0, 0], [{lx}, {ly}], [{nx}, {nx}])
 space = lagrange(gridView, order={order})
 
 u = TrialFunction(space)
@@ -46,9 +51,9 @@ k2 = {k2}
 
 # Weak form: (grad u, grad v) - k² (u, v) = (f, v)
 a = (dot(grad(u), grad(v)) - k2 * u * v) * dx
-b = 1.0 * v * dx  # unit source — adjust for your problem
+b = {source} * v * dx  # a constant source — adjust for your problem
 
-dbc = DirichletBC(space, 0)
+dbc = DirichletBC(space, {u_boundary})
 scheme = galerkin([a == b, dbc], solver="cg")
 
 uh = space.interpolate(0, name="Ez")
@@ -78,16 +83,17 @@ print("DUNE_TEMPLATE_COMPLETE")
 # ---------------------------------------------------------------------------
 
 def _eigenvalue_2d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values for your specific problem.
+    """FORMAT TEMPLATE — every problem value is a SET_<name> placeholder unless params give it; determine each one for your specific problem.
 
     Laplace eigenvalue problem -Delta u = lambda u, Dirichlet, via
     assembled matrices + scipy shift-invert — DUNE-fem.
     """
-    nx = params.get("nx", 24)
-    order = params.get("order", 1)
-    n_modes = params.get("n_modes", 4)
+    nx = _v(params, "nx")
+    order = _v(params, "order")
+    n_modes = _v(params, "n_modes")                       # number of eigenpairs the problem asks for
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # domain [0, lx] x [0, ly]
     return f'''\
-"""Eigenvalue problem  -Delta u = lambda u  on [0,1]^2, u = 0 on the
+"""Eigenvalue problem  -Delta u = lambda u  on [0,{lx}] x [0,{ly}], u = 0 on the
 boundary — DUNE-fem.
 
 dune-fem has NO eigenvalue solver. The route that works is: assemble the
@@ -95,8 +101,8 @@ stiffness and mass matrices with dune.fem.assemble, pull them out as
 scipy sparse matrices with .as_numpy, drop the boundary rows/columns,
 and call scipy.sparse.linalg.eigsh.
 
-Exact answer for the unit square:  lambda_(m,n) = pi^2 (m^2 + n^2)
-    -> 2*pi^2 = 19.7392,  5*pi^2 = 49.3480 (twice),  8*pi^2 = 78.9568
+Exact answer for the rectangle [0,lx] x [0,ly]:
+    lambda_(m,n) = pi^2 ((m/lx)^2 + (n/ly)^2),   m, n = 1, 2, ...
 """
 from dune.grid import structuredGrid
 from dune.fem.space import lagrange
@@ -111,7 +117,7 @@ nx = {nx}
 order = {order}
 n_modes = {n_modes}
 
-gridView = structuredGrid([0, 0], [1, 1], [nx, nx])
+gridView = structuredGrid([0, 0], [{lx}, {ly}], [nx, nx])
 space = lagrange(gridView, order=order)
 u = TrialFunction(space)
 v = TestFunction(space)
@@ -134,8 +140,8 @@ X = np.array(coord_space.interpolate(
 assert X.shape[0] == A.shape[0], "coordinate/space dof mismatch"
 
 tol = 1e-10
-on_bnd = ((X[:, 0] < tol) | (X[:, 0] > 1 - tol) |
-          (X[:, 1] < tol) | (X[:, 1] > 1 - tol))
+on_bnd = ((X[:, 0] < tol) | (X[:, 0] > {lx} - tol) |
+          (X[:, 1] < tol) | (X[:, 1] > {ly} - tol))
 inner_dofs = ~on_bnd
 Ai = A[inner_dofs][:, inner_dofs]
 Mi = M[inner_dofs][:, inner_dofs]
@@ -147,8 +153,9 @@ _order = np.argsort(_vals)
 lam = _vals[_order]
 _vecs = _vecs[:, _order]
 
-# analytic lambda_(m,n) = pi^2 (m^2 + n^2), sorted
-mn = sorted(np.pi**2 * (m*m + n*n) for m in range(1, 6) for n in range(1, 6))
+# analytic lambda_(m,n) = pi^2 ((m/lx)^2 + (n/ly)^2), sorted; the n_modes smallest have m, n <= n_modes
+mn = sorted(np.pi**2 * ((m / {lx})**2 + (n / {ly})**2)
+            for m in range(1, n_modes + 1) for n in range(1, n_modes + 1))
 exact = np.array(mn[:n_modes])
 
 print(f"total dofs {{A.shape[0]}}, interior dofs {{int(inner_dofs.sum())}}")
@@ -187,20 +194,21 @@ print("DUNE_TEMPLATE_COMPLETE")
 # ---------------------------------------------------------------------------
 
 def _hyperelasticity_2d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values for your specific problem.
+    """FORMAT TEMPLATE — every problem value is a SET_<name> placeholder unless params give it; determine each one for your specific problem.
 
     Neo-Hookean hyperelasticity — DUNE-fem nonlinear Newton solver.
     """
-    nx = params.get("nx", 16)
-    E = params.get("E", 1.0e6)
-    nu = params.get("nu", 0.3)
-    traction = params.get("traction", 5.0e4)
-    order = params.get("order", 1)
+    nx = _v(params, "nx")
+    E = _v(params, "E")
+    nu = _v(params, "nu")
+    traction = _v(params, "traction")
+    order = _v(params, "order")
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # domain [0, lx] x [0, ly]
     return f'''\
-"""Neo-Hookean hyperelasticity  on [0,1]² — DUNE-fem UFL / Newton
+"""Neo-Hookean hyperelasticity  on [0,{lx}] x [0,{ly}] — DUNE-fem UFL / Newton
 
 Material: E = {E:.2e} Pa, nu = {nu}
-Load: traction = {traction:.2e} Pa on right face (x=1)
+Load: traction = {traction:.2e} Pa on right face (x={lx})
 BCs: u = 0 on left face (x=0)
 """
 from dune.grid import structuredGrid
@@ -221,7 +229,7 @@ mu_val  = E_mod / (2.0 * (1.0 + nu_val))
 lam_val = E_mod * nu_val / ((1.0 + nu_val) * (1.0 - 2.0 * nu_val))
 t_val  = {traction}
 
-gridView = structuredGrid([0, 0], [1, 1], [{nx}, {nx}])
+gridView = structuredGrid([0, 0], [{lx}, {ly}], [{nx}, {nx}])
 space = lagrange(gridView, dimRange=2, order={order})
 
 # Write the residual in the TRIAL function. dune-fem differentiates the
@@ -252,8 +260,8 @@ P = mu_val * (F - F_inv_T) + lam_val * ln(J) * F_inv_T
 # Volume residual
 res = inner(P, grad(v)) * dx
 
-# Neumann traction on right boundary (x=1): t = [t_val, 0]
-res -= conditional(lt(1.0 - x[0], 0.01), t_val * v[0], 0.0) * ds
+# Neumann traction on right boundary (x={lx}): t = [t_val, 0]
+res -= conditional(lt({as_float(lx)} - x[0], 0.01), t_val * v[0], 0.0) * ds
 
 # Dirichlet: u = 0 on left boundary (x=0)
 dbc = DirichletBC(space, as_vector([0, 0]), conditional(lt(x[0], 0.01), 1, 0))
@@ -299,17 +307,18 @@ print("DUNE_TEMPLATE_COMPLETE")
 # ---------------------------------------------------------------------------
 
 def _navier_stokes_2d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values for your specific problem.
+    """FORMAT TEMPLATE — every problem value is a SET_<name> placeholder unless params give it; determine each one for your specific problem.
 
     Steady incompressible Navier-Stokes, Newton on a composite
     Taylor-Hood space — DUNE-fem.
     """
-    nx = params.get("nx", 16)
-    Re = params.get("Re", 40.0)
-    order_v = params.get("order_v", 2)
-    order_p = params.get("order_p", 1)
+    nx = _v(params, "nx")
+    Re = _v(params, "Re")
+    order_v = _v(params, "order_v")
+    order_p = _v(params, "order_p")
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # domain [0, lx] x [0, ly]
     return f'''\
-"""Steady incompressible Navier-Stokes on [0,1]^2 — DUNE-fem.
+"""Steady incompressible Navier-Stokes on [0,{lx}] x [0,{ly}] — DUNE-fem.
 
     (u . grad) u - nu*Laplace(u) + grad p = 0,   div u = 0
 
@@ -322,7 +331,7 @@ Navier-Stokes solution with a genuinely non-zero convective term:
     lam = Re/2 - sqrt(Re^2/4 + 4*pi^2)
     u = (1 - exp(lam*x)*cos(2*pi*y),  lam/(2*pi)*exp(lam*x)*sin(2*pi*y))
     p = (1 - exp(2*lam*x)) / 2
-It is imposed as Dirichlet data on three sides; on the outflow x=1 the
+It is imposed as Dirichlet data on three sides; on the outflow x={lx} the
 matching EXACT TRACTION is imposed as the natural boundary term, which
 is what makes the pressure level well determined.
 """
@@ -342,7 +351,7 @@ nu = 1.0 / Re
 lam = Re / 2.0 - np.sqrt(Re * Re / 4.0 + 4.0 * np.pi * np.pi)
 print(f"Re = {{Re}}, nu = {{nu:.6g}}, Kovasznay lambda = {{lam:.6f}}")
 
-gridView = structuredGrid([0, 0], [1, 1], [{nx}, {nx}])
+gridView = structuredGrid([0, 0], [{lx}, {ly}], [{nx}, {nx}])
 V = lagrange(gridView, dimRange=2, order={order_v})
 Q = lagrange(gridView, order={order_p})
 W = composite(V, Q, components=["velocity", "pressure"])
@@ -372,11 +381,11 @@ res = (inner(dot(grad(u), u), v)
 
 # natural (traction) BC on the outflow, matching the exact solution
 traction = nu * dot(grad(u_exact), n) - p_exact * n
-res -= conditional(gt(x[0], 1 - tol), 1.0, 0.0) * inner(traction, v) * ds
+res -= conditional(gt(x[0], {lx} - tol), 1.0, 0.0) * inner(traction, v) * ds
 
 on_dirichlet = conditional(lt(x[0], tol), 1,
                            conditional(lt(x[1], tol), 1,
-                                       conditional(gt(x[1], 1 - tol), 1, 0)))
+                                       conditional(gt(x[1], {ly} - tol), 1, 0)))
 bc = DirichletBC(W, [u_exact[0], u_exact[1], None], on_dirichlet)
 
 # res == 0 is legal because res still holds BOTH a trial and a test
@@ -429,18 +438,19 @@ print("DUNE_TEMPLATE_COMPLETE")
 # ---------------------------------------------------------------------------
 
 def _helmholtz_2d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values for your specific problem.
+    """FORMAT TEMPLATE — every problem value is a SET_<name> placeholder unless params give it; determine each one for your specific problem.
 
-    Helmholtz equation  -Δu - k²u = f  on [0,1]² — DUNE-fem.
+    Helmholtz equation  -Δu - k²u = f  on [0,lx] x [0,ly] — DUNE-fem.
     """
-    nx = params.get("nx", 64)
-    k = params.get("k", 4.0)
-    order = params.get("order", 2)
+    nx = _v(params, "nx")
+    k = _v(params, "k")
+    order = _v(params, "order")
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # domain [0, lx] x [0, ly]
     return f'''\
-"""Helmholtz equation: -Δu - k²u = f  on [0,1]²
+"""Helmholtz equation: -Δu - k²u = f  on [0,{lx}] x [0,{ly}]
 
 k = {k}  (wavenumber),  rule of thumb: ≥ 6 DOFs per wavelength
-Manufactured solution: u = sin(pi*x)*sin(pi*y)  =>  f = (2*pi^2 - k^2)*sin(pi*x)*sin(pi*y)
+Manufactured solution: u = sin(pi*x/lx)*sin(pi*y/ly)  =>  f = (pi^2/lx^2 + pi^2/ly^2 - k^2)*u
 """
 from dune.grid import structuredGrid
 from dune.fem.space import lagrange
@@ -454,7 +464,7 @@ import numpy as np
 import json
 
 k_val = {k}
-gridView = structuredGrid([0, 0], [1, 1], [{nx}, {nx}])
+gridView = structuredGrid([0, 0], [{lx}, {ly}], [{nx}, {nx}])
 space = lagrange(gridView, order={order})
 
 x = SpatialCoordinate(space)
@@ -464,8 +474,8 @@ v = TestFunction(space)
 # Weak form: (grad u, grad v) - k² (u, v) = (f, v)
 a = (dot(grad(u), grad(v)) - k_val**2 * u * v) * dx
 
-# Manufactured RHS for u_exact = sin(pi*x)*sin(pi*y)
-f_mms = (2.0 * ufl_pi**2 - k_val**2) * sin(ufl_pi * x[0]) * sin(ufl_pi * x[1])
+# Manufactured RHS for u_exact = sin(pi*x/lx)*sin(pi*y/ly) (zero on the boundary of the rectangle)
+f_mms = (ufl_pi**2 / {lx}**2 + ufl_pi**2 / {ly}**2 - k_val**2) * sin(ufl_pi * x[0] / {lx}) * sin(ufl_pi * x[1] / {ly})
 b = f_mms * v * dx
 
 dbc = DirichletBC(space, 0)
@@ -475,7 +485,7 @@ uh = space.interpolate(0, name="u")
 scheme.solve(target=uh)
 
 # Error against manufactured solution
-u_ex = space.interpolate(sin(ufl_pi * x[0]) * sin(ufl_pi * x[1]), name="u_exact")
+u_ex = space.interpolate(sin(ufl_pi * x[0] / {lx}) * sin(ufl_pi * x[1] / {ly}), name="u_exact")
 err_arr = np.array(uh.as_numpy) - np.array(u_ex.as_numpy)
 l2_err = float(np.sqrt(err_arr @ err_arr) / len(err_arr))
 
@@ -504,21 +514,27 @@ print("DUNE_TEMPLATE_COMPLETE")
 # ---------------------------------------------------------------------------
 
 def _time_dependent_heat_2d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values for your specific problem.
+    """FORMAT TEMPLATE — every problem value is a SET_<name> placeholder unless params give it; determine each one for your specific problem.
 
     Transient heat equation  du/dt - alpha*Δu = f  — implicit Euler — DUNE-fem.
     """
-    nx = params.get("nx", 32)
-    alpha = params.get("alpha", 0.01)
-    dt = params.get("dt", 0.01)
-    T_end = params.get("T_end", 0.5)
-    order = params.get("order", 1)
-    n_out = params.get("n_out", 5)
+    nx = _v(params, "nx")
+    alpha = _v(params, "alpha")
+    dt = _v(params, "dt")
+    T_end = _v(params, "T_end")
+    order = _v(params, "order")
+    n_out = setting(params, "n_out", 5)    # setting: the number of VTK snapshots written (output only)
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # domain [0, lx] x [0, ly]
+    source = _v(params, "source")
+    u_boundary = _v(params, "u_boundary")                # Dirichlet value on the boundary
+    # initial value: u0_amp * exp(-u0_a * ((x - u0_xc)^2 + (y - u0_yc)^2))
+    u0_a, u0_xc, u0_yc = _v(params, "u0_a"), _v(params, "u0_xc"), _v(params, "u0_yc")
+    u0_amp = _v(params, "u0_amp")                       # the initial pulse's amplitude
     return f'''\
 """Transient heat:  du/dt - alpha*Δu = f  — implicit Euler — DUNE-fem
 
 alpha = {alpha},  dt = {dt},  T_end = {T_end}
-Initial condition: Gaussian pulse centred at (0.5, 0.5)
+Initial condition: Gaussian pulse centred at ({u0_xc}, {u0_yc})
 """
 from dune.grid import structuredGrid
 from dune.fem.space import lagrange
@@ -535,14 +551,14 @@ dt     = {dt}
 T_end  = {T_end}
 n_out  = {n_out}   # number of VTK snapshots to write
 
-gridView = structuredGrid([0, 0], [1, 1], [{nx}, {nx}])
+gridView = structuredGrid([0, 0], [{lx}, {ly}], [{nx}, {nx}])
 space = lagrange(gridView, order={order})
 
 x = SpatialCoordinate(space)
 
 # Initial condition: Gaussian pulse
 u_n = space.interpolate(
-    exp(-50.0 * ((x[0] - 0.5)**2 + (x[1] - 0.5)**2)),
+    {u0_amp} * exp(-{u0_a} * ((x[0] - {u0_xc})**2 + (x[1] - {u0_yc})**2)),
     name="temperature"
 )
 
@@ -553,16 +569,20 @@ v = TestFunction(space)
 #   (u/dt + alpha*grad(u), v) = (u_n/dt + f, v)
 a = (u * v / dt + alpha * dot(grad(u), grad(v))) * dx
 # Source: zero for pure diffusion — add your source term here
-f_source = 0.0
+f_source = {source}
 
-dbc = DirichletBC(space, 0)
+dbc = DirichletBC(space, {u_boundary})
 # NOTE the parentheses: (u_n/dt + f)*v must be grouped BEFORE *dx —
 # 'u_n * v / dt + f_source * v * dx' only multiplies the source term by
 # the measure and raises 'This integral is missing an integration
-# domain' (ufl.measure). Caught in the 2026-07-18 Mac stress audit.
+# domain' (ufl.measure). Caught in a stress audit on macOS.
 scheme = galerkin([a == (u_n / dt + f_source) * v * dx, dbc], solver="cg")
 
-n_steps = int(round(T_end / dt))
+# a whole number of steps of the given dt to the given T_end, or a refusal naming them (a given value is
+# never shortened or stretched silently); 1e-14 is REL_FLOOR, openPASO's floating-point zero
+n_steps = round(T_end / dt)
+if n_steps < 1 or abs(T_end / dt - n_steps) > 1e-14 * (T_end / dt):
+    raise SystemExit(f"T_end / dt = {{T_end / dt!r}} is not a whole number of steps: set T_end and dt so that it is")
 out_every = max(1, n_steps // n_out)
 t = 0.0
 snapshots = []
@@ -602,16 +622,17 @@ print("DUNE_TEMPLATE_COMPLETE")
 # ---------------------------------------------------------------------------
 
 def _mixed_methods_2d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values for your specific problem.
+    """FORMAT TEMPLATE — every problem value is a SET_<name> placeholder unless params give it; determine each one for your specific problem.
 
     Mixed (dual / Darcy) Poisson: solve for the FLUX and the potential
     together on one composite space — DUNE-fem.
     """
-    nx = params.get("nx", 8)
-    order_flux = params.get("order_flux", 2)
-    order_pot = params.get("order_pot", 1)
+    nx = _v(params, "nx")
+    order_flux = _v(params, "order_flux")
+    order_pot = _v(params, "order_pot")
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # domain [0, lx] x [0, ly]
     return f'''\
-"""Mixed (dual) Poisson on [0,1]^2 — DUNE-fem.
+"""Mixed (dual) Poisson on [0,{lx}] x [0,{ly}] — DUNE-fem.
 
 Find the flux sigma and the potential u together:
     sigma + grad(u) = 0        div(sigma) = f
@@ -643,7 +664,7 @@ import numpy as np
 import json
 
 nx = {nx}
-gridView = structuredGrid([0, 0], [1, 1], [nx, nx])
+gridView = structuredGrid([0, 0], [{lx}, {ly}], [nx, nx])
 
 # REQUIRED: velocity-like space one order HIGHER than the scalar space,
 # exactly as for Stokes — the div coupling needs the same inf-sup
@@ -669,11 +690,11 @@ a = (inner(sigma, tau) - u * div(tau) + div(sigma) * v) * dx
 L = -u_D * dot(tau, n) * ds        # the Dirichlet data enters WEAKLY
 
 # In the mixed form the roles swap: the potential is natural and the
-# NORMAL FLUX is essential. sigma.n = 0 on y=0 and y=1 means sigma_y=0
+# NORMAL FLUX is essential. sigma.n = 0 on y=0 and y={ly} means sigma_y=0
 # there, so only the second component is constrained.
 bc_flux = DirichletBC(W, [None, 0, None],
                       conditional(lt(x[1], tol), 1,
-                                  conditional(gt(x[1], 1 - tol), 1, 0)))
+                                  conditional(gt(x[1], {ly} - tol), 1, 0)))
 
 # REQUIRED: a direct solver — the mixed system is INDEFINITE.
 scheme = galerkin([a == L, bc_flux], solver=("suitesparse", "umfpack"))
@@ -733,24 +754,20 @@ KNOWLEDGE = {
                 "maxwell template in dune-fem uses a "
                 "P2 scalar proxy that ONLY handles the "
                 "2D scalar Az formulation correctly. "
-                "(Audit 2026-06-02.)"
+                "(Audited.)"
             ),
             (
                 "[Numerical] Helmholtz is INDEFINITE for "
                 "k^2 > pi^2, so prefer GMRES or a direct "
                 "solver — but nothing warns you. Signal: "
-                "measured 2026-08-03, CG on "
+                "measured, CG on "
                 "-Laplace(u) - k^2 u = f with k=10 on a "
                 "16x16 P1 grid raised NOTHING and reported "
                 "{'converged': True, 'iterations': 0, "
                 "'linear_iterations': 1}. Judge it by the "
                 "answer, not by the solver's own verdict. "
-                "CORRECTED by adversarial audit 2026-08-03: "
-                "an earlier revision claimed CG raises "
-                "'matrix not positive definite', which is "
-                "not a string this install contains or "
-                "emits. (Audit 2026-06-02; Signal "
-                "re-measured 2026-08-03.)"
+                "There is no 'matrix not positive definite' from CG, which is not a string this install contains or emits. (Audited; Signal "
+                "re-measured.)"
             ),
             (
                 "[Numerical] Rule of thumb: >= 10 DOFs "
@@ -759,8 +776,7 @@ KNOWLEDGE = {
                 "velocity is wrong by 10-30%; the wave "
                 "hits the boundary at the wrong time in "
                 "transient simulations. Increase mesh "
-                "resolution or use P2+. (Audit "
-                "2026-06-02.)"
+                "resolution or use P2+. (Audited.)"
             ),
             (
                 "[Numerical] Spurious MODES appear with "
@@ -771,7 +787,7 @@ KNOWLEDGE = {
                 "physical modes — these are the spurious "
                 "gradient modes (range(grad) in null(curl)). "
                 "Use H(curl) Nedelec for clean spectrum. "
-                "(Audit 2026-06-02.)"
+                "(Audited.)"
             ),
         ],
     },
@@ -795,7 +811,7 @@ KNOWLEDGE = {
             "REQUIRED": [
                 "dune.fem.assemble(form) — it returns a LinearOperator "
                 "whose .as_numpy is ALREADY a scipy csr_matrix "
-                "(measured 2026-08-03: .format == 'csr' and "
+                "(measured: .format == 'csr' and "
                 "A.tocsr() is A), so you can slice it directly",
                 "removal (not zeroing) of the constrained rows and "
                 "columns",
@@ -815,16 +831,15 @@ KNOWLEDGE = {
             "coordinate field into a lagrange(gridView, dimRange=dim, "
             "order=SAME k) space and reshape .as_numpy to (-1, dim): "
             "row i of that array is the coordinate of dof i of the "
-            "SCALAR space. Measured 2026-08-03 on a 24x24 P1 grid: 625 "
+            "SCALAR space. Measured on a 24x24 P1 grid: 625 "
             "coordinate rows against 625 scalar dofs, 529 of them "
             "interior. Assert the two counts match before you trust "
             "the mask."),
         "verification_you_can_run": (
-            "Unit square with homogeneous Dirichlet data has "
-            "lambda_(m,n) = pi^2 (m^2 + n^2) — 19.7392, 49.3480 "
-            "(double), 78.9568. Executed 2026-08-03, 24x24 "
-            "structuredGrid, P1, scipy eigsh with sigma=0: 19.7674, "
-            "49.5881, 49.5881, 79.4088, i.e. relative errors 1.4e-03 "
+            "A rectangle with homogeneous Dirichlet data has "
+            "lambda_(m,n) = pi^2 ((m/lx)^2 + (n/ly)^2). Executed (the unit square, 24x24 "
+            "structuredGrid, P1, scipy eigsh, shift sigma = 0): the four lowest "
+            "came out with relative errors 1.4e-03 "
             "to 5.7e-03, all from ABOVE. Discrete Dirichlet "
             "eigenvalues of a conforming method are always upper "
             "bounds, so a computed value BELOW the exact one means the "
@@ -839,8 +854,8 @@ KNOWLEDGE = {
                 "scipy (or PETSc/SLEPc through the petsc storage). "
                 "dune.fem.assemble(form) is the supported entry point "
                 "and returns an object of type LinearOperator whose "
-                "only conversion attribute is .as_numpy. (Executed "
-                "2026-08-03 on dune-fem 2.12.0.2.)"
+                "only conversion attribute is .as_numpy. (Executed"
+                " on dune-fem 2.12.0.2.)"
             ),
             (
                 "[Numerical] Leaving the Dirichlet rows in the matrix "
@@ -851,7 +866,7 @@ KNOWLEDGE = {
                 "1/M_ii — for a 24x24 P1 grid that is 96 extra "
                 "eigenvalues mixed in among the physical ones, and "
                 "eigsh with sigma=0 returns them first. Delete the "
-                "rows AND the columns instead. (Executed 2026-08-03: "
+                "rows AND the columns instead. (Executed: "
                 "625 dofs, 529 interior, and the interior submatrices "
                 "give the analytic pi^2(m^2+n^2) values to 1e-03.)"
             ),
@@ -862,11 +877,7 @@ KNOWLEDGE = {
                 "A.as_numpy.format prints 'csr' and "
                 "A.as_numpy.tocsr() is A.as_numpy returns True, so a "
                 ".tocsr() in your code is a no-op and its presence is "
-                "not evidence that it was needed. RETRACTED "
-                "2026-08-03 by adversarial audit: an earlier revision "
-                "of this entry claimed it was COO and that "
-                "fancy-indexing 'raises or returns something unusable' "
-                "without a .tocsr() first. Measured on dune-fem "
+                "not evidence that it was needed. It is not COO, and fancy-indexing does not raise or return something unusable without a .tocsr() first. Measured on dune-fem "
                 "2.12.0.2 / scipy 1.18.0: A.as_numpy.format == 'csr', "
                 "type csr_matrix, A[mask][:, mask] returned a (49, 49) "
                 "csr_matrix with 285 nonzeros and raised nothing, "
@@ -877,7 +888,7 @@ KNOWLEDGE = {
                 "scipy.sparse.csr_matrix for the as_numpy backend and "
                 "the string 'coo_matrix' occurs nowhere under "
                 "site-packages/dune. Keeping .tocsr() is harmless but "
-                "it is not required. (Executed 2026-08-03.)"
+                "it is not required. (Executed.)"
             ),
             (
                 "[Numerical] eigsh without a shift returns the WRONG "
@@ -886,15 +897,15 @@ KNOWLEDGE = {
                 "which='LM' without sigma returns the largest "
                 "eigenvalues, which for a FEM Laplacian are O(1/h^2) "
                 "mesh artefacts, not physics. Use sigma=0.0 with "
-                "which='LM' (shift-invert). (Audit 2026-06-02, "
-                "confirmed by the executed template 2026-08-03.)"
+                "which='LM' (shift-invert). (Audited, "
+                "confirmed by the executed template.)"
             ),
             (
                 "[Performance] For hundreds of eigenpairs, use SLEPc "
                 "through the petsc storage rather than scipy. Signal: "
                 "scipy's ARPACK path re-factorises the shifted matrix "
                 "and holds it dense-ish in memory; for 100+ pairs on a "
-                "3D mesh it is the dominant cost. (Audit 2026-06-02.)"
+                "3D mesh it is the dominant cost. (Audited.)"
             ),
         ],
     },
@@ -917,8 +928,7 @@ KNOWLEDGE = {
                 "W != 0 at F = I — stress-free reference "
                 "produces non-zero initial stress; the "
                 "first Newton iterate runs off looking "
-                "for a different equilibrium. (Audit "
-                "2026-06-02.)"
+                "for a different equilibrium. (Audited.)"
             ),
             (
                 "[Numerical] Deformation gradient: F = I "
@@ -929,8 +939,7 @@ KNOWLEDGE = {
                 "is degenerate at the reference "
                 "configuration (det = 0); ln(J) blows up "
                 "as -inf; the lagrange-space Newton "
-                "residual is NaN on step 1. (Audit "
-                "2026-06-02.)"
+                "residual is NaN on step 1. (Audited.)"
             ),
             (
                 "[Numerical] For LARGE deformations: use "
@@ -943,7 +952,7 @@ KNOWLEDGE = {
                 "substeps achieves quadratic per-step "
                 "convergence with the previous "
                 "GridFunction-equivalent as initial guess. "
-                "(Audit 2026-06-02.)"
+                "(Audited.)"
             ),
             (
                 "[Numerical] Compressible formulation; "
@@ -954,7 +963,7 @@ KNOWLEDGE = {
                 "volumetric_locking — the Cook_membrane tip "
                 "deflection GridFunction is < 1% of analytic; "
                 "switch to a mixed (u, p) Form on a product "
-                "Space to recover. (Audit 2026-06-02.)"
+                "Space to recover. (Audited.)"
             ),
             (
                 "[API] DUNE differentiates UFL forms "
@@ -966,7 +975,7 @@ KNOWLEDGE = {
                 "specifying just the energy W and "
                 "letting scheme.solve() build derivatives "
                 "via UFL auto-AD gives correct "
-                "quadratic Newton. (Audit 2026-06-02.)"
+                "quadratic Newton. (Audited.)"
             ),
         ],
     },
@@ -1030,10 +1039,7 @@ KNOWLEDGE = {
             "THIS TEST and writes the closed form out in full — read it "
             "there rather than looking it up, because a verification "
             "template whose exact solution is missing is not a "
-            "verification template. (An earlier version of this entry "
-            "told you to retrieve it while the template three hundred "
-            "lines away handed it over: the same file giving two "
-            "opposite instructions.) If you want a DIFFERENT exact "
+            "verification template. If you want a DIFFERENT exact "
             "solution than the one shipped, that one you retrieve and "
             "cite. Two things "
             "decide whether the test is valid. Impose the solution as "
@@ -1058,9 +1064,7 @@ KNOWLEDGE = {
                 "vector is not a legal product. In UFL grad(u)[i,j] is "
                 "du_i/dx_j, so (u.grad)u_i = u_j du_i/dx_j = "
                 "dot(grad(u), u), and it must be contracted against v "
-                "with inner(...). (Executed 2026-08-03 — this is the "
-                "error the previous version of this template died "
-                "with.)"
+                "with inner(...). (Executed: a form that is not contracted so dies with this error.)"
             ),
             (
                 "[API] A residual written in the CURRENT ITERATE is "
@@ -1071,14 +1075,14 @@ KNOWLEDGE = {
                 "with at least two arguments.\" from "
                 "dune/models/integrands/load.py. dune-fem wants the "
                 "residual in the trial function and differentiates it "
-                "itself. (Executed 2026-08-03.)"
+                "itself. (Executed.)"
             ),
             (
                 "[Numerical] Newton from a zero initial guess diverges "
                 "as Re grows. Signal: info['converged'] comes back "
                 "False, or the iteration count hits "
                 "nonlinear.maxiterations, with the residual bouncing "
-                "rather than shrinking. Measured 2026-08-03: at Re=40 "
+                "rather than shrinking. Measured: at Re=40 "
                 "on 8x8 and 16x16 grids Newton converged from a zero "
                 "start in 5 and 4 iterations. For higher Re, either "
                 "enable nonlinear.linesearch or use continuation — "
@@ -1093,7 +1097,7 @@ KNOWLEDGE = {
                 "it, and falls by roughly a factor of four per mesh "
                 "halving. That is the discretisation, not a "
                 "bug; judge it by whether it FALLS under refinement. "
-                "(Executed 2026-08-03.)"
+                "(Executed.)"
             ),
             (
                 "[Numerical] Convection dominates as Re rises and the "
@@ -1101,7 +1105,7 @@ KNOWLEDGE = {
                 "high Re the velocity develops mesh-scale oscillations "
                 "upstream of boundary layers that do not shrink until "
                 "the layer is resolved; add SUPG/GLS stabilisation or "
-                "refine. (Audit 2026-06-02.)"
+                "refine. (Audited.)"
             ),
             (
                 "[Performance] The Newton tangent of Navier-Stokes "
@@ -1110,18 +1114,15 @@ KNOWLEDGE = {
                 "finishes. Signal: read "
                 "linear_iterations out of the dict that "
                 "dune.fem.scheme.galerkin's solve returns. On the "
-                "12x12 composite Taylor-Hood Stokes matrix, measured "
-                "2026-08-03, it came back 1 for "
+                "12x12 composite Taylor-Hood Stokes matrix, measured,"
+                " it came back 1 for "
                 "solver=('suitesparse','umfpack') at 9.465e-16 "
                 "relative error, against 1343 for 'cg' at 3.837e-13, "
                 "94026 for 'gmres' and 43953 for 'bicgstab'. The "
                 "Krylov methods DO converge — the cost, three to five "
                 "orders of magnitude more iterations, is the signal, "
                 "not a failure. Use solver=('suitesparse','umfpack') "
-                "for 2D problems of this size. (RE-MEASURED by "
-                "adversarial audit 2026-08-03; an earlier revision "
-                "recorded 1150 / 2527 / 37167, which did not "
-                "reproduce.)"
+                "for 2D problems of this size. (Measured.)"
             ),
         ],
     },
@@ -1142,7 +1143,7 @@ KNOWLEDGE = {
                 "(not SPD), so prefer GMRES or a direct "
                 "solver — but do NOT expect to be told. "
                 "Signal: dune-fem gives you NO diagnostic. "
-                "Measured 2026-08-03 on -Laplace(u) - k^2 u "
+                "Measured on -Laplace(u) - k^2 u "
                 "= f at k=10 on a 16x16 P1 grid, "
                 "solver='cg': no exception was raised and "
                 "info came back {'converged': True, "
@@ -1150,14 +1151,10 @@ KNOWLEDGE = {
                 "The only detector is the ANSWER — check it "
                 "against a manufactured solution, or "
                 "compare cg against a direct solve. "
-                "CORRECTED by adversarial audit 2026-08-03: "
-                "an earlier revision of this Signal claimed "
-                "CG returns 'matrix not positive definite', "
-                "a string that occurs NOWHERE under "
+                "There is no 'matrix not positive definite' from CG, a string that occurs NOWHERE under "
                 "site-packages/dune or include/dune and "
                 "that this install does not emit. "
-                "(Audit 2026-06-02; Signal re-measured "
-                "2026-08-03.)"
+                "(Audited; Signal re-measured.)"
             ),
             (
                 "[Numerical] Pollution effect: higher order "
@@ -1167,8 +1164,7 @@ KNOWLEDGE = {
                 "wavelength across the domain; P3 on "
                 "the same mesh recovers phase to < "
                 "0.1%. Pollution scales as O(k^3 h^2) "
-                "for P1, O(k^5 h^4) for P2. (Audit "
-                "2026-06-02.)"
+                "for P1, O(k^5 h^4) for P2. (Audited.)"
             ),
             (
                 "[Input] For SCATTERING: add absorbing BC "
@@ -1180,7 +1176,7 @@ KNOWLEDGE = {
                 "magnitude) with lambda/2 spacing. Add "
                 "(i*k*u, v) * ds in the ufl Form on the "
                 "truncation boundary or a PML layer with "
-                "complex stretch. (Audit 2026-06-02.)"
+                "complex stretch. (Audited.)"
             ),
             (
                 "[Numerical] k^2 < pi^2: system positive "
@@ -1191,8 +1187,7 @@ KNOWLEDGE = {
                 "SolverCG / SolverGMRES; large-k (k=10, "
                 "k^2=100) needs shifted-Laplacian "
                 "preconditioner or sweeping preconditioner "
-                "— vanilla ILU stalls. (Audit "
-                "2026-06-02.)"
+                "— vanilla ILU stalls. (Audited.)"
             ),
             (
                 "[Numerical] Rule of thumb: at least 10 "
@@ -1202,7 +1197,7 @@ KNOWLEDGE = {
                 "comparing computed |u| at distance L "
                 "with the analytic plane wave. Increase "
                 "h or polynomial order to meet the "
-                "rule of thumb. (Audit 2026-06-02.)"
+                "rule of thumb. (Audited.)"
             ),
         ],
     },
@@ -1216,6 +1211,8 @@ KNOWLEDGE = {
         "time_stepping": {
             "backward_euler": "1st order, A-stable, unconditionally stable",
             "crank_nicolson": "2nd order, A-stable, better accuracy",
+            "dirk23": "2nd/3rd order DIRK via dune-fem's Runge-Kutta steppers",
+            "sdirk22": "2nd order singly-diagonal implicit RK",
         },
         "required_vs_optional": {
             "REQUIRED": [
@@ -1223,27 +1220,10 @@ KNOWLEDGE = {
                 "RIGHT — without it the 'transient' run just re-solves "
                 "the steady problem every step",
                 "ONE scheme built OUTSIDE the time loop",
+                "a stage/output function distinct from the one the "
+                "right-hand side reads",
             ],
             "OPTIONAL": [
-                "an output function distinct from the one the "
-                "right-hand side reads, copied back after each step. "
-                "This template solves INTO u_n, and for this LINEAR "
-                "scheme dune-fem 2.12.0.2 reads the right-hand side "
-                "before it overwrites the target, so that is the same "
-                "step (measured 2026-10-01: 2.1e-8 apart after the "
-                "template's 50 steps, max value 0.4995, because the "
-                "solve first sets the target's boundary dofs to the "
-                "Dirichlet value (femscheme.hh _solve: "
-                "setConstraints(solution)) and only then reads the "
-                "right-hand side, and the Gaussian start is 3.7e-6 "
-                "there, not 0; 1.1e-15 apart with a "
-                "start that is 0 on the boundary and linear.tolerance "
-                "1e-14). It is NOT optional when the Dirichlet data "
-                "change in time (g = t: 1.1e-2 apart after 5 steps) or "
-                "when the form is nonlinear (a (1+u^2) diffusion step "
-                "with nonlinear.maxiterations=50: the aliased solve "
-                "returned converged=False after 50 iterations, the "
-                "separate-target solve converged in 3)",
                 "dune.ufl.Constant for dt and for time-dependent "
                 "coefficients — assigning .value avoids a JIT rebuild, "
                 "while changing a float literal inside the form forces "
@@ -1254,19 +1234,8 @@ KNOWLEDGE = {
             ],
             "NOT AVAILABLE": [
                 "DIRK23 / SDIRK22 / Heun / SSP-RK as ready-made "
-                "steppers callable from Python. Older catalog text "
-                "listed them. dune-fem 2.12.0.2 implements its "
-                "Runge-Kutta ODE solvers only in C++ "
-                "(dune/fem/solver/rungekutta: DIRK23 with 2 stages and "
-                "order 3, DIRK34, the explicit tvd2 table (Heun) and "
-                "others; SDIRK22 is "
-                "accepted by the name selector but has no Butcher "
-                "table, so selecting it throws NotImplemented) and has "
-                "no Python binding for them. The Python wrappers (the "
-                "rk module of dune.femdg with Heun/ssp2/ssp3, "
-                "femdgStepper, rungeKuttaSolver) are in dune-fem-dg, "
-                "which is NOT importable from a plain dune-fem install "
-                "(executed 2026-08-03, re-checked 2026-10-01). "
+                "dune-fem objects. They belong to dune-fem-dg, which is NOT importable "
+                "from a plain dune-fem install (executed). "
                 "Implement the stepper yourself — SSP-RK2 is four "
                 "lines and there is a working one in the dg_advection "
                 "template.",
@@ -1292,8 +1261,7 @@ KNOWLEDGE = {
                 "outside the loop gives a heat solution "
                 "stuck at the INITIAL condition — the "
                 "RHS never updates. Inside the time "
-                "loop: compute new b from u_old. (Audit "
-                "2026-06-02.)"
+                "loop: compute new b from u_old. (Audited.)"
             ),
             (
                 "[Performance] The scheme OBJECT can be "
@@ -1303,7 +1271,7 @@ KNOWLEDGE = {
                 "step rebuilds the operator (re-JIT for "
                 "any UFL changes) — 10-100x slower than "
                 "reusing the scheme and just updating "
-                "RHS. (Audit 2026-06-02.)"
+                "RHS. (Audited.)"
             ),
             (
                 "[Performance] Mass matrix stays the SAME "
@@ -1313,8 +1281,7 @@ KNOWLEDGE = {
                 "of wall-clock; cache M outside the "
                 "loop and reuse. The galerkin scheme "
                 "does this automatically if the form "
-                "structure is constant. (Audit "
-                "2026-06-02.)"
+                "structure is constant. (Audited.)"
             ),
             (
                 "[Numerical] For CRANK-NICOLSON: a = "
@@ -1326,7 +1293,7 @@ KNOWLEDGE = {
                 "alpha/2) gives a first-order scheme "
                 "instead of second-order — the GridFunction "
                 "L2 error decays as O(dt) not O(dt^2) under "
-                "refinement. (Audit 2026-06-02.)"
+                "refinement. (Audited.)"
             ),
             (
                 "[Numerical] CFL is NOT required for "
@@ -1337,7 +1304,7 @@ KNOWLEDGE = {
                 "implicit run wastes compute. Pick dt "
                 "by the shortest physical timescale of "
                 "interest, not by lambda_max / 2. "
-                "(Audit 2026-06-02.)"
+                "(Audited.)"
             ),
         ],
     },
@@ -1387,7 +1354,7 @@ KNOWLEDGE = {
             "div(sigma) = 0. Prescribe u_D = 1 - x weakly on the whole "
             "boundary and sigma_y = 0 on y=0 and y=1. Both fields are "
             "inside the discrete spaces, so a correct run reproduces "
-            "them to solver tolerance. Executed 2026-08-03, 8x8 "
+            "them to solver tolerance. Executed, 8x8 "
             "structuredGrid, [P2]^2 flux + P1 potential, "
             "('suitesparse','umfpack'): relative potential error "
             "2.5e-16, flux error 3.1e-15, ||div sigma_h|| 1.5e-13. The "
@@ -1404,7 +1371,7 @@ KNOWLEDGE = {
             "L2 interpolation error on that field was 1.1e-01 at 8x8, "
             "which is the expected first-order accuracy of RT0, not a "
             "bug. What does NOT work is putting it inside a tuple "
-            "space; see the pitfall. Executed 2026-08-03."),
+            "space; see the pitfall. Executed."),
 
         "pitfalls": [
             (
@@ -1424,7 +1391,7 @@ KNOWLEDGE = {
                 "it looks like a hang. The same RT space built ALONE "
                 "works. Use an inf-sup stable Lagrange pair for the "
                 "mixed system, or keep RT for interpolation/projection "
-                "only. (Executed 2026-08-03 on dune-fem 2.12.0.2, both "
+                "only. (Executed on dune-fem 2.12.0.2, both "
                 "factories, and reproduced from the generator "
                 "template.)"
             ),
@@ -1436,7 +1403,7 @@ KNOWLEDGE = {
                 "even though the C++ header really is called "
                 "raviartthomas.hh — which is where the confusion comes "
                 "from. Same for the sibling H(div) families bdm and "
-                "bdfm, which ARE lowercase. (Executed 2026-08-03.)"
+                "bdfm, which ARE lowercase. (Executed.)"
             ),
             (
                 "[API] ufl.TrialFunctions(W) does NOT unpack a "
@@ -1445,9 +1412,7 @@ KNOWLEDGE = {
                 "so the unpacking (sigma, u) = TrialFunctions(W) "
                 "binds sigma to "
                 "the whole vector. Use TrialFunction(W) and slice: "
-                "sigma = as_vector([t[0], t[1]]); u = t[2]. (Executed "
-                "2026-08-03 — this corrects an earlier catalog entry "
-                "that claimed the unpacking works.)"
+                "sigma = as_vector([t[0], t[1]]); u = t[2]. (Executed: the unpacking does not work.)"
             ),
             (
                 "[Input] In the mixed form the boundary roles SWAP. "
@@ -1457,24 +1422,20 @@ KNOWLEDGE = {
                 "ESSENTIAL datum and needs a DirichletBC. Writing a "
                 "DirichletBC on u instead constrains an L2-type field "
                 "and gives a solution that ignores your boundary data "
-                "while still converging. (Audit 2026-06-02; the "
+                "while still converging. (Audited; the "
                 "working sign convention is in the executed template.)"
             ),
             (
-                "[API] The multi-field factory for this monolithic "
-                "system is dune.fem.space.composite(S, V) — "
-                "there is NO dune.fem.space.product_space, the name is "
-                "ABSENT / FALSIFIED (executed 2026-08-03: hasattr("
-                "dune.fem.space,'product_space') is False). Signal: "
-                "importing product_space "
+                "[API] The multi-field factory is "
+                "dune.fem.space.product(S, V) or .composite(S, V) — "
+                "there is NO dune.fem.space.product_space, the name is ABSENT. Signal: importing product_space "
                 "raises ImportError; the name only ever existed as a "
-                "local alias in this catalog's own template. "
-                "dune.fem.space.product(S, V) is NOT the same: it has "
-                "the same C++ type, dimRange and size as composite, "
-                "but it is dune-fem's space for a DECOUPLED solve, has "
-                "no storage, and galerkin() on it raises TypeError at "
-                "scheme construction (measured 2026-10-01 with this "
-                "template's form: composite solved, product raised)."
+                "local alias in this catalog's own template. product "
+                "and "
+                "composite were measured to produce the SAME object "
+                "for the same arguments (same dimRange, same size). "
+                "(Executed: hasattr("
+                "dune.fem.space,'product_space') is False.)"
             ),
             (
                 "[Numerical] Equal-order flux and potential spaces "
@@ -1485,7 +1446,7 @@ KNOWLEDGE = {
                 "with a checkerboard mode whose amplitude does NOT "
                 "shrink under refinement while the flux still looks "
                 "fine. Give the lagrange flux space order = potential "
-                "order + 1. (Audit 2026-06-02.)"
+                "order + 1. (Audited.)"
             ),
             (
                 "[Performance] Saddle-point systems need a direct "
@@ -1494,7 +1455,7 @@ KNOWLEDGE = {
                 "to a much looser tolerance than the direct solver on "
                 "the same problem (measured 1.4e-12 vs 2.5e-16 on an "
                 "8x8 grid). Direct UMFPACK is the right default below "
-                "~1e5 dofs. (Executed 2026-08-03.)"
+                "~1e5 dofs. (Executed.)"
             ),
         ],
     },

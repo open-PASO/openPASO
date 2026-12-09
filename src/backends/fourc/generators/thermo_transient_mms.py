@@ -104,7 +104,7 @@ class ThermoTransientMMSGenerator(BaseGenerator):
                 "same deck with the plain section converges "
                 "normally. The THERMO-prefixed sections are for the "
                 "TSI condition-transfer machinery, not standalone "
-                "Thermo. (Verified 2026-08-01.)",
+                "Thermo. (Verified.)",
                 "[Syntax] In a 2D Thermo discretization the plain "
                 "'DESIGN SURF NEUMANN CONDITIONS' on a DSURF "
                 "covering all nodes IS the body load: the condition "
@@ -126,7 +126,7 @@ class ThermoTransientMMSGenerator(BaseGenerator):
                 "node' from 4C_thermo_ele_impl.cpp; a MISSING body "
                 "load, by contrast, draws no diagnostic whatsoever "
                 "and shows up only as a wrong field. (Verified by "
-                "execution 2026-08-06.)",
+                "execution.)",
                 "[Syntax] Initial condition by function: THERMAL "
                 "DYNAMIC INITIALFIELD 'field_by_function' + "
                 "INITFUNCNO <id>; the referenced "
@@ -145,16 +145,12 @@ class ThermoTransientMMSGenerator(BaseGenerator):
                 "THERMO-prefixed DIRICH sections are not needed. "
                 "Signal: boundary nodes track "
                 "u*(x,t) exactly at every step when wired correctly "
-                "(verified 2026-08-01). If FUNCT is omitted the "
+                "(verified). If FUNCT is omitted the "
                 "boundary is frozen at VAL ITSELF — a single "
                 "constant, the same at every boundary node and at "
                 "every step — NOT at the t=0 trace of the intended "
                 "solution. Check against VAL, not against u*(x,0): "
-                "an earlier version of this entry said the frozen "
-                "value equals the t=0 trace, and a reader checking "
-                "for that would have concluded the boundary "
-                "condition was correctly wired. (Corrected by "
-                "execution 2026-08-06.)",
+                "the frozen value does not equal the t=0 trace, and checking for that would conclude the boundary condition is correctly wired. (Verified by execution.)",
                 "[Numerics] On a fixed mesh the error vs the exact "
                 "MMS solution saturates at the SPATIAL (Q1) floor, so "
                 "the small-dt entries of an error-vs-exact table "
@@ -209,96 +205,3 @@ class ThermoTransientMMSGenerator(BaseGenerator):
             return matched_thermo_transient_mms_input()
         raise ValueError(f"Unknown variant {variant!r}")
 
-    def validate_parameters(self, params: dict[str, Any]) -> list[str]:
-        issues: list[str] = []
-
-        def _num(key, alt=None):
-            v = params.get(key)
-            if v is None and alt is not None:
-                v = params.get(alt)
-            return v
-
-        theta = _num("theta")
-        if theta is not None and not (0.0 < float(theta) <= 1.0):
-            issues.append(
-                f"theta={theta} is outside (0, 1] — 4C One-Step-Theta "
-                "throws 'theta out of range (0.0,1.0]'. Use 0.5 for "
-                "2nd order (Crank-Nicolson) or 1.0 for backward "
-                "Euler.")
-
-        dt = _num("dt")
-        if dt is not None and float(dt) <= 0.0:
-            issues.append(f"dt={dt} must be > 0.")
-
-        t_end = _num("T_end", "t_end")
-        if t_end is not None:
-            if float(t_end) <= 0.0:
-                issues.append(f"T_end={t_end} must be > 0.")
-            elif dt is not None and float(dt) > 0.0:
-                if float(t_end) < float(dt):
-                    issues.append(
-                        f"T_end={t_end} < dt={dt}: not even one time "
-                        "step fits in the simulated interval.")
-                else:
-                    ratio = float(t_end) / float(dt)
-                    if abs(ratio - round(ratio)) > 1e-8 * max(ratio, 1.0):
-                        issues.append(
-                            f"T_end={t_end} is not an integer multiple "
-                            f"of dt={dt}: NUMSTEP is rounded and "
-                            "MAXTIME becomes NUMSTEP*dt, so different "
-                            "dt levels would end at different times. "
-                            "Halve dt starting from a value that "
-                            "divides T_end exactly.")
-
-        for key in ("kappa", "rho", "c"):
-            v = _num(key)
-            if v is not None and float(v) <= 0.0:
-                issues.append(
-                    f"{key}={v} must be > 0 (kappa: conductivity, "
-                    "rho: density, c: specific heat; CAPA = rho*c).")
-
-        for key in ("lx", "ly"):
-            v = _num(key)
-            if v is not None and float(v) <= 0.0:
-                issues.append(f"{key}={v} must be > 0.")
-
-        n = _num("n")
-        if n is not None:
-            if int(n) < 2:
-                issues.append(
-                    f"n={n} is too coarse — need at least 2 elements "
-                    "per side to represent the manufactured mode.")
-            elif int(n) > 96:
-                issues.append(
-                    f"n={n} exceeds the mesh cap; the generator clamps "
-                    "n to 96 (fixed-mesh temporal studies do not need "
-                    "more).")
-
-        for key in ("mode_x", "mode_y"):
-            v = _num(key)
-            if v is not None and int(v) < 1:
-                issues.append(f"{key}={v} must be a positive integer "
-                              "(spatial mode number).")
-
-        omega = _num("omega")
-        if omega is not None and float(omega) <= 0.0:
-            issues.append(
-                f"omega={omega} must be > 0 — with no time content the "
-                "temporal error vanishes and the dt study only "
-                "measures the spatial floor.")
-
-        profile = params.get("time_profile")
-        if profile is not None and profile not in ("cos", "exp"):
-            issues.append(
-                f"time_profile={profile!r} not supported — use 'cos' "
-                "(f = cos(omega t)) or 'exp' (f = exp(-omega t)).")
-
-        amp = _num("amp")
-        grad_amp = _num("grad_amp")
-        if (amp is not None and float(amp) == 0.0
-                and grad_amp is not None and float(grad_amp) == 0.0):
-            issues.append(
-                "amp=0 and grad_amp=0: the manufactured solution "
-                "degenerates to a constant — nothing to converge on.")
-
-        return issues

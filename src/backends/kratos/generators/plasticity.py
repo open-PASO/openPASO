@@ -1,11 +1,13 @@
 """Kratos plasticity generators and knowledge.
 
 Covers the ConstitutiveLawsApplication plasticity framework:
-- Yield surfaces: VonMises, DruckerPrager, MohrCoulomb, ModifiedMohrCoulomb, Tresca (Rankine and SimoJu are damage-only)
+- Yield surfaces: VonMises, DruckerPrager, MohrCoulomb, ModifiedMohrCoulomb, Tresca, Rankine
 - Plastic potentials: same set (non-associative flow supported)
 - Hardening: perfect, linear, exponential, curve-fitting
 - Strain formulations: small strain, finite strain
 """
+
+from ..._placeholders import setting, value as _v
 
 
 def _plasticity_3d_kratos(params: dict) -> str:
@@ -13,18 +15,21 @@ def _plasticity_3d_kratos(params: dict) -> str:
 
     Single 3D hex element, displacement-controlled. Demonstrates the
     ConstitutiveLawsApplication plasticity framework."""
-    E = params.get("E", 50e6)
-    nu = params.get("nu", 0.3)
-    c = params.get("c", 50e3)
-    phi = params.get("phi", 30.0)
-    psi = params.get("psi", 0.1)  # >0 to avoid singular denominator
-    max_strain = params.get("max_strain", 0.005)
-    n_steps = params.get("n_steps", 100)
-
-    import math
-    sin_phi = math.sin(math.radians(phi))
-    cos_phi = math.cos(math.radians(phi))
-    sigma_y = 2 * c * cos_phi / (1 - sin_phi)
+    E = _v(params, "E")
+    nu = _v(params, "nu")
+    c = _v(params, "c")
+    phi = _v(params, "phi")
+    psi = _v(params, "psi")  # >0 to avoid singular denominator
+    max_strain = _v(params, "max_strain")
+    L = _v(params, "L")                                   # edge of the single cube element
+    fracture_energy = _v(params, "fracture_energy")
+    u_bottom_z = _v(params, "u_bottom_z")                # the bottom face's z displacement
+    u_symm_x, u_symm_y = _v(params, "u_symm_x"), _v(params, "u_symm_y")   # the normal displacement of the planes x = 0, y = 0
+    # setting (not a problem value): the number of displacement increments of this STATIC analysis; it
+    # decides how the prescribed strain is ramped, not the strain itself
+    n_steps = setting(params, "n_steps", 100)
+    # (the emitted script computes the yield stress itself; the copy computed here entered no text and
+    # would fail on a placeholder friction angle, so it was dropped)
 
     return f'''\
 """Mohr-Coulomb plasticity: uniaxial compression — Kratos ConstitutiveLawsApplication"""
@@ -57,7 +62,7 @@ mp.AddNodalSolutionStepVariable(KM.REACTION)
 mp.AddNodalSolutionStepVariable(KM.VOLUME_ACCELERATION)
 mp.SetBufferSize(2)
 
-L = 1.0
+L = {L}
 mp.CreateNewNode(1, 0.0, 0.0, 0.0)
 mp.CreateNewNode(2, L,   0.0, 0.0)
 mp.CreateNewNode(3, L,   L,   0.0)
@@ -76,7 +81,7 @@ prop.SetValue(CLA.YIELD_STRESS_COMPRESSION, sigma_y)
 prop.SetValue(CLA.YIELD_STRESS_TENSION, sigma_y)
 prop.SetValue(CLA.FRICTION_ANGLE, phi_deg)
 prop.SetValue(CLA.DILATANCY_ANGLE, psi_deg)
-prop.SetValue(KM.FRACTURE_ENERGY, 1e10)
+prop.SetValue(KM.FRACTURE_ENERGY, {fracture_energy})
 prop.SetValue(CLA.HARDENING_CURVE, 3)  # 3 = perfect plasticity
 
 # Constitutive law — use specific class, NOT the factory with parameters
@@ -97,13 +102,13 @@ for node in mp.Nodes:
 # BCs: bottom fixed in z, symmetry planes, top prescribed
 for nid in [1,2,3,4]:
     mp.Nodes[nid].Fix(KM.DISPLACEMENT_Z)
-    mp.Nodes[nid].SetSolutionStepValue(KM.DISPLACEMENT_Z, 0.0)
+    mp.Nodes[nid].SetSolutionStepValue(KM.DISPLACEMENT_Z, {u_bottom_z})
 for nid in [1,4,5,8]:
     mp.Nodes[nid].Fix(KM.DISPLACEMENT_X)
-    mp.Nodes[nid].SetSolutionStepValue(KM.DISPLACEMENT_X, 0.0)
+    mp.Nodes[nid].SetSolutionStepValue(KM.DISPLACEMENT_X, {u_symm_x})
 for nid in [1,2,5,6]:
     mp.Nodes[nid].Fix(KM.DISPLACEMENT_Y)
-    mp.Nodes[nid].SetSolutionStepValue(KM.DISPLACEMENT_Y, 0.0)
+    mp.Nodes[nid].SetSolutionStepValue(KM.DISPLACEMENT_Y, {u_symm_y})
 for nid in [5,6,7,8]:
     mp.Nodes[nid].Fix(KM.DISPLACEMENT_Z)
 
@@ -220,17 +225,15 @@ KNOWLEDGE = {
             "uniaxial_compression": {
                 "description": "Single element uniaxial compression — simplest MC test",
                 "analytical_yield": "sigma_y = 2*c*cos(phi)/(1-sin(phi))",
-                "example_params": "E=50 MPa, nu=0.3, c=50 kPa, phi=30 deg → sigma_y = 173.2 kPa",
                 "reference": "de Souza Neto, Peric, Owen: Computational Methods of Plasticity",
             },
             "triaxial_compression": {
                 "description": "Triaxial with confining pressure sigma_3",
                 "analytical_yield": "sigma_1 = sigma_3*(1+sin(phi))/(1-sin(phi)) + 2*c*cos(phi)/(1-sin(phi))",
-                "example_params": "sigma_3=100 kPa, c=50 kPa, phi=30 deg → sigma_1 = 473.2 kPa, q = 373.2 kPa",
                 "elastic_offset": (
                     "With confining pressure, the deviatoric stress at zero axial strain is NOT zero. "
-                    "q = E*eps_a - sigma_3*(1-2*nu). For sigma_3=100 kPa, nu=0.3: q_offset = -40 kPa. "
-                    "The elastic line in a q-eps plot starts at -40 kPa, not at the origin."
+                    "q = E*eps_a - sigma_3*(1-2*nu), so the elastic line in a q-eps plot starts at "
+                    "q_offset = -sigma_3*(1-2*nu), not at the origin."
                 ),
                 "boundary_conditions": (
                     "Use Neumann (pressure) BCs for confining on lateral faces + Dirichlet (displacement) "
@@ -274,12 +277,12 @@ KNOWLEDGE = {
                         '[API] Rankine and SimoJu yield surfaces '
                         'are DAMAGE-only — they do NOT combine into '
                         'the SmallStrainIsotropicPlasticity factory. '
-                        'The catalog yield_surfaces list previously '
-                        'implied SmallStrainIsotropicPlasticity3D'
-                        'RankineRankine / ...SimoJuSimoJu exist via '
-                        'the documented <StrainSize><HardeningType>'
-                        '<Dimension><YieldSurface><PlasticPotential>'
-                        ' pattern — they do not. The only Rankine / '
+                        'The documented '
+                        '<StrainSize><HardeningType><Dimension><YieldSurface><PlasticPotential> '
+                        'pattern suggests that '
+                        'SmallStrainIsotropicPlasticity3DRankineRankine '
+                        '/ ...SimoJuSimoJu exist — they do not. The '
+                        'only Rankine / '
                         'SimoJu instantiations registered in '
                         'KratosConstitutiveLawsApplication 10.4.2 '
                         'are damage models: '
@@ -294,8 +297,8 @@ KNOWLEDGE = {
                         "Plasticity3DRankineRankine') is False; "
                         "trying to construct it raises "
                         "AttributeError on the CLA module. "
-                        "(Verified empirically 2026-06-01 — "
-                        "Tier-2 fixture plasticity_rankine_simoju_"
+                        "(Verified empirically — "
+                        "fixture plasticity_rankine_simoju_"
                         "are_damage_only in scripts/tier2_fixtures/"
                         "kratos/.)",
                         '[Numerical] Mohr-Coulomb dilatancy angle psi=0 causes a singular plastic denominator (dF:C:dG = 0) at the MC compression meridian (Lode = -30 deg). Use psi >= 0.1 deg as workaround, or principal-stress-space return mapping (Sloan et al., 2001). '
@@ -307,9 +310,9 @@ KNOWLEDGE = {
                         '[Syntax] For perfect plasticity use HARDENING_CURVE=3 with large FRACTURE_ENERGY (e.g., 1e10). HARDENING_CURVE=0 (linear) still softens unless FRACTURE_ENERGY is very large. '
                         'Signal: stress-strain past yield droops with negative slope despite HARDENING_MODULUS=0; integrated fracture energy < 0.5 of analytical perfect-plastic value.',
                         '[API] Python API: constitutive-law variables are split across modules. FRICTION_ANGLE, DILATANCY_ANGLE, YIELD_STRESS_COMPRESSION live in ConstitutiveLawsApplication (CLA); FRACTURE_ENERGY, YOUNG_MODULUS in KratosMultiphysics (KM). '
-                        "Signal: Attribute lookup raises AttributeError 'has no attribute' with the module and the name interpolated around it — the line reads Module KratosMultiphysics has no attribute FRICTION_ANGLE. — at the moment the wrong module is dotted into (e.g. KM.FRICTION_ANGLE), BEFORE properties.SetValue is even reached. The correct path is ConstitutiveLawsApplication.FRICTION_ANGLE (returns a DoubleVariable). (Verified empirically 2026-06-01 — prior catalog claim said the error fires 'from properties.SetValue'; reality is the AttributeError fires at attribute access, never reaching SetValue.)",
-                        '[API] SmallStrainIsotropicPlasticityFactory() takes NO constructor arguments. Passing KM.Parameters raises TypeError. Use the specific pre-combined class (e.g. SmallStrainIsotropicPlasticity3DVonMisesVonMises). '
-                        "Signal: TypeError '__init__(): incompatible constructor arguments. The following argument types are supported: 1. KratosConstitutiveLawsApplication.SmallStrainIsotropicPlasticityFactory()' when the factory is called with KM.Parameters. (Verified empirically 2026-06-01 after KratosConstitutiveLawsApplication was installed; prior text said 'incompatible function arguments' / 'from SetValue binding' — the actual message says 'constructor arguments' and originates from the factory __init__ binding, not SetValue.)",
+                        "Signal: Attribute lookup raises AttributeError 'has no attribute' with the module and the name interpolated around it — the line reads Module KratosMultiphysics has no attribute FRICTION_ANGLE. — at the moment the wrong module is dotted into (e.g. KM.FRICTION_ANGLE), BEFORE properties.SetValue is even reached. The correct path is ConstitutiveLawsApplication.FRICTION_ANGLE (returns a DoubleVariable). (Verified empirically: the AttributeError fires at attribute access, never reaching properties.SetValue.)",
+                        '[API] SmallStrainIsotropicPlasticityFactory() takes NO constructor arguments. Passing KM.Parameters raises TypeError. Use the specific pre-combined class (e.g. SmallStrainIsotropicPlasticityMisesMises3D). '
+                        "Signal: TypeError '__init__(): incompatible constructor arguments. The following argument types are supported: 1. KratosConstitutiveLawsApplication.SmallStrainIsotropicPlasticityFactory()' when the factory is called with KM.Parameters. (Verified empirically after KratosConstitutiveLawsApplication was installed: the message says 'constructor arguments', not 'incompatible function arguments', and originates from the factory __init__ binding, not SetValue.)",
                         '[Numerical] SHEAR LOCKING: linear hex8 (3D8N) locks in bending-dominated plasticity. Uniform-stress benchmarks (uniaxial, triaxial) are fine; gradient-stress problems need quadratic elements (3D20N, 3D27N). '
                         'Signal: bending-plasticity tip rotation 20-40% smaller than analytic with hex8; switching to hex20 recovers it.',
                         '[Numerical] Fully displacement-controlled single-element tests can pass spuriously — Newton converges in 1 iteration without exercising the material tangent. Always include at least one Neumann-loaded face (e.g., confining pressure in triaxial). '

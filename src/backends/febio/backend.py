@@ -117,83 +117,58 @@ def _find_febio_binary() -> Optional[Path]:
             return c
 
     p = shutil.which("febio4") or shutil.which("febio3") or shutil.which("febio")
-    if p:
-        return Path(p)
-    # A FEBio built by `openpaso install febio --via spack-agent` (the recipe is `febio` in the
-    # openpaso namespace) sits in a hashed prefix; Spack knows where. Asked last, because it
-    # starts a process where every step above costs a stat.
-    from core.spack import installed_prefix   # noqa: PLC0415
-    prefix = installed_prefix("febio")
-    if prefix is not None and (prefix / "bin" / "febio4").is_file():
-        return prefix / "bin" / "febio4"
-    return None
+    return Path(p) if p else None
 
 
+# WHAT THE DECK GRAMMAR DOES NOT SAY OF A BODY FORCE. The grammar (deck_grammar.py) is served beside this text in every
+# FEBio record and alone in the contract writer and the coupling replies; each fact both stated (the minus and the
+# density, ** a parse error, a body_load in <LoadData>, deleting it leaving f = 0, the two forms giving one field, an
+# omitted type="math" silent with a constant load) is stated once, in the grammar, and this text keeps the rest as it was.
 _BODY_FORCE_TRAP = (
-    "A BODY FORCE IN FEBio IS NOT THE FORCE YOU WROTE. "
+    "A BODY FORCE IN FEBio IS NOT THE FORCE YOU WROTE: beside the minus and the density the deck grammar states, "
     "<body_load type=\"body force\"> assembles -H[a]*density*f*J0 and is "
-    "assembled the way INTERNAL forces are, so <force>f</force> applies a "
-    "physical body force of MINUS f, and it is a SPECIFIC force: the value is "
-    "multiplied by the material's <density>, so the same number means "
+    "assembled the way INTERNAL forces are, so the same number means "
     "different loads in different materials. Measured on this install: the "
     "deck route and an equivalent consistent nodal load agree to 1e-15 ONLY "
     "after negating the deck value. "
-    "FEBio's MATH PARSER HAS NO ** OPERATOR, and this is the single most "
-    "likely way a manufactured source term fails. Problem statements, sympy "
-    "and numpy all write powers as x**2; FEBio's parser wants x^2, or just "
-    "write the multiplication out. Pasting a stated source term verbatim "
-    "gives `Error evaluating math expression: Token expected (position N)`, "
+    "** is the single most likely way a manufactured source term fails: "
+    "problem statements, sympy and numpy all write powers as x**2, and "
+    "writing the multiplication out works as well as ^. "
+    "Pasting a stated source term verbatim gives `Error evaluating math expression: Token expected (position N)`, "
     "where N is a CHARACTER OFFSET and never names the operator — so it reads "
     "as a mysterious parse failure, or as the expression being too long. It "
-    "is not: measured 2026-08-30, `-1*X**2` fails at position 6, while "
-    "`-1*X^2`, `-1*X*X`, a five-term polynomial "
+    "is not: measured, `-1*X*X`, a five-term polynomial "
     "(-1*X*X*X*X*Y + 2*X*X*X - 3*X*X*Y*Y + 4*X*Y - 5*Y*Y*Y) and `-1*X*sin(t)` "
     "all reach normal termination. Length is fine and time dependence is "
-    "fine; the two asterisks are the whole problem. Convert every ** before "
-    "you put an expression in a deck. (Uppercase X, Y, Z are the reference "
-    "coordinates — see the math-symbol pitfall. Lowercase x, y, z are not: "
-    "in a `body force` <force type=\"math\"> the run stops at initialisation "
-    "with `Don't understand variable name \"x\" in math expression.`, and in "
-    "a `non-const` load they read that load's own <x>/<y>/<z> components, so "
-    "a component that names itself segfaults (exit 139) at the first time "
-    "step and one that names another component silently takes that "
-    "component's value.)\n"
-    "A BODY LOAD LIVES IN <Loads>, NOT IN <LoadData>. The two sections sound "
-    "interchangeable and are not: <Loads> holds the loads themselves "
+    "fine; the two asterisks are the whole problem. (Uppercase X, Y, Z are the reference "
+    "coordinates — see the math-symbol pitfall; lowercase segfaults.)\n"
+    "<Loads> and <LoadData> sound interchangeable and are not: <Loads> holds the loads themselves "
     "(body_load, nodal_load, surface_load) and <LoadData> holds ONLY the "
     "<load_controller> curves that scale them. A <body_load> placed inside "
-    "<LoadData> is a HARD failure — `Reading file ... FAILED!` with `tag "
+    "<LoadData> fails with `Reading file ... FAILED!` and `tag "
     "\"body_load\" (line N) : unrecognized tag`, which names the tag but not "
     "the reason, so it reads as \"FEBio has no such tag\" rather than \"that "
     "tag is in the wrong section\".\n"
-    "THE DANGEROUS STEP IS WHAT COMES NEXT. The obvious response to an "
-    "unrecognized tag is to delete it, and a deck with no load DOES NOT "
-    "RELIABLY COMPLAIN. Measured 2026-08-30 on a minimal clamped block: with "
+    "THE DANGEROUS STEP IS WHAT COMES NEXT: the obvious response to an "
+    "unrecognized tag is to delete it. Measured on a minimal clamped block: with "
     "the load in <Loads> the peak displacement is 3.99e-04; with the load "
     "removed the run reaches N O R M A L   T E R M I N A T I O N and returns "
     "9.19e-17, machine zero, with one line — `No force acting on the system` "
     "— buried in pages of banner. (On a stiffer deck the same deletion "
     "error-terminates instead, so this is deck-dependent: the point is that "
     "a missing load may or may not announce itself, and you cannot rely on "
-    "it doing so.) Treat that warning as an error: it means you are solving a "
-    "different problem from the one you were given. This cost a real run — "
+    "it doing so.) This cost a real run — "
     "the agent hit the unrecognized tag, removed the body_load, saw the "
     "warning, wrote \"the run is working but there's a warning\", and "
     "concluded that \"FEBio's XML input format does not appear to support "
     "body_load\". It does; the tag was one section over.\n"
-    "A POSITION-DEPENDENT BODY FORCE IS WRITABLE IN THE DECK, and this entry "
-    "used to say the opposite — \"a math string cannot make it vary per "
+    "It is false that \"a math string cannot make it vary per "
     "element, so a POSITION-DEPENDENT source cannot be written in the deck at "
-    "all\". That is false, and agents believed it: runs reported back "
+    "all\", and agents believed it: runs reported back "
     "\"FEBio 4.12.0 does not support spatially-varying body forces through "
-    "its XML interface\" and stopped. Two forms work, and they give "
-    "bit-identical answers:\n"
-    "  <body_load type=\"body force\">\n"
-    "    <force type=\"math\">fx(X,Y,Z), fy, fz</force>\n"
-    "  </body_load>\n"
-    "  <body_load type=\"non-const\"><x>fx</x><y>fy</y><z>fz</z></body_load>\n"
-    "THE type=\"math\" ATTRIBUTE IS NOT OPTIONAL, AND OMITTING IT IS USUALLY "
-    "SILENT. `force` is a FEParamVec3 and the expression is read by the "
+    "its XML interface\" and stopped. The deck grammar's two forms give "
+    "bit-identical answers.\n"
+    "OMITTING type=\"math\", in detail: `force` is a FEParamVec3 and the expression is read by the "
     "FEMathValueVec3 valuator, registered under \"math\". Without the "
     "attribute the string is read as a plain vec3, and what happens then "
     "depends on WHICH COMPONENT carries the expression:\n"
@@ -201,18 +176,17 @@ _BODY_FORCE_TRAP = (
     "FAILED!` with `syntax error (line N)`, because the first token cannot "
     "be read as a number at all\n"
     "  <force>0, 0, -1*X</force>   -> NORMAL TERMINATION, no warning, and the "
-    "load is the CONSTANT (0, 0, -1): the numeric prefix is taken and `*X` is "
+    "load is the CONSTANT (0, 0, -1): `*X` is "
     "discarded\n"
-    "Measured 2026-08-30: the second form gives per-element sz of -1.0627e-4, "
+    "Measured: the second form gives per-element sz of -1.0627e-4, "
     "2.7784e-4, 2.4880e-4, 8.4147e-5 — bit-identical to an explicit constant "
     "(0,0,-1) — against -1.3652e-3, 1.8972e-3, 2.3403e-3, 9.2593e-4 with the "
-    "attribute present. So the usual mistake does not announce itself; it "
-    "silently replaces your source term with a uniform load, and the only "
+    "attribute present. The only "
     "symptom is a manufactured-solution study whose order collapses. If you "
     "are debugging a convergence order that will not come out, check this "
     "attribute before you doubt the mathematics. \"non-const\" is a "
     "FEBio-2 class marked obsolete since 3.0 but still registered and still "
-    "correct; \"const\" likewise. Measured 2026-08-30 on FEBio 4.12.0, four "
+    "correct; \"const\" likewise. Measured on FEBio 4.12.0, four "
     "hex8 elements along X clamped at x=0: the math and non-const forms both "
     "give per-element sz of -1.365e-3, 1.897e-3, 2.340e-3, 9.258e-4, agreeing "
     "to every digit, while a constant force of the same mean gives -4.251e-4, "
@@ -224,10 +198,9 @@ _BODY_FORCE_TRAP = (
     "the load was rejected. "
     "The consistent nodal-load route below remains valid and is still the "
     "right choice when you need the load vector itself (compute "
-    "F_i = int b.phi_i dV and apply it as a nodal_force map — "
-    "data/coupling_participants/participant_febio_elastic.py does exactly "
-    "this, with Gauss quadrature over the hex8 elements), but it is now an "
-    "alternative rather than the only way through. "
+    "F_i = int b.phi_i dV, integrating the body force with Gauss quadrature "
+    "over each hex8 element, and apply it as a nodal_force map), but it is "
+    "now an alternative rather than the only way through. "
     "ON SEPARABLE LOADS, which is a genuine convenience either way: a load "
     "of the form f(x,y)*g(t) — and every manufactured solution's source in "
     "practice factors this way or is a short sum of such terms — needs NO "
@@ -318,7 +291,8 @@ class FebioBackend(SolverBackend):
         return [
             PhysicsCapability(
                 name="linear_elasticity",
-                description="Linear elasticity (small strain solid mechanics)",
+                description=("Linear elasticity (small strain solid mechanics; FEBio solves it at "
+                             "finite strain, St. Venant-Kirchhoff)"),
                 spatial_dims=[3],
                 element_types=["hex8", "tet4", "tet10"],
                 template_variants=["3d_cube"],
@@ -595,9 +569,12 @@ class FebioBackend(SolverBackend):
 
         return job
 
+    # the kinds of file get_result_files collects; a run tool names them where a run wrote none of them
+    result_file_patterns = ("*.xplt", "*.vtk", "*.vtu", "*.log")
+
     def get_result_files(self, job: JobHandle) -> list[Path]:
         results = []
-        for ext in ["*.xplt", "*.vtk", "*.vtu", "*.log"]:
+        for ext in self.result_file_patterns:
             results.extend(job.work_dir.rglob(ext))
         return sorted_by_step(results)
 
