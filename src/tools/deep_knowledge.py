@@ -5968,7 +5968,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                              'np.complexfloating) is False — assembling a ufl form '
                              'with an imaginary coefficient then yields a wrong '
                              'real-valued Function with the imaginary part silently '
-                             'dropped. (Verified empirically in the ofa-fenicsx '
+                             'dropped. (Verified empirically in the {FENICS_PYTHON} '
                              'env.)']},
  'reaction_diffusion': {'description': 'Systems of coupled reaction-diffusion '
                                        'equations in dolfinx 0.10: several chemical '
