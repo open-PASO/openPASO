@@ -37,9 +37,10 @@ TOOL_GROUPS = {
         "check_input": "Checks an input file for known mistakes before anything is run.",
         "generate_mesh": "Builds a mesh with Gmsh: a rectangle, an L-shape, a plate with a hole, a channel, or your own shape.",
         "visualize": "Makes plots and statistics from a result, with automatic sanity checks.",
+        "write_fourc_deck": "Writes your 4C input deck from its sections as a 4C YAML file, checked against the installed 4C's own grammar.",
+        "probe_field": "Writes the values of a result file's field at your points to a CSV, using the file's own cells.",
     },
     "Check the answer": {
-        "verify_mesh_independence": "Refines the mesh step by step and reports whether the answer stopped changing.",
         "verify_pde_consistency": "Checks that the computed field actually satisfies the equation it claims to solve.",
         "verify_interface_flux": "For two coupled solvers: checks that what leaves one side arrives at the other.",
         "audit_results": "Reads the result files and names anything missing, inconsistent or suspicious.",
@@ -52,6 +53,8 @@ TOOL_GROUPS = {
         "couple_precice": "Couples two solvers through the preCICE library instead of openPASO's own driver.",
         "transfer_field": "Moves a result from one solver's output into another solver's input.",
         "write_participant_contract": "Writes the fill-in participant script for one solver of a coupled problem into your folder: everything around the solve, which you then write yourself.",
+        "prepare_coupling": "Prepares the sides of a coupled problem in one call: each side's participant script and a config.json naming every key it reads.",
+        "fill_hole": "Puts your code into one marked hole of a written participant script, and changes nothing else.",
     },
     "Set up and develop": {
         "setup_backend": "Explains how to install a missing solver, with the route that works on this system.",

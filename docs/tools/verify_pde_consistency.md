@@ -22,12 +22,9 @@ The text below is the tool's own description, exactly as the AI model receives i
 ??? note "Show the full description"
 
     ```text
-    Does your field actually satisfy the equation the task stated?
-    
-    The body is shared with couple(), which runs this same check on
-    every converged level when it is handed the four arguments. Two
-    wordings of the invitation to call this tool were measured and both
-    failed -- 2 calls against 14 asks, then 0 against 7 -- so the check
-    stopped being something to remember and became something couple()
-    does with what the agent already gave it.
+    RETIRED (one set of checks): runs no check of its own. Whether a field satisfies the equation a result
+            declares is the catalogue's weak-form check, for every declared equation and for one code and several:
+            declare the problem in config.json, write each level's field_level<k>.csv with its cells_level<k>.json, and
+            run couple_levels (your one code as its only participant, or several) or audit_results(work_dir). The
+            arguments are accepted and not read.
     ```

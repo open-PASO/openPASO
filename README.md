@@ -88,7 +88,7 @@ Then connect an AI model, one of two ways:
 ## Documentation
 
 Everything else is on the **[documentation website](https://open-paso.github.io/openPASO/)**:
-installing each solver, both ways of use step by step, all 24 tools the model gets, how openPASO
+installing each solver, both ways of use step by step, all 28 tools the model gets, how openPASO
 checks an answer, coupling two solvers on one problem, troubleshooting, and a glossary for every word.
 
 ## Contribute
