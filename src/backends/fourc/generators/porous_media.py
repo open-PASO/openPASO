@@ -245,7 +245,7 @@ class PorousMediaGenerator(BaseGenerator):
                     "Parsed parameters: MAT : 1\" from "
                     "core/io/src/4C_io_input_spec.cpp. The message quotes "
                     "the surplus text back at you, so it is one of the "
-                    "easier 4C errors to act on. (Audit 2026-08-07, "
+                    "easier 4C errors to act on. (Audited, "
                     "verified by execution: the same deck runs to "
                     "the exit banner \u2014 the literal is 'finished "
                     "normally', with the rank printed into it, so the "
@@ -261,10 +261,7 @@ class PorousMediaGenerator(BaseGenerator):
                     "before anything runs. Signal: \"Section 'POROFLUID "
                     "DYNAMIC' is not a valid section name.\" from "
                     "core/io/src/4C_io_input_file.cpp, exit 1 at parse. "
-                    "(Verified by execution 2026-08-03. An earlier version "
-                    "predicted a silent fallback with uniformly-default "
-                    "result fields and quoted an 'unknown section' banner; "
-                    "neither is real -- that string is not in the binary "
+                    "(Verified by execution. There is no silent fallback with uniformly-default result fields and no 'unknown section' banner -- that string is not in the binary "
                     "and the run never starts.)"
                 ),
                 (
@@ -280,10 +277,7 @@ class PorousMediaGenerator(BaseGenerator):
                     "the sub-factory (e.g. "
                     "Mat::PAR::PoroDensityLaw::create_density_law), so "
                     "the abort surfaces levels below the entry you "
-                    "edited. (Verified by execution 2026-08-06; an "
-                    "earlier version quoted `referenced material ID X "
-                    "not found in MATERIALS`, which is not in the "
-                    "binary.)"
+                    "edited. (Verified by execution; `referenced material ID X not found in MATERIALS` does not exist in the binary.)"
                 ),
                 (
                     "[Numerical] PERMEABILITY must be > 0, but whether "
@@ -299,10 +293,9 @@ class PorousMediaGenerator(BaseGenerator):
                     "the floating point exception, signal 8 -- inside "
                     "EvaluatorMassPressure::evaluate_matrix_and_assemble, "
                     "exit 136 -- a raw SIGFPE naming nothing you wrote. "
-                    "(Verified by execution 2026-08-06; the quoted "
-                    "`zero pivot detected` does not exist in 4C or in "
-                    "Trilinos, and neither does `solver returned "
-                    "status: -3`.)"
+                    "(Verified by execution; there is no message "
+                    "`zero pivot detected` in 4C or in Trilinos, and "
+                    "there is no `solver returned status: -3`.)"
                 ),
                 (
                     "[Input] For single-phase flow, set "
@@ -314,8 +307,8 @@ class PorousMediaGenerator(BaseGenerator):
                     "global_data/4C_global_data_read.cpp, raised inside "
                     "Global::read_materials -- i.e. while the section "
                     "is read, not at a later consistency check. "
-                    "(Verified by execution 2026-08-06; the quoted "
-                    "'material list size mismatch' does not exist.)"
+                    "(Verified by execution; there is no message "
+                    "'material list size mismatch'.)"
                 ),
                 (
                     "[Input] `initial_condition` is a REQUIRED group of "
@@ -332,11 +325,8 @@ class PorousMediaGenerator(BaseGenerator):
                     "symbol, the state phrase, the spec type and the "
                     "name -- so nothing in it exists as one string in "
                     "the source. No time "
-                    "step is ever started. (Verified by execution "
-                    "2026-08-06.  An earlier version predicted a silent "
-                    "wrong-answer trap -- an unphysical zero start with "
-                    "a boundary-layer pressure shock at step 1; the run "
-                    "does not get that far.)"
+                    "step is ever started. (Verified by execution."
+                    "  There is no silent wrong-answer trap -- no unphysical zero start with a boundary-layer pressure shock at step 1; the run does not get that far.)"
                 ),
                 (
                     "[Input] For coupled poroelasticity problems, a "
@@ -348,11 +338,8 @@ class PorousMediaGenerator(BaseGenerator):
                     "4C_fem_general_utils_createdis.hpp, raised inside "
                     "clone_discretization<PoroelastCloneStrategy>. Note "
                     "the message names the section in the retired "
-                    "--SECTION dat spelling. (Verified by execution "
-                    "2026-08-06.  An earlier version quoted "
-                    "`CloningMaterialMap missing for porofluid -> "
-                    "solid` and offered a silent decoupled run as the "
-                    "alternative; neither is real -- the second field "
+                    "--SECTION dat spelling. (Verified by execution."
+                    "  There is no `CloningMaterialMap missing for porofluid -> solid` and no silent decoupled run -- the second field "
                     "is never created, so nothing runs.)"
                 ),
                 (
@@ -366,7 +353,7 @@ class PorousMediaGenerator(BaseGenerator):
                     "values: ...\" from "
                     "core/io/src/4C_io_input_spec_builders.cpp, which "
                     "does enumerate every legal string. (Verified by "
-                    "execution 2026-08-06; the quoted phrase 'unknown "
+                    "execution; the quoted phrase 'unknown "
                     "PROBLEMTYPE' does not exist in 4C.)"
                 ),
                 (
@@ -374,8 +361,7 @@ class PorousMediaGenerator(BaseGenerator):
                     "sets fluid compressibility and CHANGES THE ANSWER, "
                     "but it does not destabilise the solve, and it has "
                     "no practical floor: 4C's own porofluid regression "
-                    "deck ships a value orders of magnitude below the "
-                    "'unphysical' threshold this entry used to assert. "
+                    "deck ships a value orders of magnitude below an 'unphysical' threshold one might assume. "
                     "Signal: raising MAT_PoroDensityLawExp's BULKMODULUS far "
                     "past the claimed 1e10 Pa "
                     "ceiling still completes every time step, never "
@@ -386,7 +372,7 @@ class PorousMediaGenerator(BaseGenerator):
                     "errors out of {} tests' "
                     "(4C_utils_result_test.cpp:181).  Choose it on physics "
                     "(water ~ 2.2e9 Pa, air ~ 1e5 Pa), not on solver "
-                    "fear. (Verified by execution 2026-08-06; the "
+                    "fear. (Verified by execution; the "
                     "claimed 'iterative solvers stagnate' above 1e10 "
                     "and 'unphysical' below 1e6 are both false.)"
                 ),
@@ -414,6 +400,11 @@ class PorousMediaGenerator(BaseGenerator):
 
     # -- Templates -----------------------------------------------------------
 
+    # Problem values in the YAML below are <name> placeholders (no anchoring), like the other placeholders of
+    # this module's templates. Settings kept in the text (not problem values): theta 1 (the time scheme, pending
+    # the author's decision on time-scheme parameters), k_r = 1 (the single phase's relative permeability, by
+    # definition), and the RESULT DESCRIPTION tolerance 1e-06, which decides only whether 4C exits non-zero on
+    # its own result test, never an openPASO verdict.
     _TEMPLATES: dict[str, str] = {
         "single_phase_3d": """\
 # ----------------------------------------------------------------
@@ -421,8 +412,8 @@ class PorousMediaGenerator(BaseGenerator):
 #
 # Simple Darcy flow with:
 #   - Constant permeability, viscosity, and density
-#   - Pressure BC: p = 1.0 at inlet, p = 0.0 at outlet
-#   - Initial condition: p = 0.1 everywhere
+#   - Pressure BC: p = <inlet_pressure> at inlet, p = <outlet_pressure> at outlet
+#   - Initial condition: p = <initial_pressure> everywhere
 #
 # Material hierarchy:
 #   MAT 1: MAT_FluidPoroMultiPhase (top-level, permeability)
@@ -449,11 +440,11 @@ DISCRETISATION:
 
 # -- Porofluid dynamics (NOTE: lowercase section name!) ----------
 porofluid_dynamic:
-  total_simulation_time: 1.0
+  total_simulation_time: <end_time>
   time_integration:
-    number_of_time_steps: 10
-    time_step_size: 0.1
-    theta: 1
+    number_of_time_steps: <number_of_time_steps>
+    time_step_size: <time_step_size>
+    theta: 1                    # One-Step-Theta with theta = 1: backward Euler (a method, not a problem value)
   nonlinear_solver:
     linear_solver_id: 1
   output:
@@ -479,7 +470,7 @@ MATERIALS:
   - MAT: 1
     MAT_FluidPoroMultiPhase:
       LOCAL: false
-      PERMEABILITY: 1.0
+      PERMEABILITY: <permeability>
       NUMMAT: 1
       MATIDS: [10]
       NUMFLUIDPHASES_IN_MULTIPHASEPORESPACE: 1
@@ -487,7 +478,7 @@ MATERIALS:
   - MAT: 10
     MAT_FluidPoroSinglePhase:
       DENSITYLAWID: 103
-      DENSITY: 1.0
+      DENSITY: <density>
       RELPERMEABILITYLAWID: 105
       VISCOSITY_LAW_ID: 104
       DOFTYPEID: 101
@@ -501,53 +492,53 @@ MATERIALS:
   # Density law: exponential (nearly incompressible)
   - MAT: 103
     MAT_PoroDensityLawExp:
-      BULKMODULUS: 100.0
+      BULKMODULUS: <bulk_modulus>
   # Viscosity: constant
   - MAT: 104
     MAT_FluidPoroViscosityLawConstant:
-      VALUE: 0.01
+      VALUE: <viscosity>
   # Relative permeability: constant (k_r = 1 for single phase)
   - MAT: 105
     MAT_FluidPoroRelPermeabilityLawConstant:
       VALUE: 1.0
 
-# -- Initial condition: uniform pressure p = 0.1 ----------------
+# -- Initial condition: uniform pressure p = <initial_pressure> ----------------
 FUNCT1:
   - COMPONENT: 0
-    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "0.1"
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_pressure>"
 
 # -- Boundary conditions (pressure Dirichlet) --------------------
 DESIGN SURF DIRICH CONDITIONS:
-  # Inlet face: p = 1.0
+  # Inlet face: p = <inlet_pressure>
   - E: 1
     ENTITY_TYPE: node_set_id
     NUMDOF: 1
     ONOFF: [1]
-    VAL: [1.0]
+    VAL: [<inlet_pressure>]
     FUNCT: [0]
-  # Outlet face: p = 0.0
+  # Outlet face: p = <outlet_pressure>
   - E: 2
     ENTITY_TYPE: node_set_id
     NUMDOF: 1
     ONOFF: [1]
-    VAL: [0.0]
+    VAL: [<outlet_pressure>]
     FUNCT: [0]
 
 # -- Inline mesh (simple 2x2x5 hex8 block) ----------------------
 # Replace with TRANSPORT GEOMETRY + Exodus for production meshes
 NODE COORDS:
   - "NODE 1  COORD 0.0 0.0 0.0"
-  - "NODE 2  COORD 1.0 0.0 0.0"
-  - "NODE 3  COORD 1.0 1.0 0.0"
-  - "NODE 4  COORD 0.0 1.0 0.0"
-  - "NODE 5  COORD 0.0 0.0 1.0"
-  - "NODE 6  COORD 1.0 0.0 1.0"
-  - "NODE 7  COORD 1.0 1.0 1.0"
-  - "NODE 8  COORD 0.0 1.0 1.0"
-  - "NODE 9  COORD 0.0 0.0 2.0"
-  - "NODE 10 COORD 1.0 0.0 2.0"
-  - "NODE 11 COORD 1.0 1.0 2.0"
-  - "NODE 12 COORD 0.0 1.0 2.0"
+  - "NODE 2  COORD <lx> 0.0 0.0"
+  - "NODE 3  COORD <lx> <ly> 0.0"
+  - "NODE 4  COORD 0.0 <ly> 0.0"
+  - "NODE 5  COORD 0.0 0.0 <z_mid>"
+  - "NODE 6  COORD <lx> 0.0 <z_mid>"
+  - "NODE 7  COORD <lx> <ly> <z_mid>"
+  - "NODE 8  COORD 0.0 <ly> <z_mid>"
+  - "NODE 9  COORD 0.0 0.0 <lz>"
+  - "NODE 10 COORD <lx> 0.0 <lz>"
+  - "NODE 11 COORD <lx> <ly> <lz>"
+  - "NODE 12 COORD 0.0 <ly> <lz>"
 TRANSPORT ELEMENTS:
   - "1 POROFLUIDMULTIPHASE HEX8 1 2 3 4 5 6 7 8 MAT 1"
   - "2 POROFLUIDMULTIPHASE HEX8 5 6 7 8 9 10 11 12 MAT 1"
@@ -559,7 +550,7 @@ DSURF-NODE TOPOLOGY:
   - "NODE 2 DSURFACE 1"
   - "NODE 3 DSURFACE 1"
   - "NODE 4 DSURFACE 1"
-  # Outlet (z = 2 face)
+  # Outlet (z = <lz> face)
   - "NODE 9  DSURFACE 2"
   - "NODE 10 DSURFACE 2"
   - "NODE 11 DSURFACE 2"
@@ -570,7 +561,7 @@ RESULT DESCRIPTION:
       DIS: "porofluid"
       NODE: 1
       QUANTITY: "phi1"
-      VALUE: 1.0
+      VALUE: <inlet_pressure>
       TOLERANCE: 1e-06
 """,
     }
@@ -602,163 +593,3 @@ RESULT DESCRIPTION:
 
     # -- Validation ----------------------------------------------------------
 
-    def validate_parameters(self, params: dict[str, Any]) -> list[str]:
-        """Physics-aware validation of porous media parameters.
-
-        Expected keys in *params* (all optional):
-            PERMEABILITY       - intrinsic permeability
-            BULKMODULUS        - fluid bulk modulus (density law)
-            VISCOSITY          - dynamic viscosity
-            REL_PERMEABILITY   - relative permeability
-            DENSITY            - reference fluid density
-            NUMMAT             - number of sub-materials
-            MATIDS             - list of sub-material IDs
-            NUMFLUIDPHASES_IN_MULTIPHASEPORESPACE - number of fluid phases
-            time_step_size     - time step
-            theta              - one-step-theta parameter
-        """
-        errors: list[str] = []
-
-        # Check permeability
-        perm = params.get("PERMEABILITY")
-        if perm is not None:
-            try:
-                k = float(perm)
-                if k <= 0:
-                    errors.append(
-                        f"PERMEABILITY must be > 0, got {k}.  "
-                        f"Zero permeability means no flow is possible "
-                        f"and the system becomes singular."
-                    )
-            except (TypeError, ValueError):
-                errors.append(
-                    f"PERMEABILITY must be a positive number, got {perm!r}."
-                )
-
-        # Check bulk modulus (density law)
-        bulk = params.get("BULKMODULUS")
-        if bulk is not None:
-            try:
-                K = float(bulk)
-                if K <= 0:
-                    errors.append(
-                        f"BULKMODULUS must be > 0, got {K}."
-                    )
-                elif K > 1e8:
-                    errors.append(
-                        f"WARNING: BULKMODULUS = {K} is very large.  "
-                        f"This may cause numerical issues.  Consider "
-                        f"using MAT_PoroDensityLawConstant for "
-                        f"incompressible fluids."
-                    )
-            except (TypeError, ValueError):
-                errors.append(
-                    f"BULKMODULUS must be a positive number, got {bulk!r}."
-                )
-
-        # Check viscosity
-        visc = params.get("VISCOSITY") or params.get("VALUE")
-        if visc is not None:
-            try:
-                mu = float(visc)
-                if mu <= 0:
-                    errors.append(
-                        f"Viscosity must be > 0, got {mu}."
-                    )
-            except (TypeError, ValueError):
-                errors.append(
-                    f"Viscosity must be a positive number, got {visc!r}."
-                )
-
-        # Check relative permeability
-        rel_perm = params.get("REL_PERMEABILITY")
-        if rel_perm is not None:
-            try:
-                kr = float(rel_perm)
-                if kr <= 0 or kr > 1:
-                    errors.append(
-                        f"Relative permeability must be in (0, 1], got {kr}."
-                    )
-            except (TypeError, ValueError):
-                errors.append(
-                    f"Relative permeability must be a number in (0, 1], "
-                    f"got {rel_perm!r}."
-                )
-
-        # Check density
-        density = params.get("DENSITY")
-        if density is not None:
-            try:
-                rho = float(density)
-                if rho <= 0:
-                    errors.append(
-                        f"DENSITY must be > 0, got {rho}."
-                    )
-            except (TypeError, ValueError):
-                errors.append(
-                    f"DENSITY must be a positive number, got {density!r}."
-                )
-
-        # Check material hierarchy consistency
-        nummat = params.get("NUMMAT")
-        matids = params.get("MATIDS")
-        numphases = params.get("NUMFLUIDPHASES_IN_MULTIPHASEPORESPACE")
-
-        if nummat is not None and matids is not None:
-            try:
-                nm = int(nummat)
-                if isinstance(matids, list) and len(matids) != nm:
-                    errors.append(
-                        f"NUMMAT = {nm} but MATIDS has {len(matids)} entries.  "
-                        f"These must match."
-                    )
-            except (TypeError, ValueError):
-                errors.append(
-                    f"NUMMAT must be a positive integer, got {nummat!r}."
-                )
-
-        if numphases is not None:
-            try:
-                np_ = int(numphases)
-                if np_ < 1:
-                    errors.append(
-                        f"NUMFLUIDPHASES_IN_MULTIPHASEPORESPACE must be >= 1, "
-                        f"got {np_}."
-                    )
-            except (TypeError, ValueError):
-                errors.append(
-                    f"NUMFLUIDPHASES_IN_MULTIPHASEPORESPACE must be a "
-                    f"positive integer, got {numphases!r}."
-                )
-
-        # Check time integration parameter theta
-        theta = params.get("theta")
-        if theta is not None:
-            try:
-                th = float(theta)
-                if th < 0 or th > 1:
-                    errors.append(
-                        f"theta must be in [0, 1], got {th}.  "
-                        f"Use 1.0 for implicit Euler (stable, first-order) "
-                        f"or 0.5 for Crank-Nicolson (second-order)."
-                    )
-            except (TypeError, ValueError):
-                errors.append(
-                    f"theta must be a number in [0, 1], got {theta!r}."
-                )
-
-        # Check time step
-        dt = params.get("time_step_size")
-        if dt is not None:
-            try:
-                step = float(dt)
-                if step <= 0:
-                    errors.append(
-                        f"time_step_size must be > 0, got {step}."
-                    )
-            except (TypeError, ValueError):
-                errors.append(
-                    f"time_step_size must be a positive number, got {dt!r}."
-                )
-
-        return errors

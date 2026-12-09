@@ -50,10 +50,9 @@ KNOWLEDGE = {
         "Gc/l0 ∫ (d + l0^2 ∇d·∇w) dx "
         "= 2 (1-d) ψ⁺(u) w dx"),
     "function_space": (
-        "u: vector Lagrange space (P1 or P2; dolfinx 0.10 "
-        "has no VectorFunctionSpace); d: scalar "
-        "FunctionSpace P1. Both via fem.functionspace with "
-        "basix.ufl.element — u with shape=(gdim,), d scalar."),
+        "u: VectorFunctionSpace (P1 or P2); d: scalar "
+        "FunctionSpace P1. Both via basix.ufl.element — "
+        "u with shape=(gdim,), d scalar."),
     "solver": {
         "staggered": (
             "Alternate Newton on (u | d fixed) then "
@@ -85,13 +84,11 @@ KNOWLEDGE = {
         "ufl.VectorElement / ufl.FiniteElement. "
         "Signal: \"AttributeError: module 'ufl' has no attribute "
         "'VectorElement'\" — the quotes around 'ufl' and "
-        "'VectorElement' are part of the message, and an earlier "
-        "wording here dropped them, so a guard matching the text "
-        "verbatim would have missed. ufl.FiniteElement gives the "
+        "'VectorElement' are part of the message, so a guard that drops them misses it. ufl.FiniteElement gives the "
         "same message with 'FiniteElement'. Raised at ATTRIBUTE "
         "LOOKUP, i.e. as soon as the name is touched, not at "
-        "fem.functionspace construction. (Verified by execution "
-        "2026-08-07, dolfinx 0.10.0 / ufl 2025.2.1.)",
+        "fem.functionspace construction. (Verified by execution on "
+        "dolfinx 0.10.0 / ufl 2025.2.1.)",
         "[Numerical] Length scale l0 ↔ mesh resolution: "
         "elements in the crack-band region need h ≤ l0/2 "
         "to resolve the diffuse damage profile. "
@@ -107,6 +104,9 @@ KNOWLEDGE = {
 VARIANTS = ["2d"]
 
 
+from ..._placeholders import as_float, is_placeholder, setting, value as _v
+
+
 def generate(variant: str, params: dict) -> str:
     generators = {
         "2d": _fracture_2d,
@@ -120,19 +120,26 @@ def generate(variant: str, params: dict) -> str:
 
 
 def _fracture_2d(params: dict) -> str:
-    """FORMAT TEMPLATE — AT2 phase-field on a unit square
+    """FORMAT TEMPLATE — AT2 phase-field on a rectangle [0, lx] x [0, ly]
     with a pre-notched seed (initial damage at left edge),
     pulled in tension. Single staggered Newton step
     (linearized) — for production use, wrap in an outer
     fixed-point loop until ||d_new - d_old|| < tol."""
-    nx = params.get("nx", 32)
-    E = params.get("E", 1.0)
-    nu = params.get("nu", 0.3)
-    Gc = params.get("Gc", 1.0e-3)
-    l0 = params.get("l0", 0.025)
-    disp = params.get("applied_disp", 0.005)
+    nx = _v(params, "nx")
+    E = _v(params, "E")
+    nu = _v(params, "nu")
+    Gc = _v(params, "Gc")
+    l0 = _v(params, "l0")
+    disp = _v(params, "applied_disp")
+    degree_u, degree_d = _v(params, "degree_u"), _v(params, "degree_d")   # displacement and damage degrees
+    notch_length, notch_y = _v(params, "notch_length"), _v(params, "notch_y")   # the initial notch
+    fx, fy = _v(params, "fx"), _v(params, "fy")          # the body force
+    k_res = _v(params, "k_res")                          # residual stiffness of g(d) = (1 - d)^2 + k_res
     mu = E / (2.0 * (1.0 + nu))
     lam = E * nu / ((1.0 + nu) * (1.0 - 2.0 * nu))
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # the rectangle [0, lx] x [0, ly]
+    u_bottom_x, u_bottom_y = _v(params, "u_bottom_x"), _v(params, "u_bottom_y")   # the support: the bottom edge's displacement
+    u_top_x = _v(params, "u_top_x")                      # the top edge's x displacement (its y one is the load)
     return f'''\
 """Phase-field fracture (AT2) — alternate Newton — FEniCSx/dolfinx"""
 from mpi4py import MPI
@@ -142,8 +149,8 @@ import basix.ufl
 import ufl
 import numpy as np
 
-domain = mesh.create_unit_square(MPI.COMM_WORLD, {nx}, {nx},
-                                 mesh.CellType.triangle)
+domain = mesh.create_rectangle(MPI.COMM_WORLD, [[0.0, 0.0], [{lx}, {ly}]], [{nx}, {nx}],
+                               mesh.CellType.triangle)
 gdim = domain.geometry.dim
 tdim = domain.topology.dim
 fdim = tdim - 1
@@ -158,19 +165,19 @@ disp_val = {disp}
 # u : vector P1; d : scalar P1
 V_u = fem.functionspace(
     domain,
-    basix.ufl.element("Lagrange", domain.basix_cell(), 1,
+    basix.ufl.element("Lagrange", domain.basix_cell(), {degree_u},
                        shape=(gdim,)))
 V_d = fem.functionspace(
     domain,
-    basix.ufl.element("Lagrange", domain.basix_cell(), 1))
+    basix.ufl.element("Lagrange", domain.basix_cell(), {degree_d}))
 
 u_h = fem.Function(V_u, name="displacement")
 d_h = fem.Function(V_d, name="damage")
 d_h.x.array[:] = 0.0
 
-# Initial notch: damage = 1 at left edge, mid-height
+# Initial notch: damage = 1 (fully broken) from the left edge, around y = {notch_y}
 def initial_notch(x):
-    return ((x[0] < 0.05) & (np.abs(x[1] - 0.5) < l0_val))
+    return ((x[0] < {notch_length}) & (np.abs(x[1] - {notch_y}) < l0_val))
 notch_dofs = fem.locate_dofs_geometrical(V_d, initial_notch)
 d_h.x.array[notch_dofs] = 1.0
 
@@ -189,23 +196,24 @@ def psi_plus(w):
 # --- Displacement subproblem (d fixed) ---
 u_tr = ufl.TrialFunction(V_u)
 v_tr = ufl.TestFunction(V_u)
-g_d = (1.0 - d_h) ** 2 + 1e-6
+g_d = (1.0 - d_h) ** 2 + {k_res}
 a_u = g_d * ufl.inner(sigma(u_tr), eps(v_tr)) * ufl.dx
 L_u = ufl.inner(fem.Constant(
-    domain, default_scalar_type((0.0, 0.0))), v_tr) * ufl.dx
+    domain, default_scalar_type(({fx}, {fy}))), v_tr) * ufl.dx
 
 # Bottom u = 0, top u_y = disp
 def bottom(x): return np.isclose(x[1], 0.0)
-def top(x):    return np.isclose(x[1], 1.0)
+def top(x):    return np.isclose(x[1], {as_float(ly)})
 bot_facets = mesh.locate_entities_boundary(
     domain, fdim, bottom)
 top_facets = mesh.locate_entities_boundary(
     domain, fdim, top)
 u_bot = fem.Function(V_u)
-u_bot.x.array[:] = 0.0
+u_bot.interpolate(lambda x: (np.full_like(x[0], {u_bottom_x}), np.full_like(x[0], {u_bottom_y})))
 u_top = fem.Function(V_u)
 def set_top(x):
-    arr = np.zeros_like(x[:gdim])
+    arr = np.empty_like(x[:gdim])
+    arr[0] = {u_top_x}
     arr[1] = disp_val
     return arr
 u_top.interpolate(set_top)

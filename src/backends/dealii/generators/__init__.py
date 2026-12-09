@@ -32,6 +32,7 @@ _TEMPLATE_SPECS: dict[str, tuple[str, str]] = {
     "poisson_3d_mixed_bc":       (".poisson_mixed_bc",     "_poisson_3d_mixed_bc"),
     # elasticity
     "linear_elasticity_2d":      (".elasticity",           "_elasticity_2d"),
+    "linear_elasticity_3d":      (".elasticity",           "_elasticity_3d"),
     "linear_elasticity_thick_beam": (".elasticity",        "_elasticity_thick_beam"),
     # heat
     "heat_2d_transient":         (".heat",                 "_heat_2d_transient"),

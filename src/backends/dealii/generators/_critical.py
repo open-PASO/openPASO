@@ -21,19 +21,27 @@ Content rules for this module:
 
 from __future__ import annotations
 
+import re
+
 
 # ── 1. The smallest COMPLETE deal.II program that solves something ──
 #
-# Kept literal and complete on purpose: a weak model asked for "a
-# Poisson solver" should be able to copy this, change the marked
-# lines, and get a running program. Nothing here is pseudo-code.
+# Kept complete on purpose: a weak model asked for "a Poisson solver"
+# should be able to copy this, set its SET_<name> problem values (D7: the
+# template shows the format, the agent determines the values), and get a
+# running program. Nothing here is pseudo-code. Set to its former worked
+# case, it prints what it printed before (batch 10G, item 3).
 
 MINIMAL_COMPLETE_PROGRAM = r"""
 // ---------------------------------------------------------------
-// FILE: main.cc   — complete, compiles as-is, solves -Lap(u)=1 on
-// the unit square with u=0 on the whole boundary and writes a VTU.
-// Change ONLY the lines marked [PROBLEM] to solve a different one.
+// FILE: main.cc   — complete; solves -Lap(u) = f on [0, L]^dim with
+// u = g on the whole boundary and writes a VTU. Its problem values are
+// named placeholders SET_<name>: set each one for your problem (one left
+// unset does not compile, and the compiler names it). The lines marked
+// [PROBLEM] are the ones a different problem changes.
 // ---------------------------------------------------------------
+#include <deal.II/base/logstream.h>
+#include <deal.II/base/revision.h>
 #include <deal.II/base/quadrature_lib.h>
 #include <deal.II/base/function.h>
 #include <deal.II/grid/tria.h>
@@ -58,17 +66,22 @@ using namespace dealii;
 
 int main()
 {
+  deallog.depth_console(2);   // and SolverControl at its defaults: a log flag adds a line per iteration
+  // the library's own line, its version and git revision from its headers, so the console shows
+  // which code ran whatever the solve (a direct one prints none)
+  deallog << DEAL_II_PACKAGE_NAME << ' ' << DEAL_II_PACKAGE_VERSION << ", git revision " << DEAL_II_GIT_REVISION
+          << std::endl;
   const unsigned int dim = 2;                       // [PROBLEM] 2 or 3
 
   // 1. MESH  (REQUIRED). colorize=true gives each face its own
   //    boundary_id; with the default false EVERY face gets id 0.
   Triangulation<dim> tria;
-  GridGenerator::hyper_cube(tria, 0., 1., /*colorize=*/true);
-  tria.refine_global(4);                            // [PROBLEM] resolution
+  GridGenerator::hyper_cube(tria, 0., SET_L, /*colorize=*/true); // [PROBLEM] domain
+  tria.refine_global(SET_refinements);              // [PROBLEM] resolution
 
   // 2. ELEMENT + DOFS  (REQUIRED, and in this order: refine first,
   //    distribute afterwards).
-  FE_Q<dim>       fe(1);                            // [PROBLEM] degree
+  FE_Q<dim>       fe(SET_degree);                   // [PROBLEM] degree
   DoFHandler<dim> dof_handler(tria);
   dof_handler.distribute_dofs(fe);
 
@@ -82,7 +95,7 @@ int main()
   DoFTools::make_hanging_node_constraints(dof_handler, constraints);
   for (const types::boundary_id id : tria.get_boundary_ids())   // [PROBLEM]
     VectorTools::interpolate_boundary_values(                   // BCs
-        dof_handler, id, Functions::ZeroFunction<dim>(), constraints);
+        dof_handler, id, Functions::ConstantFunction<dim>(SET_u_boundary), constraints);
   constraints.close();
 
   // 4. SPARSITY + ALLOCATION  (REQUIRED).
@@ -117,7 +130,7 @@ int main()
               cell_A(i, j) += fe_values.shape_grad(i, q) *   // [PROBLEM]
                               fe_values.shape_grad(j, q) *   // bilinear
                               fe_values.JxW(q);              // form
-            cell_b(i) += 1.0 *                               // [PROBLEM]
+            cell_b(i) += SET_source *                        // [PROBLEM]
                          fe_values.shape_value(i, q) *       // source
                          fe_values.JxW(q);
           }
@@ -389,12 +402,10 @@ CRITICAL_KNOWLEDGE: dict = {
         ),
         "there_is_no_cg_breakdown_message": (
             "'SolverCG reports breakdown' is not a thing deal.II can "
-            "print. The only breakdown guards in solver_cg.h are "
-            "Debug-only Assert(std::abs(...) != 0., ExcDivideByZero()) "
-            "checks on p_dot_A_dot_p and on the previous r^T P r "
-            "(previous_r_dot_preconditioner_dot_r), so they are compiled "
-            "out on Release entirely, and even on Debug they need p^T A p "
-            "(or the previous r^T P r) to be EXACTLY 0.0 — which in "
+            "print. The only breakdown guard in solver_cg.h is "
+            "Assert(std::abs(p_dot_A_dot_p) != 0., ExcDivideByZero()), "
+            "so it is compiled out on Release entirely, and even on "
+            "Debug it needs p^T A p to be EXACTLY 0.0 — which in "
             "practice means a literally zero operator. A merely "
             "indefinite or singular matrix produces NaN instead: the "
             "residual goes to nan and the solver throws "
@@ -568,30 +579,22 @@ CRITICAL_KNOWLEDGE: dict = {
             "that is (x_lo,y_lo), (x_hi,y_lo), (x_lo,y_hi), "
             "(x_hi,y_hi) — the last two are SWAPPED relative to how "
             "one naturally traces a quadrilateral. Verified on the "
-            "same four corner points of a rectangle (Release build, "
-            "deal.II 9.7.1 and 9.8.0-pre): the cyclic ordering produced "
-            "a twisted cell whose summed JxW is exactly 0, with no "
-            "complaint at all, while the lexicographic ordering produced "
-            "the correct positive area. For other quadrilaterals the "
-            "cyclic ordering gave a negative or a wrong positive area "
-            "(-1 and 0.5 where the true areas are 2 and 1.5). A Debug "
-            "build stops in general_cell's own volume check ('The "
-            "volume of the cell is not greater than zero. This could be "
-            "due to the wrong ordering of the vertices.') when that "
-            "volume is zero or negative; a wrong positive volume passes "
-            "it. Signal: integrate the mesh (sum fe_values.JxW(q)) "
+            "same four corner points: the cyclic ordering produced a "
+            "cell of NEGATIVE volume and no complaint at all, while "
+            "the lexicographic ordering produced the correct positive "
+            "area. Signal: integrate the mesh (sum fe_values.JxW(q)) "
             "immediately after creating it and require the result to "
             "be positive and equal to the area/volume you intended. "
             "The same ordering convention applies to the corner "
             "vectors of parallelepiped / subdivided_parallelepiped."
         ),
+        # what the boundary-condition trap above (step 5, TRAP 1) does not say: it names hyper_cube, hyper_rectangle
+        # and subdivided_hyper_rectangle and says to pass colorize=true
         "colorize_is_off_by_default_everywhere": (
-            "hyper_cube, hyper_rectangle, subdivided_hyper_rectangle, "
             "enclosed_hyper_cube, hyper_shell, parallelepiped, "
-            "general_cell and friends all take colorize as a "
-            "DEFAULT-FALSE trailing argument. Pass true whenever you "
-            "intend to distinguish faces; see the boundary-condition "
-            "trap above."
+            "general_cell and friends take colorize as a "
+            "DEFAULT-FALSE trailing argument too, as the "
+            "boundary-condition trap above says of the others."
         ),
         "curved_domains_need_a_manifold_AND_a_mapping": (
             "[Mesh] On a curved domain TWO things are needed and they do "
@@ -604,8 +607,7 @@ CRITICAL_KNOWLEDGE: dict = {
             "in 2D and 3D over three refinement levels and two mapping "
             "degrees: with NO manifold attached the computed volume is "
             "stuck at the coarse straight-edged value and REFINEMENT "
-            "DOES NOT IMPROVE IT - it changes only at round-off level "
-            "(relative changes of order 1e-14 in 2D and 1e-13 in 3D), "
+            "DOES NOT IMPROVE IT AT ALL - bit-identical at every level, "
             "because new vertices are placed by straight-line "
             "interpolation so the mesh never approaches the circle or "
             "the sphere - and a higher mapping degree does not help "
@@ -613,31 +615,25 @@ CRITICAL_KNOWLEDGE: dict = {
             "with the manifold attached but MappingQ(1) the error falls "
             "under refinement but slowly; with the manifold attached "
             "and MappingQ(3) even the UNREFINED coarse mesh is already "
-            "accurate to about 2e-4 relative in 2D (4e-3 in 3D), and "
-            "refinement reduces the error further, though not to "
-            "round-off within these levels (still about 5e-8 in 2D and "
-            "3e-7 in 3D after two refinements). GridGenerator's curved generators "
+            "accurate to a few parts in ten thousand, and refinement "
+            "takes it to round-off. GridGenerator's curved generators "
             "(hyper_ball, hyper_shell, cylinder, torus, ...) attach the "
             "right manifold for you - so the usual ways to lose it are "
             "Triangulation::reset_all_manifolds(), building the mesh by "
             "merging or flattening (neither carries manifolds over), "
             "and importing from a file, where there is no curvature "
             "information at all. Signal: refine once and integrate "
-            "again. If the summed JxW changes only at round-off level "
-            "(relative change below about 1e-12) on a domain you "
-            "believe is curved, no manifold is attached. "
+            "again. If the summed JxW does not change AT ALL on a "
+            "domain you believe is curved, no manifold is attached. "
             "Nothing is raised."
         ),
+        # the four cases it catches are stated, each with this check as its signal, where each is (step 6b's signal,
+        # general_cell_vertex_order and curved_domains_need_a_manifold_AND_a_mapping above)
         "integrate_the_mesh_before_you_trust_it": (
             "Summing fe_values.JxW(q) over the whole mesh and "
             "comparing against the domain volume is the single "
-            "cheapest correctness check in deal.II. Verified to catch "
-            "all four of: a wrong-handed cell from general_cell, a "
-            "simplex mesh with a hypercube mapping, a hypercube "
-            "quadrature rule on a simplex mesh, and a curved domain "
-            "with no manifold attached. None of those raise anything "
-            "in a Release build; in a Debug build general_cell stops "
-            "when the cell's volume is zero or negative."
+            "cheapest correctness check in deal.II. None of the four "
+            "wrong meshes above raises anything, in either build."
         ),
     },
 
@@ -699,18 +695,11 @@ CRITICAL_KNOWLEDGE: dict = {
             "AssertThrow and therefore fires in Release too."
         ),
         "solvers_that_need_care": (
-            "SolverQMRS failed on a plain SPD Poisson system with "
-            "PreconditionSSOR where CG, GMRES, FGMRES, Bicgstab and "
-            "MinRes all converged. Measured on deal.II 9.7.1 and "
-            "9.8.0-pre: once the residual stagnates, its breakdown test "
-            "(|q.Aq| below the default breakdown_threshold of 1e-16) "
-            "restarts the iteration, and the restarts bypass the "
-            "SolverControl step limit, so solve() never returns and "
-            "never throws. With deallog at its default depth it prints "
-            "nothing at all; with depth_console(2) it prints 'Failure "
-            "step N value ...' then 'Restart step N+1', forever. Run it "
-            "under an external timeout and treat it as a specialist "
-            "tool, not a drop-in. SolverRichardson converged but needed an order "
+            "SolverQMRS went to NaN on a plain SPD Poisson system with "
+            "PreconditionSSOR (NoConvergence with a nan residual after "
+            "a dozen or so steps) where CG, GMRES, FGMRES, Bicgstab and "
+            "MinRes all converged — treat it as a specialist tool, not "
+            "a drop-in. SolverRichardson converged but needed an order "
             "of magnitude more iterations than the Krylov methods; it "
             "is a smoother, not a solver. SolverMinRes and "
             "SolverBicgstab both worked and are the right fallbacks for "
@@ -740,3 +729,43 @@ CRITICAL_KNOWLEDGE: dict = {
         ),
     },
 }
+
+
+# ── THE SparsityPattern'S LIFETIME, SAID WHERE EACH TEMPLATE DECLARES ONE ──
+#
+# A served template declares its SparsityPattern and the matrix built on it in one scope; a program that moves the
+# setup into a class, the matrix a member and the pattern a local of setup_system(), crashes with no message in this
+# Release build. The fact is said in the template, above the declaration a program copies (backend.generate_input
+# puts it there), and nowhere in the knowledge records: the physics reply serves those whole up to its limit, and a
+# longer record costs other entries.
+# Measured on this install (deal.II 9.8.0-pre, Release, ~/dealii/build), on a program of its own: -Laplace(u) = 1 on
+# the unit square, Q1, a class whose setup_system() declared the SparsityPattern as a local and reinit'ed the member
+# matrix with it. At 25, 81 and 1089 dofs the run exited 139 at the first add() of the assembly, gdb's frame #0
+# dealii::SparsityPattern::operator()(unsigned int, unsigned int) const; with target_compile_definitions(... PRIVATE
+# DEBUG) it aborted (134) in ObserverPointer<const SparsityPattern, SparseMatrix<double>>::get() with "The object
+# pointed to is not valid anymore."; the same program with the pattern a member beside the matrix ran (exit 0).
+SPARSITY_LIFETIME_COMMENT = (
+    "{name} MUST LIVE AS LONG AS THE MATRIX BUILT ON IT: the matrix keeps a pointer to it, not a copy.\n"
+    "In a class it is a member beside the matrix, never a local of a setup function (setup_system()):\n"
+    "destroyed when that function returns, it leaves the matrix reading freed memory, and the first\n"
+    "add() of the assembly dies with exit code 139 and no message (gdb's frame #0:\n"
+    "dealii::SparsityPattern::operator(); measured on this install)."
+)
+_PATTERN_DECLARATION = re.compile(r"^([ \t]*)SparsityPattern[ \t]+(\w+)[ \t]*;", re.M)
+# The length up to which prepare_simulation and examples serve a template whole (consolidated.py's TEMPLATE_LIMIT and
+# EX_TEMPLATE_LIMIT): a template already past it is cut at its end, and a comment would cut more of it, so it gets none.
+_SERVED_TEMPLATE_LIMIT = 12000
+
+
+def with_lifetime_comment(program: str) -> str:
+    """`program` (a served template's text) with SPARSITY_LIFETIME_COMMENT above its first SparsityPattern declaration,
+    at that line's indentation; unchanged when it declares none, or when the comment would take it past the length a
+    reply serves whole."""
+    m = _PATTERN_DECLARATION.search(program)
+    if m is None:
+        return program
+    indent, name = m.group(1), m.group(2)
+    comment = "".join(f"{indent}// {line}\n" for line in SPARSITY_LIFETIME_COMMENT.format(name=name).split("\n"))
+    if len(program) + len(comment) > _SERVED_TEMPLATE_LIMIT:
+        return program
+    return program[:m.start()] + comment + program[m.start():]

@@ -3,22 +3,26 @@
 from ._common import output_idioms
 
 
+from ..._placeholders import as_float, is_placeholder, markup_value as _v, setting
+
+
 def _collisional_box_2d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values for
-    your specific problem.
+    """FORMAT TEMPLATE — every problem value is a <name> placeholder unless
+    params give it; determine each one for your specific problem.
 
     Collisional argon in a 2d box, with the cell Knudsen number reported so the
     grid resolution is visible in the stats table.
     """
-    nx = params.get("nx", 20)
-    ny = params.get("ny", 20)
-    lx = params.get("lx", 1.0e-4)
-    ly = params.get("ly", 1.0e-4)
-    nrho = params.get("nrho", 7.07043e23)
-    fnum = params.get("fnum", 6.0e11)
-    temp = params.get("temp", 273.15)
-    dt = params.get("dt", 1.0e-9)
-    nsteps = params.get("nsteps", 500)
+    nx = _v(params, "nx")
+    ny = _v(params, "ny")
+    lx = _v(params, "lx")
+    ly = _v(params, "ly")
+    nrho = _v(params, "nrho")
+    fnum = _v(params, "fnum")
+    temp = _v(params, "temp")
+    dt = _v(params, "dt")
+    nsteps = _v(params, "nsteps")
+    v_init_x, v_init_y = _v(params, "v_init_x"), _v(params, "v_init_y")   # the gas's initial bulk velocity (z: the 2d plane reduction)
     return f"""\
 # Collisional (VSS) argon in a 2d box - SPARTA DSMC
 seed             12345
@@ -27,7 +31,7 @@ boundary         rr rr p
 create_box       0 {lx} 0 {ly} -0.5 0.5
 create_grid      {nx} {ny} 1
 species          ar.species Ar
-mixture          gas Ar vstream 0.0 0.0 0.0 temp {temp}
+mixture          gas Ar vstream {v_init_x} {v_init_y} 0.0 temp {temp}
 global           nrho {nrho} fnum {fnum}
 # 'vss' is the only collide style compiled into this build. The mixture named
 # here must contain EVERY species loaded by 'species', and the .vss file must
@@ -39,11 +43,7 @@ compute          nr grid all species nrho
 compute          tg thermal/grid all all temp
 fix              fnr ave/grid all 1 100 100 c_nr[*]
 fix              ftg ave/grid all 1 100 100 c_tg[*]
-# one species: fnr averages one value, so it is a per-grid VECTOR, named
-# f_fnr. With several species it is an array, named f_fnr[*]; SPARTA
-# 27Aug2026 refuses f_fnr[*] on a vector ('Cannot use wildcard with
-# f_fnr[*] because it does not produce multiple values').
-compute          lam lambda/grid f_fnr f_ftg lambda knall
+compute          lam lambda/grid f_fnr[*] f_ftg lambda knall
 compute          knmin reduce min c_lam[2]
 timestep         {dt}
 stats            100
@@ -53,23 +53,24 @@ run              {nsteps}
 
 
 def _internal_energy_box_2d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values for
-    your specific problem.
+    """FORMAT TEMPLATE — every problem value is a <name> placeholder unless
+    params give it; determine each one for your specific problem.
 
     Diatomic nitrogen relaxing from a cold rotational mode toward the
     translational temperature. Demonstrates that trot/tvib only evolve when a
     collide command is present.
     """
-    nx = params.get("nx", 10)
-    ny = params.get("ny", 10)
-    lx = params.get("lx", 1.0e-4)
-    ly = params.get("ly", 1.0e-4)
-    nrho = params.get("nrho", 7.07043e22)
-    fnum = params.get("fnum", 7.07043e11)
-    temp = params.get("temp", 273.15)
-    trot = params.get("trot", 100.0)
-    dt = params.get("dt", 1.0e-9)
-    nsteps = params.get("nsteps", 500)
+    nx = _v(params, "nx")
+    ny = _v(params, "ny")
+    lx = _v(params, "lx")
+    ly = _v(params, "ly")
+    nrho = _v(params, "nrho")
+    fnum = _v(params, "fnum")
+    temp = _v(params, "temp")
+    trot = _v(params, "trot")
+    dt = _v(params, "dt")
+    nsteps = _v(params, "nsteps")
+    v_init_x, v_init_y = _v(params, "v_init_x"), _v(params, "v_init_y")   # the gas's initial bulk velocity (z: the 2d plane reduction)
     return f"""\
 # Rotational relaxation of N2 in a 2d box - SPARTA DSMC
 seed             12345
@@ -79,7 +80,7 @@ create_box       0 {lx} 0 {ly} -0.5 0.5
 create_grid      {nx} {ny} 1
 species          air.species N2
 # trot starts BELOW temp; collisions pull the two together
-mixture          gas N2 vstream 0.0 0.0 0.0 temp {temp} trot {trot}
+mixture          gas N2 vstream {v_init_x} {v_init_y} 0.0 temp {temp} trot {trot}
 global           nrho {nrho} fnum {fnum}
 collide          vss gas air.vss
 create_particles gas n 0
@@ -128,7 +129,7 @@ KNOWLEDGE = {
             "species is caught only when the collision model is set up. "
             "Signal: 'ERROR: Illegal collide command (../collide_vss.cpp:47)' "
             "for the missing filename; 'ERROR on proc 0: Species <X> did not "
-            "appear in VSS parameter file (../collide_vss.cpp:924)' (line 1075 in 27Aug2026) when the "
+            "appear in VSS parameter file (../collide_vss.cpp:924)' when the "
             "file is the wrong one for your species (e.g. handing air.vss to "
             "an argon deck).",
 
@@ -138,8 +139,8 @@ KNOWLEDGE = {
             "FIRST RUN, not when the collide line is parsed, so a deck that "
             "never reaches 'run' never reports it. "
             "Signal: 'ERROR: Collision mixture does not contain all species "
-            "(../collide.cpp:159)' (line 185 in 27Aug2026); a mistyped mixture ID instead gives "
-            "'ERROR: Collision mixture does not exist (../collide.cpp:155)' (line 181 in 27Aug2026).",
+            "(../collide.cpp:159)'; a mistyped mixture ID instead gives "
+            "'ERROR: Collision mixture does not exist (../collide.cpp:155)'.",
 
             "[Physics] Without a collide command, create_particles gives every "
             "particle ZERO rotational and vibrational energy even when the "
@@ -153,7 +154,7 @@ KNOWLEDGE = {
             "the offending keyword, so check the spelling against the compiled "
             "build rather than against a doc page for another version. "
             "Signal: 'ERROR: Illegal collide_modify command "
-            "(../collide.cpp:1727)' (line 2344 in 27Aug2026).",
+            "(../collide.cpp:1727)'.",
 
             "[Physics] ROTATIONAL relaxation is active by default but "
             "VIBRATIONAL relaxation is not: with no collide_modify the "
@@ -167,13 +168,11 @@ KNOWLEDGE = {
             "silent: with create_particles first, Tvib is exactly 0 at step 0 "
             "and creeps up from there by collisions alone, staying orders of "
             "magnitude below the mixture's tvib for the whole run, with rc = 0 "
-            "and no warning. An earlier wording said only 'Tvib is nonzero "
-            "from step 0', which is true of one of the two orderings. "
-            "'collide_modify vibrate discrete' is NOT the "
-            "quiet no-op an earlier wording claimed: for any species whose "
+            "and no warning. 'Tvib is nonzero from step 0' is true of only one of the two orderings. "
+            "'collide_modify vibrate discrete' is NOT a quiet no-op: for any species whose "
             "vibdof is > 2 and which has no 'vibfile' on the species line it "
             "ABORTS at run setup with 'ERROR: Discrete vibrational info for "
-            "species <X> not read in (../particle.cpp:177)' (line 176 in 27Aug2026) "
+            "species <X> not read in (../particle.cpp:177)' "
             "(particle.cpp skips the check only for vibdof <= 2). For a "
             "vibdof <= 2 species it is accepted and starts at 0, but it does "
             "not stay there — it is zero for the first stats blocks and then "
@@ -183,7 +182,7 @@ KNOWLEDGE = {
             "Signal: a Tvib column that is exactly 0.0 on every stats line "
             "while the Trot column moves — rc = 0, no warning — which "
             "identifies the DEFAULT (no collide_modify) case; the 'discrete' "
-            "mistake announces itself with the particle.cpp:177 (line 176 in 27Aug2026) abort "
+            "mistake announces itself with the particle.cpp:177 abort "
             "instead.",
 
             "[Output] 'compute grid <grp> <mix> tvib' and 'compute tvib/grid "
@@ -216,7 +215,7 @@ KNOWLEDGE = {
             "temp' tracks the interpolated target rather than the gas — plot "
             "it against step and it is a straight line from Tstart to Tstop, "
             "which is the confirmation that you are reading the thermostat and "
-            "not the physics. (Verified 2026-08-07)",
+            "not the physics. (Verified)",
 
             "[Output] 'fix <ID> ave/histo Nevery Nrepeat Nfreq lo hi Nbin "
             "<value>' needs 'mode vector' for any per-particle or per-grid "
@@ -232,11 +231,11 @@ KNOWLEDGE = {
             "were looking for. Check [2] against [1] before reading any bin, "
             "and widen lo/hi rather than adding bins. "
             "Signal: 'ERROR: Fix ave/histo cannot input per-particle values in "
-            "scalar mode (../fix_ave_histo.cpp:228)' (line 230 in 27Aug2026) and the per-grid twin at "
+            "scalar mode (../fix_ave_histo.cpp:228)' and the per-grid twin at "
             "line 231; 'ERROR: Illegal fix ave/histo command "
             "(../fix_ave_histo.cpp:53)' when lo, hi or Nbin are omitted. A "
             "f_ID[1] equal to Nrepeat rather than to the particle count means "
-            "you are histogramming a global scalar. (Verified 2026-08-07)",
+            "you are histogramming a global scalar. (Verified)",
 
 "[Numerical] 'fix <ID> dt/reset <Nevery> <c_ID|f_ID> <weight> "
             "<resetflag>' can change the global timestep underneath a running "
@@ -255,7 +254,7 @@ KNOWLEDGE = {
             "resetflag 0 or no fix at all; a Dt column that steps at multiples "
             "of Nevery means the timestep is being rewritten, and the "
             "convergence study you thought you were running is not one. "
-            "(Verified 2026-08-07)",
+            "(Verified)",
         ],
     },
 }

@@ -206,7 +206,7 @@ class NgsolveBackend(SolverBackend):
                 description="Incompressible Navier-Stokes (IMEX time-stepping)",
                 spatial_dims=[2],
                 element_types=["VectorH1-P2 + H1-P1"],
-                template_variants=["2d"],
+                template_variants=["2d_transient"],
             ),
             PhysicsCapability(
                 name="maxwell",
@@ -273,7 +273,7 @@ class NgsolveBackend(SolverBackend):
             ),
             PhysicsCapability(
                 name="dg_methods",
-                description="Interior-penalty DG (SIPG) for advection-diffusion using the L2(mesh, order=k, dgjumps=True) space",
+                description="Interior-penalty DG (SIPG) for advection-diffusion using L2 dglagrange space",
                 spatial_dims=[2],
                 element_types=["L2-DG-Pk"],
                 template_variants=["2d"],
@@ -462,9 +462,12 @@ class NgsolveBackend(SolverBackend):
 
         return job
 
+    # the kinds of file get_result_files collects; a run tool names them where a run wrote none of them
+    result_file_patterns = ("*.vtu", "*.vtk", "*.pvd")
+
     def get_result_files(self, job: JobHandle) -> list[Path]:
         results = []
-        for ext in ["*.vtu", "*.vtk", "*.pvd"]:
+        for ext in self.result_file_patterns:
             results.extend(job.work_dir.rglob(ext))
         return sorted_by_step(results)
 

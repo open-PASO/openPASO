@@ -343,25 +343,6 @@ def _normalise(s: str) -> str:
     return s.strip()
 
 
-# The directories in front of a source file named by an error message.
-_SOURCE_DIRS_RE = re.compile(
-    r"(?:[\w.~+-]*/)+(?=[\w.+-]+\.(?:c|cc|cpp|cxx|h|hh|hpp|hxx)\b)")
-
-
-def _fold_source_paths(s: str) -> str:
-    """Keep only the file name where an error names a source file.
-
-    The same error names its source file differently depending on how the
-    solver was built. SPARTA built with make prints
-    "(../compute_reduce.cpp:232)"; built with CMake, as Spack builds it, it
-    prints the absolute path of the build directory. Measured on SPARTA
-    27Aug2026: the whole error line of the Spack build matched no entry, not
-    even by words, because the path's words outnumber the message's. The same
-    line from the make build matched its entry verbatim.
-    """
-    return _SOURCE_DIRS_RE.sub("", s)
-
-
 # DOMAIN VOCABULARY. An agent and an entry routinely name the same thing
 # differently, and the mismatch silently defeats token matching. Measured case
 # that motivated this: the query "element locking hexahedral" scored 1/3 against
@@ -509,15 +490,8 @@ def match_signal(entry: dict[str, Any], query: str) -> tuple[str, float]:
         return "substring", 1.0
     if q in whole:
         return "substring_body", 0.85
-    # A match only on the folded text is still the same error: the two sides
-    # differ only in where the solver was built.
-    q = _fold_source_paths(q)
-    if sig and q in _fold_source_paths(sig):
-        return "substring", 1.0
-    if q in _fold_source_paths(whole):
-        return "substring_body", 0.85
 
-    qt = _tokens(q)
+    qt = _tokens(query)
     if not qt:
         return "", 0.0
     wt = _tokens(entry.get("text", ""))
@@ -563,6 +537,10 @@ def _strings_under(value: Any) -> list[str]:
 # purpose: the point is to rescue the ONE decisive entry the agent could
 # not name, not to hand back the corpus it was trying to narrow.
 _RELATED_CAP = 8
+# THE CODE'S FACTS A SIGNAL SEARCHES BESIDE ITS PITFALLS (consolidated._facts_for_a_signal): the numbered facts of its
+# deciding block and its own point evaluation, facts of the code, so a physics filter keeps them as it keeps the code's
+# general input pitfalls.
+FACTS_GROUPS = ("the code's facts", "the code's own point evaluation")
 
 
 def narrow(all_pitfalls: dict[str, Any], *, physics: str = "",
@@ -602,7 +580,7 @@ def narrow(all_pitfalls: dict[str, Any], *, physics: str = "",
         # going to bite it.
         general = [e for e in kept
                    if e["physics"] in ("general_input_format", "element_types",
-                                       "community_contributed")
+                                       "community_contributed") + FACTS_GROUPS
                    and e not in sel]
         # A FILTER THAT MATCHES NOTHING MUST NOT EMPTY THE ANSWER.
         #
@@ -657,6 +635,10 @@ def narrow(all_pitfalls: dict[str, Any], *, physics: str = "",
         scored = []
         for e in kept:
             mode, score = match_signal(e, signal)
+            # A FACT OF THE CODE IS FOUND BY ITS WORDS: a share of the query's tokens in one of its long numbered
+            # facts is no finding, and would repeat a fact a pitfall entry the signal names states already
+            if mode == "some_tokens" and e["physics"] in FACTS_GROUPS:
+                continue
             if mode:
                 scored.append((score, mode, e))
                 match_report[mode] = match_report.get(mode, 0) + 1

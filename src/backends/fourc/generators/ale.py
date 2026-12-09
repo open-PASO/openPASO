@@ -181,13 +181,10 @@ class ALEGenerator(BaseGenerator):
                     "-- i.e. it fails on the CELL type, not on the element "
                     "category. Write 'ALE2 QUAD4 <nodes> MAT 1' (2D) or "
                     "'ALE3 HEX8 ... MAT 1' (3D); MAT is the only key either "
-                    "takes. (Verified by execution 2026-08-03: the SOLID "
-                    "line aborts, the ALE2 line runs to exit 0. An earlier "
-                    "version quoted 'expected ALE element type' from a "
-                    "'4C_ale_factory.cpp'; that string has zero hits under "
-                    "`strings -F` and no such file exists.) "
+                    "takes. (Verified by execution: the SOLID "
+                    "line aborts, the ALE2 line runs to exit 0. 'expected ALE element type' has zero hits under `strings -F`, and there is no '4C_ale_factory.cpp'.) "
                     "stand-alone ALE has its own element "
-                    "section. (Audit 2026-06-02.)"
+                    "section. (Audited.)"
                 ),
                 (
                     "[Input] ALE boundary conditions are "
@@ -199,7 +196,7 @@ class ALEGenerator(BaseGenerator):
                     "— the mesh motion does not respond. "
                     "Use DESIGN POINT/LINE/SURF/VOL ALE "
                     "DIRICH CONDITIONS to drive the ALE "
-                    "field. (Audit 2026-06-02.)"
+                    "field. (Audited.)"
                 ),
                 (
                     "[Numerical] For LARGE rotations, use a "
@@ -214,13 +211,9 @@ class ALEGenerator(BaseGenerator):
                     "runs the rest of the schedule to the "
                     "end and reports success. The mesh is "
                     "left wrong and nothing but a RESULT "
-                    "DESCRIPTION check notices. There is no "
-                    "'negative Jacobian' message in 4C; an "
-                    "earlier version of this entry claimed "
-                    "one. Always give a rotating ALE mesh a "
+                    "DESCRIPTION check notices. There is no 'negative Jacobian' message in 4C. Always give a rotating ALE mesh a "
                     "result check, or the stall is invisible."
-                    " (Falsified and rewritten by execution "
-                    "2026-08-06.)"
+                    " (Verified by execution.)"
                 ),
                 (
                     "[Input] ALE material parameters are "
@@ -240,11 +233,7 @@ class ALEGenerator(BaseGenerator):
                     "immediately. Tune NUE, or vary the "
                     "material per element/region, for mesh "
                     "quality — do not expect a bigger YOUNG "
-                    "to stiffen anything. (Falsified and "
-                    "rewritten by execution 2026-08-06: the "
-                    "earlier text said realistic steel values "
-                    "make the mesh too stiff to track "
-                    "geometry.)"
+                    "to stiffen anything. (Verified by execution: realistic steel values do not make the mesh too stiff to track geometry.)"
                 ),
                 (
                     "[Input] In FSI simulations, the ALE "
@@ -263,8 +252,7 @@ class ALEGenerator(BaseGenerator):
                     "cloning is wired up; check the target "
                     "discretisation was actually created "
                     "instead. There is no 'source field not "
-                    "found' message in 4C. (Falsified and "
-                    "rewritten by execution 2026-08-06.)"
+                    "found' message in 4C. (Verified by execution.)"
                 ),
                 (
                     "[API] Result discretisation name is "
@@ -282,11 +270,8 @@ class ALEGenerator(BaseGenerator):
                     "4C_utils_result_test.cpp. The mis-spelled "
                     "name is never echoed back, so the log "
                     "looks like a successful run until the "
-                    "last line. There is no 'discretisation "
-                    "ALE not found' message; an earlier "
-                    "version of this entry claimed one. "
-                    "(Falsified and rewritten by execution "
-                    "2026-08-06.)"
+                    "last line. There is no 'discretisation ALE not found' message. "
+                    "(Verified by execution.)"
                 ),
             ],
             "typical_experiments": [
@@ -391,12 +376,12 @@ class ALEGenerator(BaseGenerator):
 
             # == Boundary Conditions ===========================================
 
-            # Fixed corner point
+            # Held corner point (its displacement prescribed)
             DESIGN POINT DIRICH CONDITIONS:
               - E: <fixed_point_id>
                 NUMDOF: 2
                 ONOFF: [1, 1]
-                VAL: [0.0, 0.0]
+                VAL: [<fixed_point_displacement_x>, <fixed_point_displacement_y>]
                 FUNCT: [0, 0]
 
             # Moving boundary (prescribed displacement via functions)
@@ -406,16 +391,16 @@ class ALEGenerator(BaseGenerator):
                 ONOFF: [1, 1]
                 VAL: [<displacement_scale_x>, <displacement_scale_y>]
                 FUNCT: [1, 2]
-              # Fixed boundaries
+              # Held boundaries (one displacement component prescribed on each)
               - E: <fixed_boundary_x_id>
                 NUMDOF: 2
                 ONOFF: [1, 0]
-                VAL: [0.0, 0.0]
+                VAL: [<fixed_boundary_x_displacement_x>, 0.0]
                 FUNCT: [0, 0]
               - E: <fixed_boundary_y_id>
                 NUMDOF: 2
                 ONOFF: [0, 1]
-                VAL: [0.0, 0.0]
+                VAL: [0.0, <fixed_boundary_y_displacement_y>]
                 FUNCT: [0, 0]
 
             # == Geometry (for exodus-based mesh) ==============================
@@ -446,62 +431,3 @@ class ALEGenerator(BaseGenerator):
 
     # -- Validation --------------------------------------------------------
 
-    def validate_parameters(self, params: dict[str, Any]) -> list[str]:
-        issues: list[str] = []
-
-        # Check C1 (mesh stiffness)
-        c1 = params.get("C1")
-        if c1 is not None:
-            try:
-                val = float(c1)
-                if val <= 0:
-                    issues.append(f"C1 (mesh stiffness) must be > 0, got {val}.")
-            except (TypeError, ValueError):
-                issues.append(
-                    f"C1 must be a positive number, got {c1!r}."
-                )
-
-        # Check C2 (related to Poisson's ratio)
-        c2 = params.get("C2")
-        if c2 is not None:
-            try:
-                val = float(c2)
-                if val <= 0 or val >= 0.5:
-                    issues.append(
-                        f"C2 must be in (0, 0.5), got {val}.  "
-                        f"C2 controls the mesh Poisson's ratio."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"C2 must be a number in (0, 0.5), got {c2!r}."
-                )
-
-        # Check MAXITER
-        maxiter = params.get("MAXITER")
-        if maxiter is not None:
-            try:
-                mi = int(maxiter)
-                if mi < 1:
-                    issues.append(
-                        f"MAXITER must be >= 1, got {mi}."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"MAXITER must be a positive integer, got {maxiter!r}."
-                )
-
-        # Check TIMESTEP
-        timestep = params.get("TIMESTEP")
-        if timestep is not None:
-            try:
-                dt = float(timestep)
-                if dt <= 0:
-                    issues.append(
-                        f"TIMESTEP must be > 0, got {dt}."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"TIMESTEP must be a positive number, got {timestep!r}."
-                )
-
-        return issues

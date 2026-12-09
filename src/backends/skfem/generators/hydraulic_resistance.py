@@ -7,27 +7,34 @@ Stokes flow through a 2D channel:
     ∇·u        = 0     in Ω
     u = 0              on top/bottom walls (no-slip)
     p = P_in           on inlet (x=0)
-    p = 0              on outlet (x=L)
+    p = P_out          on outlet (x=L)
     σ·n = 0 tangential — natural BC from pressure-driven setup
 
 The closed-form Poiseuille resistance for a channel of height H and
-length L is R_exact = 12 μ L / H³.  We compare the FE-computed
-resistance to this analytic value.
+length L is R_exact = (P_in - P_out) / Q = 12 μ L / H³.  We compare the
+FE-computed resistance to this analytic value.
+
+Matches scikit-fem upstream ex29 (linear hydraulic resistance).
 """
 
 
+from ..._placeholders import as_float, expression, is_placeholder, setting, value as _v
+
+
 def _hydraulic_resistance_2d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate
-    values for your specific problem.
+    """FORMAT TEMPLATE — every problem value is a SET_<name> placeholder
+    unless params give it; determine each one for your specific problem.
 
     2D rectangular channel of length L and height H, pressure-
     driven Stokes flow via Taylor-Hood (P2-P1) on triangles."""
-    L_chan = params.get("L", 2.0)
-    H_chan = params.get("H", 0.1)
-    nx = params.get("nx", 40)
-    ny = params.get("ny", 6)
-    mu = params.get("mu", 1.0)
-    p_in = params.get("p_in", 1.0)
+    L_chan = _v(params, "L")
+    H_chan = _v(params, "H")
+    nx = _v(params, "nx")
+    ny = _v(params, "ny")
+    mu = _v(params, "mu")
+    p_in = _v(params, "p_in")
+    p_out = _v(params, "p_out")                          # the outlet pressure
+    u_wall_x, u_wall_y = _v(params, "u_wall_x"), _v(params, "u_wall_y")   # the wall velocity
     return f'''\
 """Stokes hydraulic resistance R = ΔP / Q — scikit-fem"""
 from skfem import (MeshTri, Basis, ElementTriP2, ElementTriP1,
@@ -44,6 +51,7 @@ nx = {nx}
 ny = {ny}
 mu = {mu}
 p_in = {p_in}
+p_out = {p_out}
 
 
 # Rectangular tensor-product mesh, split into triangles.
@@ -92,17 +100,23 @@ def inlet_traction(v, w):
     return p_in * v.value[0]
 
 
-# Outlet pressure = 0 so no contribution from that boundary.
+@LinearForm
+def outlet_traction(v, w):
+    # Natural BC at outlet (x=L): σ·n = -p_out * n with n=(1,0),
+    # so the contribution is ∫_outlet -p_out v_x ds.
+    return -p_out * v.value[0]
+
+
 A = stiffness.assemble(ib_u)
 B = neg_div.assemble(ib_u, ib_p)
-f_u = inlet_traction.assemble(ib_fac_in)
+f_u = inlet_traction.assemble(ib_fac_in) + outlet_traction.assemble(ib_fac_out)
 f_p = ib_p.zeros()
 
 # Block matrix: [[A, B^T], [B, 0]] x = [f_u, f_p].
 K = sp.bmat([[A, B.T], [B, None]], format="csr")
 F = np.concatenate([f_u, f_p])
 
-# Dirichlet: u=0 on walls. Pin pressure at one outlet node to
+# Dirichlet: the wall velocity on the walls. Pin pressure at one outlet node to
 # remove the constant null space.
 wall_dofs = ib_u.get_dofs("wall").all()
 # Pin a single pressure DOF at the outlet to fix the null space.
@@ -111,7 +125,9 @@ pin_p = ib_u.N + int(outlet_p_dofs[0])
 D = np.concatenate([wall_dofs, [pin_p]])
 
 x_full = np.zeros(ib_u.N + ib_p.N)
-x_full[pin_p] = 0.0   # outlet pressure = 0
+x_full[ib_u.get_dofs("wall").all("u^1")] = {u_wall_x}
+x_full[ib_u.get_dofs("wall").all("u^2")] = {u_wall_y}
+x_full[pin_p] = {p_out}   # outlet pressure = {p_out:g}
 
 x = solve(*condense(K, F, x=x_full, D=D))
 u = x[:ib_u.N]
@@ -129,7 +145,7 @@ u_func = ib_u.interpolate(u)
 Q = float(np.sum(ib_fac_out.interpolate(u).value[0]
                  * ib_fac_out.dx))
 
-R_fe = p_in / Q
+R_fe = (p_in - p_out) / Q
 R_exact = 12.0 * mu * L_chan / (H_chan ** 3)
 rel_err = abs(R_fe - R_exact) / R_exact
 
@@ -176,7 +192,8 @@ KNOWLEDGE: dict = {
             "rectangular channel. Pressure-driven boundary "
             "conditions (p=p_in at inlet, p=0 at outlet, no-slip "
             "on top/bottom walls). FE result compared to the "
-            "closed-form Poiseuille resistance R = 12 μ L / H³."
+            "closed-form Poiseuille resistance R = 12 μ L / H³. "
+            "Matches scikit-fem upstream ex29."
         ),
         "weak_form": (
             "Stokes: 2μ ∫ ε(u):ε(v) - ∫ div(u) q - ∫ div(v) p = "
@@ -210,8 +227,7 @@ KNOWLEDGE: dict = {
             "So the choice of viscous form is a boundary-"
             "condition choice whenever any boundary is a "
             "traction boundary, not a cosmetic one. "
-            "Three further corrections to the older wording, "
-            "all measured: the FE resistance is NOT always "
+            "Three further facts, all measured: the FE resistance is NOT always "
             "higher than the analytic value (at small L/H the "
             "stress form gives a LOWER resistance); the "
             "deviation at L/H = 2 is a few percent, not ~50%; "
@@ -223,10 +239,7 @@ KNOWLEDGE: dict = {
             "lands on the analytic value and the stress form "
             "does not, what you are looking at is the traction "
             "boundary condition, not the entrance length. "
-            "(Verified empirically 2026-08-06 on skfem 12.0.1: "
-            "the previous entry's own numbers reproduce exactly "
-            "on the stress form and its attribution was still "
-            "wrong.)",
+            "(Verified empirically on skfem 12.0.1, on the stress form.)",
 
             "[API] `scipy.sparse.bmat([[A, B.T], [B, None]], "
             "format='csr')` is the canonical Stokes block "
@@ -245,16 +258,10 @@ KNOWLEDGE: dict = {
             "for *' never matches. A float 0.0 fails "
             "identically, so the integer dtype had nothing to do "
             "with it either. Catch ValueError, or simply write "
-            "None. (Verified 2026-08-06 on skfem 12.0.1 / scipy "
-            "1.15.3 — the exception type and both quoted "
-            "messages were wrong.)",
+            "None. (Verified on skfem 12.0.1 / scipy "
+            "1.15.3.)",
 
-            "[Numerical] READ THIS BEFORE THE REST: the earlier "
-            "version of this entry was wrong about ITS OWN "
-            "TEMPLATE, not merely about the symptom to watch "
-            "for. It asserted that this system carries a "
-            "constant-pressure null space and that the solver "
-            "fails without a pin. It does not, and it does not. "
+            "[Numerical] READ THIS BEFORE THE REST: this system carries no constant-pressure null space, and the solver does not fail without a pin. "
             "A Stokes saddle-point system has a "
             "constant-pressure null space ONLY when nothing sets "
             "the pressure level. THIS TEMPLATE IS NOT SUCH A "
@@ -288,7 +295,7 @@ KNOWLEDGE: dict = {
             "is identical to round-off while the pressure "
             "differs by a constant; or check the nullity of the "
             "condensed block directly. "
-            "(Verified empirically 2026-08-06 on skfem 12.0.1 / "
+            "(Verified empirically on skfem 12.0.1 / "
             "scipy 1.15.3 — premise and signal both corrected.)",
 
             "[Physics] Inlet pressure traction enters as a "
@@ -321,7 +328,7 @@ KNOWLEDGE: dict = {
 
             "[Numerical] Taylor-Hood P2-P1 on triangles is "
             "inf-sup stable (LBB satisfied); equal-order P1-P1 "
-            "without stabilization is not. Signal: measured 2026-08-03 "
+            "without stabilization is not. Signal: measured "
             "on skfem 12.0.1 with a manufactured Stokes solution "
             "(build your own divergence-free field from a stream "
             "function, take the pressure you like, and derive "
@@ -344,7 +351,7 @@ KNOWLEDGE: dict = {
             "you get the classical checkerboard instead. Either "
             "way, check for nan AND for a checkerboard; a warning "
             "is the only thing scipy gives you and it is easy to "
-            "miss. (Verified empirically 2026-08-03 — signal "
+            "miss. (Verified empirically — signal "
             "sharpened, rates measured.)",
 
             "[Output] Pressure DOF block in the solution vector "
@@ -371,12 +378,11 @@ KNOWLEDGE: dict = {
             "structural and costs nothing: compare "
             "`basis_p.N` against `m.p.shape[1]` BEFORE slicing "
             "and refuse to take the slice when they differ. "
-            "(Verified 2026-08-06 on skfem 12.0.1 — the "
+            "(Verified on skfem 12.0.1 — the "
             "print-versus-render symptom is unreliable.)",
         ],
         "references": [
-            "scikit-fem ex18 (Stokes equations) / ex24 (Stokes "
-            "flow with plane-Poiseuille inlet)",
+            "scikit-fem ex29 (linear hydraulic resistance)",
             "White, F. M. (2011), 'Viscous Fluid Flow' 3rd ed., "
             "Ch. 3 (Poiseuille flow).",
         ],

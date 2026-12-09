@@ -1,8 +1,10 @@
+# Settings kept as written (not problem values; each decides how 4C solves, never the problem): TOLDISP and TOLRES (the Newton stop); MAXITER (the Newton iteration cap); the material's TOL (the return mapping's stop); SOLVER 1 UMFPACK (a direct solve); IO and IO/MONITOR STRUCTURE DBC entries and INTERVAL_STEPS (output: the reaction force on the monitored face); PREDICT ConstDis (the Newton predictor).
+# Structure, not problem values: the DESIGN SURF DIRICH entries E 1, E 2 and E 3 hold the normal displacement on the three symmetry planes: the symmetry of the one-eighth model, not data; the pulled end's VAL with FUNCT 1 scales FUNCT1 = t, the load ramp.
 TITLE:
   - "Finite-strain (nonlinear-kinematics) J2 elastoplasticity in 3-D: the classic"
   - "necking tensile bar. One eighth of a square-section bar is modelled with"
-  - "symmetry planes; a 2% taper toward the symmetry plane triggers necking."
-  - "Units: GPa, mm. Reaction force is monitored on the pulled end."
+  - "symmetry planes; a taper toward the symmetry plane triggers necking."
+  - "Reaction force is monitored on the pulled end."
 PROBLEM TYPE:
   PROBLEMTYPE: "Structure"
 DISCRETISATION:
@@ -27,9 +29,9 @@ IO/RUNTIME VTK OUTPUT/STRUCTURE:
   GAUSS_POINT_DATA_OUTPUT_TYPE: element_center
 STRUCTURAL DYNAMIC:
   DYNAMICTYPE: "Statics"
-  TIMESTEP: 0.05
-  NUMSTEP: 20
-  MAXTIME: 1
+  TIMESTEP: <timestep>
+  NUMSTEP: <number_of_steps>
+  MAXTIME: <end_time>
   TOLDISP: 1e-10
   TOLRES: 1e-08
   MAXITER: 25
@@ -41,15 +43,15 @@ SOLVER 1:
 MATERIALS:
   - MAT: 1
     MAT_Struct_PlasticNlnLogNeoHooke:
-      YOUNG: 206.9
-      NUE: 0.29
-      DENS: 0
-      YIELD: 0.45
-      ISOHARD: 0.12924
-      SATHARDENING: 0.715
-      HARDEXPO: 16.93
-      VISC: 0
-      RATE_DEPENDENCY: 0
+      YOUNG: <bar_young>
+      NUE: <bar_nue>
+      DENS: <bar_dens>
+      YIELD: <bar_yield>
+      ISOHARD: <bar_isohard>
+      SATHARDENING: <bar_sathardening>
+      HARDEXPO: <bar_hardexpo>
+      VISC: <bar_visc>
+      RATE_DEPENDENCY: <bar_rate_dependency>
       TOL: 1e-10
 FUNCT1:
   - SYMBOLIC_FUNCTION_OF_SPACE_TIME: "t"
@@ -72,118 +74,15 @@ DESIGN SURF DIRICH CONDITIONS:
   - E: 4
     NUMDOF: 3
     ONOFF: [0, 0, 1]
-    VAL: [0, 0, 1.5]
+    VAL: [0, 0, <pulled_end_displacement_z>]
     FUNCT: [0, 0, 1]
     TAG: "monitor_reaction"
 DSURF-NODE TOPOLOGY:
-  - "NODE 1 DSURFACE 1"
-  - "NODE 4 DSURFACE 1"
-  - "NODE 7 DSURFACE 1"
-  - "NODE 10 DSURFACE 1"
-  - "NODE 13 DSURFACE 1"
-  - "NODE 16 DSURFACE 1"
-  - "NODE 19 DSURFACE 1"
-  - "NODE 22 DSURFACE 1"
-  - "NODE 25 DSURFACE 1"
-  - "NODE 28 DSURFACE 1"
-  - "NODE 31 DSURFACE 1"
-  - "NODE 34 DSURFACE 1"
-  - "NODE 37 DSURFACE 1"
-  - "NODE 40 DSURFACE 1"
-  - "NODE 43 DSURFACE 1"
-  - "NODE 1 DSURFACE 2"
-  - "NODE 2 DSURFACE 2"
-  - "NODE 3 DSURFACE 2"
-  - "NODE 10 DSURFACE 2"
-  - "NODE 11 DSURFACE 2"
-  - "NODE 12 DSURFACE 2"
-  - "NODE 19 DSURFACE 2"
-  - "NODE 20 DSURFACE 2"
-  - "NODE 21 DSURFACE 2"
-  - "NODE 28 DSURFACE 2"
-  - "NODE 29 DSURFACE 2"
-  - "NODE 30 DSURFACE 2"
-  - "NODE 37 DSURFACE 2"
-  - "NODE 38 DSURFACE 2"
-  - "NODE 39 DSURFACE 2"
-  - "NODE 1 DSURFACE 3"
-  - "NODE 2 DSURFACE 3"
-  - "NODE 3 DSURFACE 3"
-  - "NODE 4 DSURFACE 3"
-  - "NODE 5 DSURFACE 3"
-  - "NODE 6 DSURFACE 3"
-  - "NODE 7 DSURFACE 3"
-  - "NODE 8 DSURFACE 3"
-  - "NODE 9 DSURFACE 3"
-  - "NODE 37 DSURFACE 4"
-  - "NODE 38 DSURFACE 4"
-  - "NODE 39 DSURFACE 4"
-  - "NODE 40 DSURFACE 4"
-  - "NODE 41 DSURFACE 4"
-  - "NODE 42 DSURFACE 4"
-  - "NODE 43 DSURFACE 4"
-  - "NODE 44 DSURFACE 4"
-  - "NODE 45 DSURFACE 4"
+  # one line per node of each set, "NODE i DSURFACE k"
+  <dsurf_topology>
 NODE COORDS:
-  - "NODE 1 COORD 0.000000 0.000000 0.000000"
-  - "NODE 2 COORD 1.470000 0.000000 0.000000"
-  - "NODE 3 COORD 2.940000 0.000000 0.000000"
-  - "NODE 4 COORD 0.000000 1.470000 0.000000"
-  - "NODE 5 COORD 1.470000 1.470000 0.000000"
-  - "NODE 6 COORD 2.940000 1.470000 0.000000"
-  - "NODE 7 COORD 0.000000 2.940000 0.000000"
-  - "NODE 8 COORD 1.470000 2.940000 0.000000"
-  - "NODE 9 COORD 2.940000 2.940000 0.000000"
-  - "NODE 10 COORD 0.000000 0.000000 2.500000"
-  - "NODE 11 COORD 1.477500 0.000000 2.500000"
-  - "NODE 12 COORD 2.955000 0.000000 2.500000"
-  - "NODE 13 COORD 0.000000 1.477500 2.500000"
-  - "NODE 14 COORD 1.477500 1.477500 2.500000"
-  - "NODE 15 COORD 2.955000 1.477500 2.500000"
-  - "NODE 16 COORD 0.000000 2.955000 2.500000"
-  - "NODE 17 COORD 1.477500 2.955000 2.500000"
-  - "NODE 18 COORD 2.955000 2.955000 2.500000"
-  - "NODE 19 COORD 0.000000 0.000000 5.000000"
-  - "NODE 20 COORD 1.485000 0.000000 5.000000"
-  - "NODE 21 COORD 2.970000 0.000000 5.000000"
-  - "NODE 22 COORD 0.000000 1.485000 5.000000"
-  - "NODE 23 COORD 1.485000 1.485000 5.000000"
-  - "NODE 24 COORD 2.970000 1.485000 5.000000"
-  - "NODE 25 COORD 0.000000 2.970000 5.000000"
-  - "NODE 26 COORD 1.485000 2.970000 5.000000"
-  - "NODE 27 COORD 2.970000 2.970000 5.000000"
-  - "NODE 28 COORD 0.000000 0.000000 7.500000"
-  - "NODE 29 COORD 1.492500 0.000000 7.500000"
-  - "NODE 30 COORD 2.985000 0.000000 7.500000"
-  - "NODE 31 COORD 0.000000 1.492500 7.500000"
-  - "NODE 32 COORD 1.492500 1.492500 7.500000"
-  - "NODE 33 COORD 2.985000 1.492500 7.500000"
-  - "NODE 34 COORD 0.000000 2.985000 7.500000"
-  - "NODE 35 COORD 1.492500 2.985000 7.500000"
-  - "NODE 36 COORD 2.985000 2.985000 7.500000"
-  - "NODE 37 COORD 0.000000 0.000000 10.000000"
-  - "NODE 38 COORD 1.500000 0.000000 10.000000"
-  - "NODE 39 COORD 3.000000 0.000000 10.000000"
-  - "NODE 40 COORD 0.000000 1.500000 10.000000"
-  - "NODE 41 COORD 1.500000 1.500000 10.000000"
-  - "NODE 42 COORD 3.000000 1.500000 10.000000"
-  - "NODE 43 COORD 0.000000 3.000000 10.000000"
-  - "NODE 44 COORD 1.500000 3.000000 10.000000"
-  - "NODE 45 COORD 3.000000 3.000000 10.000000"
+  # one line per node, "NODE i COORD x y z"
+  <node_coordinates>
 STRUCTURE ELEMENTS:
-  - "1 SOLID HEX8 1 2 5 4 10 11 14 13 MAT 1 KINEM nonlinear TECH none"
-  - "2 SOLID HEX8 2 3 6 5 11 12 15 14 MAT 1 KINEM nonlinear TECH none"
-  - "3 SOLID HEX8 4 5 8 7 13 14 17 16 MAT 1 KINEM nonlinear TECH none"
-  - "4 SOLID HEX8 5 6 9 8 14 15 18 17 MAT 1 KINEM nonlinear TECH none"
-  - "5 SOLID HEX8 10 11 14 13 19 20 23 22 MAT 1 KINEM nonlinear TECH none"
-  - "6 SOLID HEX8 11 12 15 14 20 21 24 23 MAT 1 KINEM nonlinear TECH none"
-  - "7 SOLID HEX8 13 14 17 16 22 23 26 25 MAT 1 KINEM nonlinear TECH none"
-  - "8 SOLID HEX8 14 15 18 17 23 24 27 26 MAT 1 KINEM nonlinear TECH none"
-  - "9 SOLID HEX8 19 20 23 22 28 29 32 31 MAT 1 KINEM nonlinear TECH none"
-  - "10 SOLID HEX8 20 21 24 23 29 30 33 32 MAT 1 KINEM nonlinear TECH none"
-  - "11 SOLID HEX8 22 23 26 25 31 32 35 34 MAT 1 KINEM nonlinear TECH none"
-  - "12 SOLID HEX8 23 24 27 26 32 33 36 35 MAT 1 KINEM nonlinear TECH none"
-  - "13 SOLID HEX8 28 29 32 31 37 38 41 40 MAT 1 KINEM nonlinear TECH none"
-  - "14 SOLID HEX8 29 30 33 32 38 39 42 41 MAT 1 KINEM nonlinear TECH none"
-  - "15 SOLID HEX8 31 32 35 34 40 41 44 43 MAT 1 KINEM nonlinear TECH none"
-  - "16 SOLID HEX8 32 33 36 35 41 42 45 44 MAT 1 KINEM nonlinear TECH none"
+  # one line per element, "e SOLID HEX8 n1 .. n8 MAT 1 KINEM nonlinear TECH none"
+  <structure_elements>

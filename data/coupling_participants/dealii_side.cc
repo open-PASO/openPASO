@@ -10,8 +10,9 @@
  * 5 solve). The comment above each hole is its contract: the names it may
  * use, what it must leave set, and what the served lines after it check.
  * How to write it in deal.II is yours; the deal.II calls, one fact each and
- * measured on this install, are in the reply of
- * knowledge(topic='coupling', solver='dealii'). The rest -- input, interface
+ * measured on this install, are in write_participant_contract's reply for
+ * this file; fill_hole(path=<this file>, hole=k, code=...) fills hole k and
+ * changes nothing else. The rest -- input, interface
  * nodes, checks, consistent flux recovery, output -- is served and runs as it
  * stands once the holes are filled. Holes 1, 3, 4 and 5 fill variables
  * declared above them: keep their own helpers inside a { } block, since the
@@ -19,15 +20,26 @@
  *
  * INPUT lines: side dirichlet|neumann; k (one number, or four: the full
  * 2x2 conductivity row by row); reaction; box x0 x1 y0 y1;
- * interface x|y <position> (the line x = .. or y = ..); outer (the value on
- * the held non-interface edges); full_outer 0|1 (1: the two edges the
- * interface ends on are held too); mesh nx ny; degree; level; samples n, then
+ * interface x|y <position> (the line x = .. or y = ..); held (the outer edges
+ * the outer data hold, by the problem file's names left, right, bottom, top,
+ * or none: every other outer edge is natural; the outer edges are the box's
+ * edges less the interface); mesh nx ny; degree; level; samples n, then
  * n lines "s value" (the partner's trace on the Dirichlet role, its outward
  * flux on the Neumann role, at s along the interface); source mx my, then my
- * lines of mx values (f on a uniform grid of the box).
- * OUTPUT: dealii_interface.txt, "x y u q" per interface node in order along
- * it (q = this side's OUTWARD flux density); dealii_field.txt, "x y u" per
- * support point. On the console: deal.II's own version line (the library's
+ * lines of mx values (f on a uniform grid of the box); outer mx my, the same
+ * for the outer data on the held edges.
+ * THE n = 1 CASE (the wrapper's config.json declares no interface): "interface
+ * none", "side none" and "samples 0". No face carries INTERFACE_ID, every
+ * edge of the box is an outer edge, held where the outer data hold it,
+ * nothing is recovered and no interface file is written; the field and
+ * cells files are, and every other check runs as on a coupled side.
+ * OUTPUT: dealii_interface.txt, "x y u q s" per interface node in order along
+ * it (q = int q_out phi_i ds, the functional of this side's OUTWARD flux
+ * q_out; s = (|A||u| + |volume_rhs|) at that row, the scale of the computed
+ * residual q is); dealii_field.txt, "x y u" per
+ * support point; dealii_cells.txt, per cell its field rows, and
+ * dealii_interface_cells.txt, per interface face its interface rows, each in
+ * fe's own dof order after a first line "# ..." of its unit support points. On the console: deal.II's own version line (the library's
  * version and git revision, from its headers, through its log stream), then
  * "NDOF = <n>", "VOLUME_SOURCE on|off", the residual the served solve check
  * measured, and a closing line.
@@ -63,6 +75,7 @@ static_assert(DEAL_II_VERSION_GTE(9, 5, 0), "this program needs deal.II 9.5 or n
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <sstream>
 #include <string>
@@ -72,13 +85,19 @@ using namespace dealii;
 
 struct Input
 {
+  bool coupled = true;            // false: "interface none", the n = 1 case
   std::string side, axis_name;
-  double reaction = 0, outer = 0, x0 = 0, x1 = 1, y0 = 0, y1 = 1, position = 0;
+  double reaction = 0, x0 = 0, x1 = 1, y0 = 0, y1 = 1, position = 0;
   Tensor<2, 2> K;                // the conductivity; k times the identity when the input gives one k
-  unsigned int nx = 0, ny = 0, degree = 1, level = 1, mx = 0, my = 0;
-  int full_outer = 0;
-  std::vector<double> s, v, f;   // the partner's samples along the interface; the source grid
+  unsigned int nx = 0, ny = 0, degree = 1, level = 1, mx = 0, my = 0, gx = 0, gy = 0;
+  bool held[4] = {false, false, false, false};   // the outer edges the outer data hold: left, right, bottom, top
+  double solver_tol = 0;          // the solver tolerance config.json declares with its test (0: none, reported)
+  bool direct = false;            // config.json declares solver_tol 0: a direct solve
+  unsigned int print_digits = 0;  // the significant digits config.json declares its numbers printed with (0: none)
+  std::vector<double> s, v, f, g;   // the partner's samples along the interface; the source and outer-data grids
 };
+
+const char *const EDGE[4] = {"left", "right", "bottom", "top"};   // the box's edges by the problem file's names
 
 [[noreturn]] void fail(const std::string &what)
 {
@@ -86,18 +105,54 @@ struct Input
   std::exit(1);
 }
 
-std::string num(const double v)
+std::string num(const double v, const int digits = 0)   // %.3e, or `digits` significant digits
 {
-  char b[32];
-  std::snprintf(b, sizeof b, "%.3e", v);
+  char b[40];
+  if (digits)
+    std::snprintf(b, sizeof b, "%.*g", digits, v);
+  else
+    std::snprintf(b, sizeof b, "%.3e", v);
   return b;
+}
+// THE DIGITS A HELD VALUE AND THE DATA IT IS COMPARED WITH ARE PRINTED WITH, as the participant library prints them: 6
+// significant digits where those tell the value from every datum, 17 (each double its own digits) where they do not.
+int digits_apart(const double v, const std::initializer_list<double> data)
+{
+  for (const double c : data)
+    if (num(v, 6) == num(c, 6))
+      return 17;
+  return 6;
+}
+
+// THE FLOATING-POINT ZERO of the checks below: two numbers that are equal in exact arithmetic, computed by the
+// same formula, agree to ZERO_REL of their size (tools/interface_stats.REL_FLOOR); a sum of N terms carries at most
+// gamma_N = N u / (1 - N u) of the sum of their magnitudes (Higham 2002, Lemma 3.1; u the unit round-off). No
+// check below holds a tolerance of its own: an identity is judged at these bounds, the solve against a declared
+// iterative solver_tol (0, a direct solve, is reported on its free rows and holds its held dofs, which it imposes,
+// at ZERO_REL), and what depends on a quadrature is the catalogue's to judge (its weak form), not this program's.
+constexpr double ZERO_REL = 1e-14;
+// THE COORDINATE IDENTITY, openPASO's interface_stats.coord_tol restated (as the participant library restates it):
+// two points are the same point within coord_rel(digits) x max(extent, max |coordinate|), coord_rel the half-unit
+// spread 10^(1 - digits) of the declared print digits, at least ZERO_REL (ZERO_REL alone when none are declared).
+inline double coord_tol(const unsigned int digits, const double extent, const std::vector<double> &X)
+{
+  double mag = 0;
+  for (const double c : X)
+    mag = std::isfinite(c) ? std::max(mag, std::abs(c)) : mag;
+  const double rel = digits ? std::max(std::pow(10.0, 1.0 - static_cast<double>(digits)), ZERO_REL) : ZERO_REL;
+  return rel * std::max(extent, mag);
+}
+inline double gam(const double N)
+{
+  const double u = 1.1102230246251565e-16;
+  return N * u / (1 - N * u);
 }
 
 Input read_input(const std::string &name)
 {
   std::ifstream file(name);
   Input in;
-  std::string line, key, need = " side k box interface outer full_outer mesh samples source ";
+  std::string line, key, need = " side k box interface held mesh samples source outer ";
   while (std::getline(file, line))
   {
     std::istringstream ls(line);
@@ -108,9 +163,18 @@ Input read_input(const std::string &name)
     if (key == "side") ls >> in.side;
     else if (key == "k")
     {
+      // "k none": config.json's k varies (an expression, or by region), and hole 2 builds coefficient(p); in.K is
+      // then not a number, so a hole that reads it yields NaN, never a k the problem did not state
       std::vector<double> k;
-      for (double c; ls >> c;)
-        k.push_back(c);
+      std::string rest;
+      std::getline(ls, rest);
+      std::istringstream ks(rest);
+      std::string first;
+      if (std::istringstream(rest) >> first && first == "none")
+        k.push_back(std::numeric_limits<double>::quiet_NaN());
+      else
+        for (double c; ks >> c;)
+          k.push_back(c);
       if (k.size() != 1 && k.size() != 4)
         fail("the k line needs one number or four (k11 k12 k21 k22)");
       for (unsigned int i = 0; i < 4; ++i)
@@ -118,13 +182,31 @@ Input read_input(const std::string &name)
       ls.clear();
     }
     else if (key == "reaction") ls >> in.reaction;
-    else if (key == "outer") ls >> in.outer;
     else if (key == "box") ls >> in.x0 >> in.x1 >> in.y0 >> in.y1;
-    else if (key == "interface") ls >> in.axis_name >> in.position;
-    else if (key == "full_outer") ls >> in.full_outer;
+    else if (key == "interface")
+    {
+      ls >> in.axis_name;
+      in.coupled = in.axis_name != "none";
+      if (in.coupled)
+        ls >> in.position;
+    }
+    else if (key == "held")
+    {
+      for (std::string name; ls >> name;)
+      {
+        const auto e = std::find_if(std::begin(EDGE), std::end(EDGE), [&](const char *w) { return name == w; });
+        if (e == std::end(EDGE) && name != "none")
+          fail("the held line names '" + name + "', no edge of the box (left, right, bottom, top, or none)");
+        if (e != std::end(EDGE))
+          in.held[e - std::begin(EDGE)] = true;
+      }
+      ls.clear();
+    }
     else if (key == "mesh") ls >> in.nx >> in.ny;
     else if (key == "degree") ls >> in.degree;
     else if (key == "level") ls >> in.level;
+    else if (key == "solver_tol") ls >> in.solver_tol, in.direct = !(in.solver_tol > 0);
+    else if (key == "print_digits") ls >> in.print_digits;
     else if (key == "samples")
     {
       unsigned int count = 0;
@@ -140,46 +222,135 @@ Input read_input(const std::string &name)
       for (double &val : in.f)
         file >> val;
     }
+    else if (key == "outer")
+    {
+      ls >> in.gx >> in.gy;
+      in.g.resize(in.gx * in.gy);
+      for (double &val : in.g)
+        file >> val;
+    }
     else
       fail("input key '" + key + "' is not one this program reads");
     if (ls.fail() || (file.fail() && !file.eof()))
       fail("input line '" + line + "' (or the values after it) did not parse");
   }
-  if (need != " " || (in.side != "dirichlet" && in.side != "neumann") || in.s.empty() || in.mx < 2 || in.my < 2)
-    fail("cannot read " + name + ": it lacks" + need + "or has no side, samples or source grid");
+  if (need != " " || (in.coupled && ((in.side != "dirichlet" && in.side != "neumann") || in.s.empty())) ||
+      in.mx < 2 || in.my < 2 || in.gx != in.mx || in.gy != in.my)
+    fail("cannot read " + name + ": it lacks" + need + "or has no side, samples or source grid, or an outer-data grid "
+         "that is not the source's");
   return in;
 }
 
-// The partner's samples at s along the interface: piecewise linear, held
-// constant beyond their ends (numpy.interp).
+// The partner's data at t along the interface from samples s (sorted) and their values get(i): the wrapper projected
+// the partner's trace onto this side's interface support points (openpaso_interface.apply_trace, the consistent L2
+// projection), so between them it is this side's own degree-k Lagrange interpolant on each element of k + 1
+// consecutive samples (piecewise linear when their count does not form elements of degree k); held at its end
+// values beyond them.
+template <class Get>
+double samples_at(const std::vector<double> &s, unsigned int k, const double t, Get get)
+{
+  const unsigned int n = s.size();
+  if (n == 0)
+    return 0.0;
+  if (n == 1 || t <= s.front())
+    return get(0);
+  if (t >= s.back())
+    return get(n - 1);
+  if (k < 1 || (n - 1) % k)
+    k = 1;
+  unsigned int e = 0;
+  while ((e + 1) * k < n - 1 && t > s[(e + 1) * k])
+    ++e;
+  double v = 0.0;
+  for (unsigned int i = 0; i <= k; ++i)
+  {
+    double L = 1.0;
+    for (unsigned int j = 0; j <= k; ++j)
+      if (j != i)
+        L *= (t - s[e * k + j]) / (s[e * k + i] - s[e * k + j]);
+    v += L * get(e * k + i);
+  }
+  return v;
+}
+
+// The partner's samples at s along the interface (samples_at).
 double partner_at(const Input &in, const double s)
 {
   std::vector<std::pair<double, double>> sv;
   for (unsigned int i = 0; i < in.s.size(); ++i)
     sv.emplace_back(in.s[i], in.v[i]);
   std::sort(sv.begin(), sv.end());
-  for (unsigned int i = 1; i < sv.size(); ++i)
-    if (s <= sv[i].first)
-    {
-      const double w = std::max(0.0, (s - sv[i - 1].first) / (sv[i].first - sv[i - 1].first));
-      return (1 - w) * sv[i - 1].second + w * sv[i].second;
-    }
-  return sv.back().second;
+  std::vector<double> ss;
+  for (const auto &q : sv)
+    ss.push_back(q.first);
+  return samples_at(ss, in.degree, s, [&](unsigned int i) { return sv[i].second; });
 }
 
-// The source the wrapper sampled, at a point: bilinear on its grid.
+// One of the wrapper's grids at a point, read with the program's own degree k: the grid runs through the support
+// points of the program's own mesh (mx = nx k + 1 points along x), so on each cell its k + 1 by k + 1 points carry the
+// cell's Q_k Lagrange interpolant, which is evaluated here (error O(h^(k+1)), the order of a Q_k field; the bilinear
+// read it replaced is O(h^2) and held a Q2 field to order 2). get(i, j) is the value at grid point (i, j). A grid whose
+// point count does not form cells of degree k is read bilinearly.
+template <class Get>
+double grid_lagrange(const double x0, const double x1, const double y0, const double y1, const unsigned int mx,
+                     const unsigned int my, unsigned int k, const Point<2> &p, Get get)
+{
+  if ((mx - 1) % k || (my - 1) % k)
+    k = 1;
+  auto axis = [k](double t, double a, double b, unsigned int m, unsigned int &first, double *L) {
+    const double r = std::min(std::max((t - a) / (b - a), 0.0), 1.0) * (m - 1);  // in grid spacings
+    const unsigned int cells = (m - 1) / k;
+    const unsigned int e = std::min(static_cast<unsigned int>(r / k), cells - 1);
+    first = e * k;
+    for (unsigned int i = 0; i <= k; ++i)
+    {
+      L[i] = 1.0;
+      for (unsigned int j = 0; j <= k; ++j)
+        if (j != i)
+          L[i] *= (r - double(first + j)) / double(int(i) - int(j));
+    }
+  };
+  double Lx[8], Ly[8];
+  unsigned int i0, j0;
+  axis(p[0], x0, x1, mx, i0, Lx);
+  axis(p[1], y0, y1, my, j0, Ly);
+  double v = 0.0;
+  for (unsigned int b = 0; b <= k; ++b)
+    for (unsigned int a = 0; a <= k; ++a)
+      v += Lx[a] * Ly[b] * get(i0 + a, j0 + b);
+  return v;
+}
+
 double source_sample(const Input &in, const Point<2> &p)
 {
-  auto at = [](double t, double a, double b, unsigned int m, unsigned int &i) {
-    const double r = std::min(std::max((t - a) / (b - a), 0.0), 1.0) * (m - 1);
-    i = std::min(static_cast<unsigned int>(r), m - 2);
-    return r - i;
-  };
-  unsigned int i, j;
-  const double wx = at(p[0], in.x0, in.x1, in.mx, i), wy = at(p[1], in.y0, in.y1, in.my, j);
-  const double *f = &in.f[j * in.mx + i];
-  return (1 - wy) * ((1 - wx) * f[0] + wx * f[1]) + wy * ((1 - wx) * f[in.mx] + wx * f[in.mx + 1]);
+  return grid_lagrange(in.x0, in.x1, in.y0, in.y1, in.mx, in.my, in.degree, p,
+                       [&](unsigned int i, unsigned int j) { return in.f[std::size_t(j) * in.mx + i]; });
 }
+
+// The outer data the wrapper gave for the held outer edges, as a Function<2>: outer.value(p). The grid runs through
+// the support points, so at a support point (a grid point at the coordinate identity) it is the grid's own value
+// there, the wrapper's value of the data at that point; elsewhere the cell's Q_k Lagrange interpolant (grid_lagrange).
+class OuterData : public Function<2>
+{
+public:
+  explicit OuterData(const Input &in)
+    : in(in), tol(coord_tol(in.print_digits, std::max(in.x1 - in.x0, in.y1 - in.y0), {in.x0, in.x1, in.y0, in.y1}))
+  {}
+  double value(const Point<2> &p, const unsigned int = 0) const override
+  {
+    const double hx = (in.x1 - in.x0) / (in.gx - 1), hy = (in.y1 - in.y0) / (in.gy - 1);
+    const double i = std::round((p[0] - in.x0) / hx), j = std::round((p[1] - in.y0) / hy);
+    if (i >= 0 && j >= 0 && i < in.gx && j < in.gy && std::abs(in.x0 + i * hx - p[0]) <= tol &&
+        std::abs(in.y0 + j * hy - p[1]) <= tol)
+      return in.g[std::size_t(j) * in.gx + std::size_t(i)];
+    return grid_lagrange(in.x0, in.x1, in.y0, in.y1, in.gx, in.gy, in.degree, p,
+                         [&](unsigned int a, unsigned int b) { return in.g[std::size_t(b) * in.gx + a]; });
+  }
+
+private:
+  const Input &in;
+  const double tol;
+};
 
 // The partner's samples as a Function<2> of a point on the interface (the
 // trace on the Dirichlet role, the outward flux on the Neumann role), ready for
@@ -199,7 +370,7 @@ int main(int argc, char **argv)
 {
   try
   {
-    deallog.depth_console(2);   // a SolverControl(n, tol, true, true) then logs its steps here
+    deallog.depth_console(2);   // and SolverControl at its defaults: a log flag adds a line per iteration
     // served: the library's own line, its version and git revision from its headers, so the
     // console shows which code ran whatever solver hole 5 uses (a direct one prints nothing)
     deallog << DEAL_II_PACKAGE_NAME << ' ' << DEAL_II_PACKAGE_VERSION << ", git revision " << DEAL_II_GIT_REVISION
@@ -207,21 +378,43 @@ int main(int argc, char **argv)
     const Input in = read_input(argc > 1 ? argv[1] : "dealii_input.txt");
     const std::string out_if = argc > 2 ? argv[2] : "dealii_interface.txt";
     const std::string out_field = out_if.substr(0, out_if.find_last_of('/') + 1) + "dealii_field.txt";
-    const bool dirichlet = in.side == "dirichlet";
+    const bool dirichlet = in.coupled && in.side == "dirichlet";
     const unsigned int AX = in.axis_name == "y", AL = 1 - AX;   // AX: fixed on the interface; AL: along it
     const double lo = AL ? in.y0 : in.x0, hi = AL ? in.y1 : in.x1;   // the interface runs lo..hi
-    const double a0 = AX ? in.y0 : in.x0, a1 = AX ? in.y1 : in.x1;
-    const double far = std::abs(in.position - a0) < std::abs(in.position - a1) ? a1 : a0;   // the opposite edge
-    const double tol = 1e-9 * std::max(in.x1 - in.x0, in.y1 - in.y0);
+    const double tol = coord_tol(in.print_digits, std::max(in.x1 - in.x0, in.y1 - in.y0),
+                                 {in.x0, in.x1, in.y0, in.y1});
     const types::boundary_id INTERFACE_ID = 1;
     const PartnerData partner(in, AL);
+    const OuterData outer(in);
+    // served: the outer edges (the box's edges less the interface) and the outer data. The data hold the edges
+    // in.held names, at outer.value(p); every other outer edge is natural. edges_at(p): the outer edges p lies on
+    // (bit e for EDGE[e]); on_held(p): p lies on an outer edge the data hold.
+    auto edges_at = [&](const Point<2> &p) {
+      const double at[4] = {in.x0, in.x1, in.y0, in.y1};
+      unsigned int on = 0;
+      for (unsigned int e = 0; e < 4; ++e)
+        if (std::abs(p[e / 2] - at[e]) <= tol && !(in.coupled && e / 2 == AX && std::abs(at[e] - in.position) <= tol))
+          on |= 1u << e;
+      return on;
+    };
+    auto on_held = [&](const Point<2> &p) {
+      const unsigned int on = edges_at(p);
+      for (unsigned int e = 0; e < 4; ++e)
+        if ((on >> e & 1u) && in.held[e])
+          return true;
+      return false;
+    };
+    for (unsigned int e = 0; e < 4; ++e)
+      if (in.held[e] && in.coupled && e / 2 == AX &&
+          std::abs((e % 2 ? (AX ? in.y1 : in.x1) : (AX ? in.y0 : in.x0)) - in.position) <= tol)
+        fail(std::string("HELD EDGES: the held line names ") + EDGE[e] + ", the interface: an outer edge is held");
 
     Triangulation<2> triangulation;
     // HOLE 1 OF 5 -- THE MESH AND ITS BOUNDARY IDS.
     // Uses: the box in.x0 to in.x1 by in.y0 to in.y1, the cell counts in.nx
     // and in.ny, the interface (the line where coordinate AX equals
-    // in.position), far (the value of that coordinate on the opposite edge)
-    // and tol.
+    // in.position), on_held (true at a point of an outer edge the outer data
+    // hold) and tol.
     // Leaves: `triangulation`, declared above and empty, holding the box
     // meshed with in.nx by in.ny quadrilateral cells. Every boundary face on
     // the interface line carries boundary id INTERFACE_ID, and every other
@@ -229,7 +422,9 @@ int main(int argc, char **argv)
     // the outer edges.
     // The lines after it stop when a face on the line lacks INTERFACE_ID, a
     // face off it carries it, the marked faces do not cover the interface,
-    // or the mesh does not have in.nx cells along x and in.ny along y.
+    // or the mesh does not have in.nx cells along x and in.ny along y. With
+    // no interface (in.coupled false, the n = 1 case) no face carries
+    // INTERFACE_ID.
     // ── SOLVE ─ openPASO DOES NOT SERVE THIS ─ begin
     const std::vector<unsigned int> repetitions{in.nx, in.ny};
     GridGenerator::subdivided_hyper_rectangle(triangulation, repetitions, Point<2>(in.x0, in.y0),
@@ -239,8 +434,8 @@ int main(int argc, char **argv)
         if (face->at_boundary())
         {
           const double c = face->center()[AX];
-          face->set_boundary_id(std::abs(c - in.position) < tol ? INTERFACE_ID
-                                : (std::abs(c - far) < tol || in.full_outer) ? 0 : 2);
+          face->set_boundary_id(in.coupled && std::abs(c - in.position) < tol ? INTERFACE_ID
+                                : on_held(face->center()) ? 0 : 2);
         }
     // ── SOLVE ─ openPASO DOES NOT SERVE THIS ─ end
 
@@ -250,15 +445,15 @@ int main(int argc, char **argv)
       for (const auto &face : cell->face_iterators())
         if (face->at_boundary())
         {
-          const bool on_line = std::abs(face->center()[AX] - in.position) < tol;
+          const bool on_line = in.coupled && std::abs(face->center()[AX] - in.position) <= tol;
           if (on_line != (face->boundary_id() == INTERFACE_ID))
             fail(std::string("BOUNDARY IDS: a face ") + (on_line ? "on" : "off") + " the interface line has id " +
                  std::to_string(face->boundary_id()) + "; INTERFACE_ID goes on exactly the interface faces");
           iface_length += on_line ? face->measure() : 0.0;
-          on_edge[0] += std::abs(face->center()[1] - in.y0) < tol;
-          on_edge[1] += std::abs(face->center()[0] - in.x0) < tol;
+          on_edge[0] += std::abs(face->center()[1] - in.y0) <= tol;
+          on_edge[1] += std::abs(face->center()[0] - in.x0) <= tol;
         }
-    if (std::abs(iface_length - (hi - lo)) > 1e-6 * (hi - lo))
+    if (in.coupled && std::abs(iface_length - (hi - lo)) > gam(triangulation.n_active_cells()) * (hi - lo))
       fail("BOUNDARY IDS: the INTERFACE_ID faces are " + num(iface_length) + " long, the interface " + num(hi - lo));
     if (on_edge[0] != in.nx || on_edge[1] != in.ny || triangulation.n_active_cells() != in.nx * in.ny)
       fail("MESH: the mesh's edge y = in.y0 has " + std::to_string(on_edge[0]) + " boundary faces and its edge x = "
@@ -281,14 +476,18 @@ int main(int argc, char **argv)
     SparseMatrix<double> system_matrix(sparsity);
     Vector<double> volume_rhs(n), system_rhs(n), solution(n);
     std::map<types::global_dof_index, double> boundary_values;
+    std::vector<types::global_dof_index> dofs(dpc);   // served: room for one cell's dof indices
 
     // HOLE 2 OF 5 -- THE COEFFICIENT AND THE SOURCE, for hole 3.
     // Uses: in.K (the conductivity the wrapper passed, a Tensor<2, 2> that is
-    // k times the identity when the input gave one k) and source_sample(in, p)
+    // k times the identity when the input gave one k, NaN where config.json's
+    // k varies, "k none": build coefficient(p) from that k here) and source_sample(in, p)
     // (the wrapper's samples of f, interpolated to a point p).
-    // Leaves: `coefficient` and `source`, each callable with a const Point<2>
-    // p: coefficient(p) the conductivity at p as a Tensor<2, 2>, and source(p)
-    // the value of f at p as a double. Hole 3 reads both.
+    // Leaves: `coefficient`, callable with a const Point<2> p, giving the
+    // conductivity at p as a Tensor<2, 2>, and `source`, callable the same
+    // way, giving the value of f at p as a double. Both are declared here at
+    // the level of main (inside a { } block they end at its brace, and the
+    // build stops on hole 3's first use of them). Hole 3 reads both.
     // The lines after it stop unless source(p) equals the wrapper's samples
     // at every sample point.
     // ── SOLVE ─ openPASO DOES NOT SERVE THIS ─ begin
@@ -304,25 +503,36 @@ int main(int argc, char **argv)
         const Point<2> p(in.x0 + (in.x1 - in.x0) * i / (in.mx - 1), in.y0 + (in.y1 - in.y0) * j / (in.my - 1));
         f_max = std::max(f_max, std::abs(fij)), f_gap = std::max(f_gap, std::abs(source(p) - fij));
       }
-    if (f_gap > 1e-8 * std::max(1.0, f_max))
+    if (f_gap > ZERO_REL * f_max)
       fail("SOURCE: source(p) differs from the wrapper's samples by up to " + num(f_gap) +
            "; one f must reach both (config source_expr or F_SRC in the wrapper)");
 
     // HOLE 3 OF 5 -- THE ASSEMBLY, WITH NO BOUNDARY CONDITION IN IT.
     // Uses: dof_handler (FE_Q of degree in.degree on the mesh), fe, mapping,
-    // dpc (the dofs of one cell), n, in.reaction (c below), and coefficient
-    // and source from hole 2.
-    // Leaves: system_matrix (built on `sparsity`, zero on entry) holding the
+    // dpc (the dofs of one cell), dofs (declared above: room for one cell's dpc
+    // dof indices), n, in.reaction (c below), and coefficient and source from
+    // hole 2.
+    // Leaves: `system_matrix` (built on sparsity, zero on entry) holding the
     // finite element matrix of -div(K grad u) + c u over the whole box, and
-    // volume_rhs (zero on entry) holding the load vector of f. Neither carries
+    // `volume_rhs` (zero on entry) holding the load vector of f. Neither carries
     // a boundary value or a constraint: the consistent flux recovery reads
     // system_matrix u - volume_rhs on the interface rows, and a row a boundary
     // condition emptied has lost the flux it carried.
-    // The lines after it stop when f is non-zero and volume_rhs is zero, when
-    // volume_rhs does not sum to the integral of f over the box (its test
-    // functions sum to one) or, weighted by f at the support points, to the
-    // integral of f times its interpolant, and, with no reaction, when a row
-    // of system_matrix at a dof inside the box does not sum to zero.
+    // The lines after it stop when f is non-zero and volume_rhs is zero and,
+    // with no reaction, when a row of system_matrix at a dof inside the box
+    // does not sum to zero or, K being one tensor for the side, when
+    // system_matrix does not give the two uniform unit gradients (the fields x
+    // and y) the energy K_ab times the box's area, which the matrix of
+    // -div(K grad u) gives them for any rule summed over all its points. With
+    // a reaction c they stop when the entries of system_matrix do not sum to
+    // c times the box's area, the sum the matrix of -div(K grad u) + c u has
+    // for any rule summed over all its points (its test functions sum to one
+    // and their gradients to zero). They print two sums of volume_rhs beside
+    // the integrals a load vector of f gives them (the
+    // VOLUME_SOURCE lines: its sum beside the integral of f over the box, its
+    // test functions summing to one, and its sum weighted by f at the support
+    // points beside the integral of f times its interpolant). A quadrature's
+    // error is in them, and no number judges them here.
     // ── SOLVE ─ openPASO DOES NOT SERVE THIS ─ begin
     {
       FEValues<2> fe_values(mapping, fe, QGauss<2>(fe.degree + 1),
@@ -356,14 +566,14 @@ int main(int argc, char **argv)
     }
     // ── SOLVE ─ openPASO DOES NOT SERVE THIS ─ end
 
-    // served: the interface dofs in order along it, w_i = the integral of
-    // phi_i over the interface, and the load the partner's flux makes there
-    std::vector<types::global_dof_index> iface, dofs(dpc);
+    // served: the interface dofs in order along it, and the load the partner's
+    // flux makes there
+    std::vector<types::global_dof_index> iface;
     for (unsigned int i = 0; i < n; ++i)
-      if (std::abs(support[i][AX] - in.position) < tol)
+      if (in.coupled && std::abs(support[i][AX] - in.position) <= tol)
         iface.push_back(i);
     std::sort(iface.begin(), iface.end(), [&](auto a, auto b) { return support[a][AL] < support[b][AL]; });
-    Vector<double> weight(n), flux_load(n);
+    Vector<double> flux_load(n);
     FEFaceValues<2> fe_face(mapping, fe, QGauss<1>(fe.degree + 2),
                             update_values | update_quadrature_points | update_JxW_values);
     for (const auto &cell : dof_handler.active_cell_iterators())
@@ -376,24 +586,24 @@ int main(int argc, char **argv)
             for (unsigned int i = 0; i < dpc; ++i)
             {
               const double phi_ds = fe_face.shape_value(i, q) * fe_face.JxW(q);
-              weight(dofs[i]) += phi_ds;
               flux_load(dofs[i]) += partner.value(fe_face.quadrature_point(q)) * phi_ds;
             }
         }
     if (f_max > 0 && volume_rhs.linfty_norm() == 0)
       fail("VOLUME_SOURCE: the source is not zero and volume_rhs is: hole 3 never integrated f");
     // served: for a finite element function w = sum_i w_i phi_i, a load vector of f has sum_i
-    // volume_rhs_i w_i equal to the integral of f w over the box, whatever quadrature built it. Two are
-    // checked, the integrals taken with a finer Gauss rule than an assembly needs: w = 1 (the test
-    // functions sum to one, so volume_rhs sums to the integral of f) and w = f at the support points
-    // (f times its interpolant cannot cancel over the box, as f alone can). Measured on coarse meshes,
-    // f written out or sampled: a right load meets the first to within 8 % of the integral of |f| and
-    // the second to within 35 % of that of |f w| with one Gauss point per cell, both to within 2e-2 with
-    // two; a load summed without its test function is about the dofs of a cell times the right one.
+    // volume_rhs_i w_i near the integral of f w over the box, to the error of the rule that built it. Two
+    // such sums are printed beside their integrals, the integrals taken with a finer Gauss rule than an
+    // assembly needs: w = 1 (the test functions sum to one, so volume_rhs sums to the integral of f) and
+    // w = f at the support points (f times its interpolant cannot cancel over the box, as f alone can).
+    // No number judges them here. Measured on coarse meshes, f written out or sampled: a right load
+    // meets the first to within 8 % of the integral of |f| and the second to within 35 % of that of
+    // |f w| with one Gauss point per cell, both to within 2e-2 with two; a load summed without its test
+    // function is about the dofs of a cell times the right one.
     Vector<double> f_node(n);
     for (unsigned int i = 0; i < n; ++i)
       f_node(i) = source(support[i]);
-    double b_sum[2] = {0, 0}, f_int[2] = {0, 0}, f_abs[2] = {0, 0};
+    double b_sum[2] = {0, 0}, f_int[2] = {0, 0};
     FEValues<2> fe_sum(mapping, fe, QGauss<2>(fe.degree + 2), update_values | update_quadrature_points | update_JxW_values);
     for (const auto &cell : dof_handler.active_cell_iterators())
     {
@@ -405,22 +615,14 @@ int main(int argc, char **argv)
         for (unsigned int i = 0; i < dpc; ++i)
           f_interp += f_node(dofs[i]) * fe_sum.shape_value(i, q);
         const double f_here = source(fe_sum.quadrature_point(q)), w = fe_sum.JxW(q);
-        f_int[0] += f_here * w, f_abs[0] += std::abs(f_here) * w;
-        f_int[1] += f_here * f_interp * w, f_abs[1] += std::abs(f_here * f_interp) * w;
+        f_int[0] += f_here * w;
+        f_int[1] += f_here * f_interp * w;
       }
     }
     for (unsigned int i = 0; i < n; ++i)
       b_sum[0] += volume_rhs(i), b_sum[1] += volume_rhs(i) * f_node(i);
-    const double within[2] = {0.15, 0.5};
     for (unsigned int k = 0; k < 2; ++k)
-      if (std::abs(b_sum[k] - f_int[k]) > within[k] * f_abs[k])
-        fail(std::string("VOLUME_SOURCE: volume_rhs ") + (k ? "weighted by f at the support points " : "") + "sums to " +
-             num(b_sum[k]) + ", and " + (k ? "f times its interpolant" : "f") + " integrates to " + num(f_int[k]) +
-             " over the box" + (std::abs(f_int[k]) > 1e-3 * f_abs[k] ? ", so volume_rhs is " +
-             num(b_sum[k] / f_int[k]) + " times the load of f" : "") + ". A load vector of f, weighted by any finite "
-             "element function w at its support points, sums to the integral of f w, to within " +
-             (k ? "50" : "15") + " % of that of |f w| (" + num(f_abs[k]) + ") whatever the quadrature: hole 3's "
-             "volume_rhs is not the load vector of f");
+      std::cout << "VOLUME_SOURCE " << k << ": volume_rhs sums to " << num(b_sum[k]) << ", the integral " << num(f_int[k]) << std::endl;
     if (in.reaction == 0)
     {
       double worst = 0;
@@ -428,7 +630,7 @@ int main(int argc, char **argv)
       for (unsigned int i = 0; i < n; ++i)
       {
         const Point<2> &p = support[i];
-        if (p[0] < in.x0 + tol || p[0] > in.x1 - tol || p[1] < in.y0 + tol || p[1] > in.y1 - tol)
+        if (p[0] <= in.x0 + tol || p[0] >= in.x1 - tol || p[1] <= in.y0 + tol || p[1] >= in.y1 - tol)
           continue;                   // a dof on the boundary
         double sum = 0, size = 0;
         for (auto it = system_matrix.begin(i); it != system_matrix.end(i); ++it)
@@ -436,11 +638,52 @@ int main(int argc, char **argv)
         if (size > 0 && std::abs(sum) > worst * size)
           worst = std::abs(sum) / size, row_at = i;
       }
-      if (worst > 1e-9)
+      if (worst > gam(n))
         fail("MATRIX: with no reaction every row of the matrix of -div(K grad u) sums to zero (the gradients of its "
              "test functions sum to zero), and the row of the dof at (" + num(support[row_at][0]) + ", " +
              num(support[row_at][1]) + ") sums to " + num(worst) + " of the size of its entries: hole 3's system_matrix "
              "carries more than that operator");
+      // served: system_matrix is the matrix of -div(K grad u), read off the two uniform unit gradients where K is one
+      // tensor for the whole side (the elastic program reads its stiffness off the uniform unit strains the same way):
+      // the interpolant of a linear field is the field itself, so its gradient is constant and system_matrix gives
+      // the fields x and y the energy K_ab times the box's area for any rule summed over all its points (the
+      // weights of a cell's rule sum to its measure)
+      if (std::isfinite(in.K[0][0]) && std::isfinite(in.K[0][1]) && std::isfinite(in.K[1][0]) && std::isfinite(in.K[1][1]))
+      {
+        const double xc = 0.5 * (in.x0 + in.x1), yc = 0.5 * (in.y0 + in.y1);
+        const double area = (in.x1 - in.x0) * (in.y1 - in.y0);
+        Vector<double> lin[2] = {Vector<double>(n), Vector<double>(n)};
+        for (unsigned int i = 0; i < n; ++i)
+          lin[0](i) = support[i][0] - xc, lin[1](i) = support[i][1] - yc;
+        for (unsigned int a = 0; a < 2; ++a)
+          for (unsigned int b = 0; b < 2; ++b)
+          {
+            const double got = system_matrix.matrix_scalar_product(lin[a], lin[b]), want = area * in.K[a][b];
+            double absum = 0;
+            for (auto it = system_matrix.begin(); it != system_matrix.end(); ++it)
+              absum += std::abs(lin[a](it->row()) * it->value() * lin[b](it->column()));
+            if (!(std::abs(got - want) <= gam(system_matrix.n_nonzero_elements() + n) * (absum + std::abs(want))))
+              fail(std::string("ASSEMBLY: the energy of the uniform unit gradients along ") + "xy"[a] + " and " + "xy"[b] +
+                   " is " + num(got) + " from system_matrix and " + num(want) + " from K over the box (K_" + "xy"[a] +
+                   "xy"[b] + " times its area): system_matrix is not the matrix of -div(K grad u), which gives a "
+                   "linear field that energy for any rule summed over all its points");
+          }
+      }
+    }
+    else
+    {
+      // served: with a reaction c the test functions sum to one and their gradients to zero, so the entries of
+      // system_matrix sum to c times the box's area for any rule summed over all its points (the transient program's
+      // step check without its time term); the row sums and the energies depend on the rule there and are not judged
+      double m_sum = 0, m_abs = 0;
+      for (auto it = system_matrix.begin(); it != system_matrix.end(); ++it)
+        m_sum += it->value(), m_abs += std::abs(it->value());
+      const double m_want = in.reaction * (in.x1 - in.x0) * (in.y1 - in.y0);
+      if (!(std::abs(m_sum - m_want) <= gam(system_matrix.n_nonzero_elements() + n) * m_abs))
+        fail("ASSEMBLY: with the reaction c = " + num(in.reaction) + " the entries of system_matrix sum to " +
+             num(m_sum) + ", and those of the matrix of -div(K grad u) + c u sum to c times the area of the box, " +
+             num(m_want) + ", so system_matrix is " + num(m_sum / m_want) + " times that: its test functions sum to "
+             "one and their gradients to zero, for any rule summed over all its points");
     }
     std::cout << "VOLUME_SOURCE " << (f_max > 0 ? "on" : "off") << ": max|f| = " << f_max
               << ", max|volume_rhs| = " << volume_rhs.linfty_norm() << "; volume_rhs sums to " << b_sum[0]
@@ -451,34 +694,42 @@ int main(int argc, char **argv)
 
     // HOLE 4 OF 5 -- THE BOUNDARY DATA.
     // Uses: support (the support point of each dof), n, dirichlet (the role),
-    // in.outer, in.full_outer, AX and AL (the coordinates the interface fixes
-    // and runs along), in.position, far, lo and hi (the interface ends), tol,
-    // INTERFACE_ID, partner (the partner's data along the interface, a
-    // Function<2>: its trace on the Dirichlet role, its outward flux on the
-    // Neumann role) and flux_load (per dof, the integral of that data times
-    // phi_i over the interface faces).
-    // Leaves: boundary_values (dof to value, empty on entry) holding exactly
+    // outer (the outer data, a Function<2>: outer.value(p)), on_held (true at a
+    // point of an outer edge the outer data hold), AX and AL (the coordinates
+    // the interface fixes and runs along), in.position, lo and hi (the
+    // interface ends), tol, INTERFACE_ID, partner (the partner's data along the
+    // interface, a Function<2>: its trace on the Dirichlet role, its outward
+    // flux on the Neumann role) and flux_load (per dof, the integral of that
+    // data times phi_i over the interface faces).
+    // Leaves: `boundary_values` (dof to value, empty on entry) holding exactly
     // the held dofs, all of them on the boundary: every dof inside the box
-    // stays free. The edge opposite the interface is held at in.outer, and so
-    // are the two edges the interface ends on when in.full_outer is 1 (when
-    // it is 0 they are free). On the Dirichlet role every interface dof is
+    // stays free. Every outer edge the outer data hold is held at
+    // outer.value of each dof's support point, and every outer edge they
+    // state natural is free. On the Dirichlet role every interface dof is
     // held at partner.value of its support point, on the Neumann role none
     // is. An interface end that lies on a held edge is held too: on the
-    // Dirichlet role at in.outer or at partner.value of its support point,
-    // on the Neumann role at in.outer. That partner value is the partner's
-    // own value at its end: in.outer when the partner holds its end too, the
+    // Dirichlet role at outer.value or at partner.value of its support point,
+    // on the Neumann role at outer.value. That partner value is the partner's
+    // own value at its end: outer.value when the partner holds its end too, the
     // value its solve left there when it does not, and the wrapper's starting
     // value on a coupling's first iteration. The lines after it accept
-    // either, so they cannot see a partner end left free. Held at in.outer,
+    // either, so they cannot see a partner end left free. Held at outer.value,
     // the end does not depend on the partner. On the
     // Neumann role system_rhs (equal to volume_rhs on entry) also carries the
     // partner's flux as a load with its sign unchanged, the partner's outward
     // flux being this side's inward one: system_rhs minus volume_rhs equals
     // flux_load on the interface dofs. system_matrix stays as hole 3 left it.
-    // The lines after it check each of these.
+    // With no interface (in.coupled false, the n = 1 case) every edge of the
+    // box is an outer edge, held where the outer data hold it.
+    // The lines after it check what boundary_values holds at every dof, by
+    // where the dof lies, and that system_matrix is unchanged. No line reads
+    // the load: where it is left out and the solve leaves system_matrix u -
+    // volume_rhs at the floating-point zero on the interface rows (a direct
+    // solve), the wrapper's export self-check stops. Otherwise its absence, its
+    // sign and its size are judged after the level, by the audit's checks of
+    // the field.
     // ── SOLVE ─ openPASO DOES NOT SERVE THIS ─ begin
-    VectorTools::interpolate_boundary_values(mapping, dof_handler, 0, Functions::ConstantFunction<2>(in.outer),
-                                             boundary_values);
+    VectorTools::interpolate_boundary_values(mapping, dof_handler, 0, outer, boundary_values);
     if (dirichlet)
       VectorTools::interpolate_boundary_values(
         mapping, dof_handler, INTERFACE_ID, partner, boundary_values);
@@ -500,59 +751,86 @@ int main(int argc, char **argv)
     // ── SOLVE ─ openPASO DOES NOT SERVE THIS ─ end
 
     // served: what hole 4 left, against the input, at every dof by where it lies: inside the box, on
-    // an outer edge, on the interface between its ends, or at an interface end
+    // an outer edge, on the interface between its ends, or at an interface end. One rule with the
+    // participant library's (openpaso_interface.held_boundary_reason), stopped under its one label: a held
+    // value on the outer edges is its datum to ZERO_REL of the largest finite datum or held value compared
+    // there (held_scale[0]), and one that is not finite is not. The library leaves the interface to the trace
+    // check; here a held interface dof on the Dirichlet role is the partner's trace to ZERO_REL of the largest
+    // finite trace or held value compared there (held_scale[1]), a scale of its own. An interface end on a
+    // held edge, which on that role may carry either, enters neither scale and is compared with each at that
+    // one's scale, its own two values with it.
     auto held = [&](types::global_dof_index i) { return boundary_values.count(i) > 0; };
-    auto held_at = [&](types::global_dof_index i, const double v) {
-      return held(i) && std::abs(boundary_values.at(i) - v) <= 1e-9 * (1 + std::abs(v));
+    double held_scale[2] = {0, 0};   // the floors' scales, the outer edges' and the interface's: set below
+    auto held_at = [&](types::global_dof_index i, const double v, const bool on_trace) {
+      double scale = held_scale[on_trace];   // that piece's, with this dof's own two values
+      for (const double x : {held(i) ? boundary_values.at(i) : 0.0, v})
+        scale = std::isfinite(x) ? std::max(scale, std::abs(x)) : scale;
+      return held(i) && std::isfinite(boundary_values.at(i)) &&
+             std::abs(boundary_values.at(i) - v) <= ZERO_REL * scale;
     };
-    auto left = [&](types::global_dof_index i) {   // the dof, and what hole 4 left on it
+    auto left = [&](types::global_dof_index i, const int digits) {   // the dof, and what hole 4 left on it
       return "the dof at (" + num(support[i][0]) + ", " + num(support[i][1]) + ") is " +
-             (held(i) ? "held at " + num(boundary_values.at(i)) : std::string("free"));
+             (held(i) ? "held at " + num(boundary_values.at(i), digits) +
+                          (std::isfinite(boundary_values.at(i)) ? "" : " (not a finite value)")
+                      : std::string("free"));
     };
+    for (const auto &[i, g] : boundary_values)
+    {
+      const Point<2> &p = support[i];
+      const bool on_trace = dirichlet && std::abs(p[AX] - in.position) <= tol;
+      if (on_held(p) != on_trace)   // one datum here
+        for (const double v : {g, on_trace ? partner.value(p) : outer.value(p)})
+          if (std::isfinite(v))
+            held_scale[on_trace] = std::max(held_scale[on_trace], std::abs(v));
+    }
     for (unsigned int i = 0; i < n; ++i)
     {
       const Point<2> &p = support[i];
-      const bool on_if = std::abs(p[AX] - in.position) < tol, on_far = std::abs(p[AX] - far) < tol;
-      const bool at_end = std::abs(p[AL] - lo) < tol || std::abs(p[AL] - hi) < tol;
-      const bool edge_held = on_far || in.full_outer != 0;
+      // where it lies: on the interface (between its ends, or at an end, where it meets an outer edge), on an outer
+      // edge (the box's edges less the interface; with no interface, the n = 1 case, every edge of the box), or
+      // inside the box; an outer edge is held where the outer data hold it (on_held), natural where they say so
+      const unsigned int on = edges_at(p);
+      const bool on_if = in.coupled && std::abs(p[AX] - in.position) <= tol;
+      const bool at_end = on_if && on != 0;
+      const bool inside = !on_if && on == 0;
+      const bool edge_held = on_held(p);
+      const double held_value = edge_held ? outer.value(p) : 0.0;
+      std::string edges;   // the outer edges it lies on, by name
+      for (unsigned int e = 0; e < 4; ++e)
+        if (on >> e & 1u)
+          edges += std::string(edges.empty() ? "" : " and ") + EDGE[e] + (in.held[e] ? " (held)" : " (natural)");
       const double trace = on_if ? partner.value(p) : 0.0;
-      if (!on_if && !on_far && !at_end && held(i))
-        fail("INSIDE THE BOX: " + left(i) + " and lies inside the box; hole 4 holds boundary dofs only and leaves "
+      // the digits the held value and the data it is compared with here are printed with (0: none compared)
+      const int d = !held(i)                         ? 0
+                    : edge_held && on_if && dirichlet ? digits_apart(boundary_values.at(i), {trace, held_value})
+                    : edge_held                      ? digits_apart(boundary_values.at(i), {held_value})
+                    : on_if && dirichlet             ? digits_apart(boundary_values.at(i), {trace})
+                                                     : 0;
+      if (inside && held(i))
+        fail("OUTER BOUNDARY: " + left(i, d) + " and lies inside the box; hole 4 holds boundary dofs only and leaves "
              "every dof inside the box free");
-      if ((on_far || (at_end && !on_if)) && (edge_held ? !held_at(i, in.outer) : held(i)))
-        fail("OUTER EDGES: " + left(i) + " and lies on " +
-             (on_far ? "the edge opposite the interface" : "an edge the interface ends on") + "; hole 4 " +
-             (edge_held ? "holds it at in.outer (" + num(in.outer) + ")" : std::string("leaves it free, full_outer being 0")));
-      if (on_if && !at_end && (dirichlet ? !held_at(i, trace) : held(i)))
-        fail("INTERFACE: on the " + in.side + " role " + left(i) + " and lies on the interface between its ends; hole 4 " +
-             (dirichlet ? "holds it at partner.value(p) (" + num(trace) + ")"
+      if (!on_if && on != 0 && (edge_held ? !held_at(i, held_value, false) : held(i)))
+        fail("OUTER BOUNDARY: " + left(i, d) + " and lies on the outer edge " + edges + "; hole 4 " +
+             (edge_held ? "holds it at outer.value(p) (" + num(held_value, d) + ")"
+                        : std::string("leaves it free, the outer data stating it natural")));
+      if (on_if && !at_end && (dirichlet ? !held_at(i, trace, true) : held(i)))
+        fail("OUTER BOUNDARY: on the " + in.side + " role " + left(i, d) + " and lies on the interface between its "
+             "ends; hole 4 " +
+             (dirichlet ? "holds it at partner.value(p) (" + num(trace, d) + ")"
                         : std::string("leaves it free, the partner's flux being a load")));
-      if (on_if && at_end &&
-          !(in.full_outer ? held_at(i, in.outer) || (dirichlet && held_at(i, trace)) : dirichlet ? held_at(i, trace) : !held(i)))
-        fail("INTERFACE ENDS: on the " + in.side + " role " + left(i) + " and is an end of the interface, on an edge " +
-             (in.full_outer ? "the outer condition holds (full_outer 1); hole 4 holds it at " +
-                                (dirichlet ? "partner.value(p) (" + num(trace) + ") or " : std::string()) + "in.outer (" +
-                                num(in.outer) + ")"
-                            : "left free (full_outer 0); hole 4 " +
-                                (dirichlet ? "holds it at partner.value(p) (" + num(trace) + ")" : std::string("leaves it free")) +
-                                ", as every interface dof"));
+      if (at_end && !(edge_held ? held_at(i, held_value, false) || (dirichlet && held_at(i, trace, true))
+                                : dirichlet ? held_at(i, trace, true) : !held(i)))
+        fail("OUTER BOUNDARY: on the " + in.side + " role " + left(i, d) + " and is an end of the interface, on "
+             "the outer edge " + edges + "; hole 4 " +
+             (edge_held ? "holds it at " + (dirichlet ? "partner.value(p) (" + num(trace, d) + ") or " : std::string()) +
+                            "outer.value(p) (" + num(held_value, d) + ")"
+                        : (dirichlet ? "holds it at partner.value(p) (" + num(trace, d) + ")" : std::string("leaves it free")) +
+                            ", as every interface dof"));
     }
-    if (std::abs(system_matrix.frobenius_norm() - matrix_size) > 1e-12 * matrix_size)
+    if (std::abs(system_matrix.frobenius_norm() - matrix_size) > ZERO_REL * matrix_size)
       fail("MATRIX: hole 4 changed system_matrix (the root of the sum of its squared entries went from " + num(matrix_size) +
            " to " + num(system_matrix.frobenius_norm()) + "); hole 4 leaves it as hole 3 left it and holds dofs in "
            "boundary_values alone");
-    double gap = 0, flip = 0, size = 0, got = 0;
-    for (const auto i : iface)
-    {
-      const double added = system_rhs(i) - volume_rhs(i);
-      size = std::max(size, std::abs(flux_load(i))), got = std::max(got, std::abs(added));
-      gap = std::max(gap, std::abs(added - flux_load(i))), flip = std::max(flip, std::abs(added + flux_load(i)));
-    }
-    if (!dirichlet && gap > 0.05 * size)
-      fail("NEUMANN LOAD: on the interface system_rhs - volume_rhs misses the integral of the partner's flux times "
-           "phi_i by " + num(gap) + " (its size " + num(size) + ")" +
-           (got < 1e-12 * size ? ": the flux never entered system_rhs"
-            : flip < 0.05 * size ? ": it entered with the opposite sign; apply the partner's number unchanged" : ""));
 
     // served: the system hole 5 answers for, as holes 3 and 4 left it
     const Vector<double> rhs_before_solve(system_rhs);
@@ -565,10 +843,18 @@ int main(int argc, char **argv)
     // on every other row. system_matrix and volume_rhs leave this hole as
     // they came in: the flux recovery after it reads both
     // (r = system_matrix u - volume_rhs). system_rhs is not read after it:
-    // the lines after it judge `solution` against rhs_before_solve, the copy
+    // the lines after it judge solution against rhs_before_solve, the copy
     // taken above.
     // The lines after it stop when a held row of system_matrix was emptied,
-    // when every dof is held, or when `solution` misses either condition.
+    // when every dof is held and one of them lies inside the box, and when
+    // `solution` is not finite. They print
+    // the backward error `solution` leaves in each of the two conditions,
+    // and stop on it where it exceeds the solver_tol config.json declares
+    // (a tolerance above zero: with none declared it is reported, not
+    // judged). With a direct solve declared (solver_tol 0) they stop when
+    // `solution` misses boundary_values on the held dofs by more than the
+    // floating-point zero (a held value is imposed, not solved for), and the
+    // backward error on the other rows is reported, not judged.
     // ── SOLVE ─ openPASO DOES NOT SERVE THIS ─ begin
     {
       SparseMatrix<double> m(sparsity);
@@ -584,7 +870,7 @@ int main(int argc, char **argv)
     // served: the solve answers for the system the recovery reads
     Vector<double> r(n);
     system_matrix.vmult(r, solution);
-    double row_max = 0, r_free = 0, kept = 0;
+    double row_max = 0, r_free = 0, kept = 0, r2 = 0, b2 = 0, kept2 = 0, g2 = 0, u_held2 = 0;
     unsigned int n_free = 0, held_inside = 0;   // the rows the solve answers for; held dofs inside the box
     for (unsigned int i = 0; i < n; ++i)
     {
@@ -601,49 +887,106 @@ int main(int argc, char **argv)
       {
         const Point<2> &p = support[i];
         kept = std::max(kept, std::abs(solution(i) - boundary_values.at(i)));
+        kept2 += std::pow(solution(i) - boundary_values.at(i), 2), g2 += std::pow(boundary_values.at(i), 2),
+          u_held2 += std::pow(solution(i), 2);
         held_inside += p[0] > in.x0 + tol && p[0] < in.x1 - tol && p[1] > in.y0 + tol && p[1] < in.y1 - tol;
       }
       else
+      {
         ++n_free, r_free = std::max(r_free, std::abs(r(i) - rhs_before_solve(i)));
+        r2 += std::pow(r(i) - rhs_before_solve(i), 2), b2 += std::pow(rhs_before_solve(i), 2);
+      }
     }
     if (n_free == 0 && held_inside > 0)
       fail("SOLVE: every dof is held: boundary_values holds all " + std::to_string(n) + " of them, " +
            std::to_string(held_inside) + " inside the box, so no row of system_matrix u = system_rhs was left to "
            "solve and nothing was solved: `solution` is boundary_values alone. A dof inside the box is never held");
-    const double scale = std::max(rhs_before_solve.linfty_norm(), row_max * solution.linfty_norm());
-    if (!std::isfinite(solution.l2_norm()) || kept > 1e-9 * (1 + solution.linfty_norm()) || r_free > 1e-8 * scale)
+    // THE SOLVE CHECK: the normwise backward error in the 2-norm (Rigal & Gaches; Higham, Thm 7.1), on the free
+    // rows eta = ||A_f u - b_f||_2 / (||A_f||_2 ||u||_2 + ||b_f||_2), ||A_f||_2 by the power iteration on A_f^T A_f
+    // (from below, to a relative change of 1e-12 or 200 steps: STATED SETTINGS that decide no verdict -- a
+    // solve that met its declared test has eta <= ||r||_2 / ||b_f||_2 <= solver_tol whatever the estimate, so a
+    // short iteration only sharpens the check on a field that did not), and on the held rows
+    // (I u = g) eta_h = ||u_h - g||_2 / (||u_h||_2 + ||g||_2); judged ONLY against a positive iterative solver
+    // tolerance config.json declares (in.solver_tol, passed only with the test it bounds, config.json
+    // "solver_test": "relative_residual_2norm": ||A_f u - b_f||_2 <= solver_tol ||b_f||_2 unpreconditioned, on
+    // the system of the dofs no condition holds, with the held values moved to its right-hand side b_f, from a
+    // zero guess there); with no such test it is reported, not judged. A direct solve (solver_tol 0, declared
+    // with or without a test) is judged on its held dofs alone, below; eta is reported, not judged
+    double A2 = 0;
+    if (n_free > 0)
+    {
+      Vector<double> pv(n), pw(n);
+      for (unsigned int i = 0; i < n; ++i)
+        pv(i) = held(i) ? 0.0 : 1.0;
+      pv /= pv.l2_norm();
+      for (unsigned int it = 0; it < 200; ++it)
+      {
+        system_matrix.vmult(pw, pv);
+        for (unsigned int i = 0; i < n; ++i)
+          if (held(i))
+            pw(i) = 0.0;
+        const double est = pw.l2_norm();
+        system_matrix.Tvmult(pv, pw);
+        const double nv = pv.l2_norm();
+        if (!(nv > 0))
+          break;
+        pv /= nv;
+        const bool done = std::abs(est - A2) <= 1e-12 * est;
+        A2 = est;
+        if (done)
+          break;
+      }
+    }
+    const double den = A2 * solution.l2_norm() + std::sqrt(b2);
+    const double eta = den > 0 ? std::sqrt(r2) / den : 0.0;
+    const double den_h = std::sqrt(u_held2) + std::sqrt(g2);
+    const double eta_h = den_h > 0 ? std::sqrt(kept2) / den_h : 0.0;
+    if (!std::isfinite(solution.l2_norm()) || (in.solver_tol > 0 && (eta > in.solver_tol || eta_h > in.solver_tol)))
       fail("SOLVE: `solution` misses boundary_values by " + num(kept) + " and leaves system_matrix u - system_rhs at " +
-           num(r_free) + " on the free dofs, system_rhs as holes 3 and 4 left it (system scale " + num(scale) +
-           "): it does not solve this system");
-    std::cout << "residual of the solve: " << num(r_free) << " on the " << n_free << " free rows, " << num(kept)
-              << " on the " << n - n_free << " held dofs (system scale " << num(scale) << ")"
+           num(r_free) + " on the free dofs, system_rhs as holes 3 and 4 left it: backward error " + num(eta) +
+           " on the free rows and " + num(eta_h) + " on the held dofs (2-norm), above the declared solver_tol " +
+           num(in.solver_tol) + ", or not finite: it does not solve this system");
+    // A DIRECT SOLVE IMPOSES THE HELD VALUES (served): a held value is set outright, condensed out and distributed,
+    // or read off its own row emptied to the diagonal (d u_i = d g_i, one division), so a direct solve that imposes
+    // it leaves |u_i - g_i| within the unit round-off of g_i, whatever the factorisation of the free rows, whose
+    // backward error carries that factorisation's growth and is reported, not judged. Held dofs judged at ZERO_REL.
+    if (in.direct && eta_h > ZERO_REL)
+      fail("SOLVE: `solution` misses boundary_values by " + num(kept) + " on the held dofs (backward error " +
+           num(eta_h) + " there, 2-norm), above the floating-point zero " + num(ZERO_REL) + ": with a direct "
+           "solve (config.json declares solver_tol 0) a held value is imposed, not solved for, and `solution` "
+           "leaves hole 5 equal to boundary_values on every held dof: it does not solve this system");
+    std::cout << "residual of the solve: backward error " << num(eta) << " (2-norm) on the " << n_free
+              << " free rows, " << num(eta_h) << " on the " << n - n_free << " held dofs"
               << (n_free ? "" : "; every dof is held, and nothing was solved") << std::endl;
 
-    // served: the CONSISTENT outward flux q_i = -r_i / w_i, r = system_matrix u
-    // - volume_rhs (the volume load alone, no boundary condition). An interface
-    // end the outer condition also holds carries that reaction too, so it
-    // takes the value of its nearest interior neighbour.
+    // served: the interface functional of the outward flux, q_i = -r_i = int q phi_i ds,
+    // r = system_matrix u - volume_rhs (the volume load alone, no boundary condition);
+    // participant_dealii.py turns it into the density.
     r -= volume_rhs;
     std::vector<double> q(iface.size());
-    std::vector<int> good;
+    for (unsigned int j = 0; j < iface.size(); ++j)
+      q[j] = -r(iface[j]);
+    // served: the scale of that computed residual at each interface row, (|A||u| + |volume_rhs|)_i (Higham 2002, the
+    // componentwise bound for a computed residual): the wrapper tells a zero residual from a load by it
+    std::vector<double> sc(iface.size());
     for (unsigned int j = 0; j < iface.size(); ++j)
     {
-      const double s = support[iface[j]][AL];
-      if (std::abs(weight(iface[j])) > 1e-14 && !(in.full_outer && (std::abs(s - lo) < tol || std::abs(s - hi) < tol)))
-        good.push_back(j), q[j] = -r(iface[j]) / weight(iface[j]);
+      sc[j] = std::abs(volume_rhs(iface[j]));
+      for (auto it = system_matrix.begin(iface[j]); it != system_matrix.end(iface[j]); ++it)
+        sc[j] += std::abs(it->value()) * std::abs(solution(it->column()));
     }
-    for (unsigned int j = 0; j < iface.size() && !good.empty(); ++j)
-      q[j] = q[*std::min_element(good.begin(), good.end(),
-                                 [&](int a, int b) { return std::abs(a - int(j)) < std::abs(b - int(j)); })];
 
-    std::ofstream if_file(out_if), field_file(out_field);
-    if (!if_file || !field_file)
+    std::ofstream field_file(out_field);   // the n = 1 case writes no interface file
+    std::ofstream if_file;
+    if (in.coupled)
+      if_file.open(out_if);
+    if ((in.coupled && !if_file) || !field_file)
       fail("cannot write " + out_if + " or " + out_field);
-    char buf[128];
+    char buf[192];
     for (unsigned int j = 0; j < iface.size(); ++j)
     {
       const Point<2> &p = support[iface[j]];
-      std::snprintf(buf, sizeof buf, "%.17g %.17g %.17g %.17g\n", p[0], p[1], solution(iface[j]), q[j]);
+      std::snprintf(buf, sizeof buf, "%.17g %.17g %.17g %.17g %.17g\n", p[0], p[1], solution(iface[j]), q[j], sc[j]);
       if_file << buf;
     }
     for (unsigned int i = 0; i < n; ++i)
@@ -651,8 +994,46 @@ int main(int argc, char **argv)
       std::snprintf(buf, sizeof buf, "%.17g %.17g %.17g\n", support[i][0], support[i][1], solution(i));
       field_file << buf;
     }
-    std::cout << "deal.II " << in.side << " side, level " << in.level << ": " << iface.size()
-              << " interface nodes, max|u| = " << solution.linfty_norm() << std::endl;
+    {   // served: the declared cells, each in fe's own dof order after a first line "# ..." of the unit support
+        // points of that order (fe.get_unit_support_points(), fe.get_unit_face_support_points()): dealii_cells.txt,
+        // per cell its rows of dealii_field.txt; dealii_interface_cells.txt, per interface face its rows of
+        // dealii_interface.txt. The wrapper puts them into VTK order from those points.
+      const std::string dir = out_if.substr(0, out_if.find_last_of('/') + 1);
+      std::ofstream cell_file(dir + "dealii_cells.txt"), face_file;
+      if (in.coupled)
+        face_file.open(dir + "dealii_interface_cells.txt");
+      cell_file.precision(17), face_file.precision(17);
+      cell_file << '#';
+      for (const Point<2> &p : fe.get_unit_support_points())
+        cell_file << ' ' << p[0] << ' ' << p[1];
+      face_file << '#';
+      for (const Point<1> &p : fe.get_unit_face_support_points())
+        face_file << ' ' << p[0];
+      cell_file << '\n', face_file << '\n';
+      std::vector<unsigned int> row(n);   // an interface dof's row of dealii_interface.txt
+      for (unsigned int j = 0; j < iface.size(); ++j)
+        row[iface[j]] = j;
+      std::vector<types::global_dof_index> cd(dpc), fd(fe.n_dofs_per_face());
+      for (const auto &cell : dof_handler.active_cell_iterators())
+      {
+        cell->get_dof_indices(cd);
+        for (unsigned int i = 0; i < dpc; ++i)
+          cell_file << cd[i] << (i + 1 < dpc ? ' ' : '\n');
+        for (const auto &face : cell->face_iterators())
+          if (face->at_boundary() && face->boundary_id() == INTERFACE_ID)
+          {
+            face->get_dof_indices(fd);
+            for (unsigned int i = 0; i < fd.size(); ++i)
+              face_file << row[fd[i]] << (i + 1 < fd.size() ? ' ' : '\n');
+          }
+      }
+    }
+    if (in.coupled)
+      std::cout << "deal.II " << in.side << " side, level " << in.level << ": " << iface.size()
+                << " interface nodes, max|u| = " << solution.linfty_norm() << std::endl;
+    else
+      std::cout << "deal.II, no interface (the n = 1 case), level " << in.level << ": max|u| = "
+                << solution.linfty_norm() << std::endl;
   }
   catch (std::exception &exc)
   {

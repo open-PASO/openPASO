@@ -12,6 +12,9 @@ testing in the time domain.
 """
 
 
+from ..._placeholders import MARKUP, derived, is_placeholder, setting, markup_value as _v
+
+
 def _viscoelasticity_3d_stress_relax(params: dict) -> str:
     """Uncoupled viscoelastic stress-relaxation test: hold a step
     displacement on the top face and observe the stress decay.
@@ -38,33 +41,44 @@ def _viscoelasticity_3d_stress_relax(params: dict) -> str:
     # type="viscoelastic" accepts the isotropic child and runs to NORMAL
     # TERMINATION; a run on this install solved a full three-level
     # relaxation study with exactly that pairing.
-    E = params.get("youngs_modulus", 1000.0)
-    v = params.get("poisson_ratio", 0.3)
-    g1 = params.get("g1", 0.4)
-    t1 = params.get("t1", 0.5)
-    g2 = params.get("g2", 0.3)
-    t2 = params.get("t2", 5.0)
+    E = _v(params, "youngs_modulus")
+    v = _v(params, "poisson_ratio")
+    g1 = _v(params, "g1")
+    t1 = _v(params, "t1")
+    g2 = _v(params, "g2")
+    t2 = _v(params, "t2")
+    time_steps, step_size = _v(params, "time_steps"), _v(params, "step_size")
+    density, elastic_density = _v(params, "density"), _v(params, "elastic_density")
+    displacement = _v(params, "displacement")     # the held z-displacement of the top face
+    load_curve = _v(params, "load_curve")          # the <pt>t,value</pt> points of the step and hold
+    lx, ly, lz = _v(params, "lx"), _v(params, "ly"), _v(params, "lz")   # the box [0,lx] x [0,ly] x [0,lz]
+    u_bottom_x, u_bottom_y, u_bottom_z = _v(params, "u_bottom_x"), _v(params, "u_bottom_y"), _v(params, "u_bottom_z")   # the bottom face's displacement (its support)
+    u_init_x, u_init_y, u_init_z = _v(params, "u_init_x"), _v(params, "u_init_y"), _v(params, "u_init_z")   # the initial displacement
     return f'''\
 <?xml version="1.0" encoding="ISO-8859-1"?>
 <febio_spec version="4.0">
   <Module type="solid"/>
   <Control>
-    <analysis>DYNAMIC</analysis>
-    <time_steps>50</time_steps>
-    <step_size>0.2</step_size>
+    <!-- a problem without inertia: STATIC, its time steps advancing the viscoelastic memory; DYNAMIC adds inertia -->
+    <analysis>STATIC</analysis>
+    <time_steps>{time_steps}</time_steps>
+    <step_size>{step_size}</step_size>
     <solver type="solid">
       <symmetric_stiffness>symmetric</symmetric_stiffness>
     </solver>
   </Control>
   <Material>
+    <!-- g1, g2: FEBio's coefficients ABOVE the elastic child, whose E is the LONG-TIME modulus. A relaxation
+         function normalised to G(0) = 1, G(t) = g0 + sum g_i exp(-t/t_i), is the child at E = g0 E_0 and FEBio's
+         g_i = g_i / g0 (see the knowledge of viscoelasticity, [Numerical]). -->
     <material id="1" name="Material1" type="viscoelastic">
-      <density>1.0</density>
+      <density>{density}</density>
       <g1>{g1}</g1>
       <t1>{t1}</t1>
       <g2>{g2}</g2>
       <t2>{t2}</t2>
       <elastic type="isotropic elastic">
-        <density>1.0</density>
+        <density>{elastic_density}</density>
         <E>{E}</E>
         <v>{v}</v>
       </elastic>
@@ -73,36 +87,51 @@ def _viscoelasticity_3d_stress_relax(params: dict) -> str:
   <Mesh>
     <Nodes name="Object1">
       <node id="1">0,0,0</node>
-      <node id="2">1,0,0</node>
-      <node id="3">1,1,0</node>
-      <node id="4">0,1,0</node>
-      <node id="5">0,0,1</node>
-      <node id="6">1,0,1</node>
-      <node id="7">1,1,1</node>
-      <node id="8">0,1,1</node>
+      <node id="2">{lx},0,0</node>
+      <node id="3">{lx},{ly},0</node>
+      <node id="4">0,{ly},0</node>
+      <node id="5">0,0,{lz}</node>
+      <node id="6">{lx},0,{lz}</node>
+      <node id="7">{lx},{ly},{lz}</node>
+      <node id="8">0,{ly},{lz}</node>
     </Nodes>
     <Elements type="hex8" mat="1" name="Part1">
       <elem id="1">1,2,3,4,5,6,7,8</elem>
     </Elements>
     <NodeSet name="fix_bottom">1,2,3,4</NodeSet>
     <NodeSet name="load_top">5,6,7,8</NodeSet>
+    <NodeSet name="all_nodes">1,2,3,4,5,6,7,8</NodeSet>
   </Mesh>
   <MeshDomains>
     <SolidDomain name="Part1" mat="Material1"/>
   </MeshDomains>
+  <Initial>
+    <ic name="u0" type="displacement" node_set="all_nodes">
+      <value>{u_init_x},{u_init_y},{u_init_z}</value>
+    </ic>
+  </Initial>
   <Boundary>
-    <bc name="fix" type="zero displacement" node_set="fix_bottom">
-      <x_dof>1</x_dof><y_dof>1</y_dof><z_dof>1</z_dof>
+    <bc name="fix_x" type="prescribed displacement" node_set="fix_bottom">
+      <dof>x</dof>
+      <value>{u_bottom_x}</value>
+    </bc>
+    <bc name="fix_y" type="prescribed displacement" node_set="fix_bottom">
+      <dof>y</dof>
+      <value>{u_bottom_y}</value>
+    </bc>
+    <bc name="fix_z" type="prescribed displacement" node_set="fix_bottom">
+      <dof>z</dof>
+      <value>{u_bottom_z}</value>
     </bc>
     <bc name="step_load" type="prescribed displacement" node_set="load_top">
       <dof>z</dof>
-      <value lc="1">-0.1</value>
+      <value lc="1">{displacement}</value>
     </bc>
   </Boundary>
   <LoadData>
     <load_controller id="1" type="loadcurve">
       <interpolate>STEP</interpolate><extend>CONSTANT</extend>
-      <points><pt>0,0</pt><pt>0.01,1</pt><pt>10,1</pt></points>
+      <points>{load_curve}</points>
     </load_controller>
   </LoadData>
   <Output>
@@ -129,7 +158,13 @@ KNOWLEDGE = {
             "frequency-response analyses."
         ),
         "input_format": "FEBio XML v4.0",
-        "solver": "Standard solid solver, transient DYNAMIC analysis",
+        # MEASURED on this install's FEBio 4.12 (a plane-strain slab of hex8, the coupled wrapper over isotropic
+        # elastic at g0 E with g1/g0, a body force with t in it, 8/16/32 steps over the same interval): STATIC gives the
+        # problem's field with an error falling at order 2 at the three levels; the same decks with the elastic child
+        # alone (no relaxation) are 87 % and 90 % off, so the memory advances with the steps under STATIC; DYNAMIC
+        # (inertia added) gives nearly the same errors on that problem.
+        "solver": ("Standard solid solver. A problem without inertia is <analysis>STATIC</analysis> with time "
+                   "steps: the viscoelastic memory advances with each step. DYNAMIC adds inertia."),
         "materials": {
             "uncoupled viscoelastic": {
                 "elastic": "Nested ground-state elastic material "
@@ -142,9 +177,13 @@ KNOWLEDGE = {
                                "child sets that. sum(g_i) >= 1 is legal "
                                "and harmless, and no value is "
                                "range-checked (0, 1, 5 and -0.5 all "
-                               "run). See the [Numerical] pitfall; the "
-                               "old 'sum must be < 1' rule was "
-                               "falsified by execution.",
+                               "run). See the [Numerical] pitfall; the rule 'sum must be < 1' does not hold (executed). A relaxation "
+                               "function normalised to G(0) = 1, "
+                               "G(t) = g0 + sum g_i exp(-t/t_i), is "
+                               "this material with the elastic child "
+                               "at the LONG-TIME modulus g0 E and "
+                               "FEBio's g_i = g_i / g0 (measured "
+                               "below).",
                 "t1, t2, ...": "Relaxation times (matching units of "
                                "the simulation time step)",
             },
@@ -161,24 +200,25 @@ KNOWLEDGE = {
                 "stretch under <analysis>DYNAMIC</analysis> with no "
                 "damping excites an undamped mode at the step-size "
                 "Nyquist frequency, and the Prony deviatoric "
-                "relaxation does NOT damp it. The logged stress then "
-                "zig-zags between consecutive steps around the "
-                "relaxation curve, so the value at t_end carries an "
-                "arbitrary phase of that oscillation, not a converged "
-                "answer. "
-                "EXECUTED on the shipped "
-                "viscoelasticity_3d_stress_relax deck (DYNAMIC, "
-                "50 x 0.2, <interpolate>STEP</interpolate>): logged "
-                "sz runs -146.74, -135.52, -128.66, ... and ends "
-                "-96.18, -92.39, -95.89. It keeps its compressive sign "
-                "on all 50 steps, but its difference from the STATIC "
-                "run alternates sign on 48 of 49 steps with an "
-                "amplitude of up to 1.9 that does not decay (1.84 at "
-                "t_end). "
+                "relaxation does NOT damp it. The stress then "
+                "alternates sign every single step, so there is no "
+                "plateau to read and the value at t_end is an "
+                "arbitrary phase, not a converged answer. "
+                "EXECUTED on a one-hex8 relaxation deck, an "
+                "uncoupled viscoelastic over a nearly incompressible "
+                "Mooney-Rivlin (c1 = 1, c2 = 0, k = 1000), DYNAMIC, "
+                "50 x 0.2, <interpolate>STEP</interpolate>: logged "
+                "sz flips sign from step to step, its amplitude "
+                "growing over the first steps — 47 sign changes in "
+                "50 steps, the final |sz| still about 80 % of the "
+                "peak |sz| at step 11, i.e. the "
+                "amplitude does not decay. J oscillates with it "
+                "(alternately below and above 1), reporting "
+                "volume EXPANSION on alternate steps while the "
+                "specimen is being compressed. "
                 "REFINING THE STEP MAKES IT WORSE, so this is not "
-                "step-size convergence error: at 500 x 0.02 the "
-                "difference from STATIC reaches 17.9 and is still 5.7 "
-                "at t_end. "
+                "step-size convergence error: at 500 x 0.02 the peak "
+                "grows about eightfold, with 290 sign changes. "
                 "WRONG: reading the last logged stress of a DYNAMIC "
                 "step-loaded deck as the relaxed plateau; concluding "
                 "'the stress relaxes' from a termination banner and "
@@ -186,16 +226,20 @@ KNOWLEDGE = {
                 "RIGHT: switch to <analysis>STATIC</analysis> for a "
                 "relaxation study, or ramp the load over several "
                 "t_i. Executed control: the same deck with STATIC "
-                "relaxes monotonically to sz = -94.06. "
+                "gives ZERO sign changes and a clean monotone decay "
+                "to a negative sz (the correct "
+                "compressive sign, which the DYNAMIC run does not "
+                "even get right). Whether a deck rings depends on its "
+                "material: the viscoelasticity_3d_stress_relax "
+                "template's coupled wrapper over isotropic elastic "
+                "(v = 0.3), switched to DYNAMIC under the same step "
+                "load, gave no sign change. "
                 "Signal: none from the solver — exit 0 and "
                 "`N O R M A L   T E R M I N A T I O N` in every "
-                "case. The stress itself does not change sign on this "
-                "deck, so counting sign changes of the stress does NOT "
-                "detect this ringing: check that consecutive "
-                "differences of the logged stress keep one sign, or "
-                "compare against a STATIC run. "
-                "(Executed 2026-08-05; re-executed on the current "
-                "template 2026-09-30, FEBio 4.12.0.86045466d.)"
+                "case. The tell is the SIGN of the logged stress "
+                "flipping between consecutive steps; count sign "
+                "changes over the history and require zero. "
+                "(Executed on FEBio 4.12.0.86045466d.)"
             ),
             (
                 "[Input] `uncoupled viscoelastic` accepts ONLY an "
@@ -225,7 +269,7 @@ KNOWLEDGE = {
                 "child's kind before assuming the tag is missing. The "
                 "Mooney-Rivlin form above runs to "
                 "`N O R M A L   T E R M I N A T I O N`. "
-                "(Executed 2026-08-03, FEBio 4.12.0.86045466d.)"
+                "(Executed on FEBio 4.12.0.86045466d.)"
             ),
             (
                 "[Numerical] The Prony coefficients g_i scale the "
@@ -241,22 +285,35 @@ KNOWLEDGE = {
                 "RIGHT: pick the <elastic> child to set the plateau, "
                 "and pick g_i to set how far ABOVE that plateau the "
                 "instantaneous response sits. "
-                "HOW TO MEASURE IT, and the shipped template will NOT "
-                "do: ramp fast, then HOLD at constant stretch and run "
+                "A RELAXATION FUNCTION NORMALISED TO G(0) = 1, "
+                "G(t) = g0 + sum_i g_i exp(-t/t_i) (g0 the long-time "
+                "fraction), IS THIS WRAPPER WITH THE CHILD AT THE "
+                "LONG-TIME MODULUS g0 E (Poisson's ratio unchanged) AND "
+                "FEBio's g_i = g_i / g0. Measured (FEBio "
+                "4.12): a deck that put the child at E and FEBio's "
+                "g_i at the normalised g_i (so G(0) = (1 + sum g_i) E "
+                "and G(inf) = E, up to 1 / g0 times too stiff) gave "
+                "too small a response at every level; the same decks "
+                "with the child at g0 E and FEBio's g_i = g_i / g0 "
+                "converged to the response G(t) states. "
+                "A TIME-DEPENDENT BODY LOAD runs either way: t written "
+                "inside a non-const body_load's <x>, <y> expressions, "
+                "or a load controller (<load_controller type=\"math\"> "
+                "with the time factor) times the spatial expression "
+                "(<x lc=\"1\">...</x>); measured identical (difference "
+                "0.0), both to NORMAL TERMINATION. "
+                "HOW TO MEASURE IT: ramp fast, then HOLD at constant "
+                "stretch and run "
                 "long compared with t_i, logging "
                 "<element_data data=\"sz\"/> — under "
                 "<analysis>STATIC</analysis>, not DYNAMIC. Executed as "
                 "a g1 sweep of 0.3, 0.7, 0.95, 1.0 and 1.5 in a "
                 "quasi-static two-stage deck (fast ramp then hold): "
                 "the plateau came out identical to 12 digits at every "
-                "g1 (-0.645234543858) and the PEAK rose monotonically "
-                "(-0.9515 at g1=0.3 to -1.4402 at g1=1.5), which is "
+                "g1 and the PEAK magnitude rose monotonically "
+                "from g1=0.3 to g1=1.5, which is "
                 "the claim above. "
-                "TWO CORRECTIONS TO AN EARLIER VERSION OF THIS ENTRY, "
-                "both executed 2026-08-05, because the numbers it "
-                "quoted are not reproducible: "
-                "(1) It said the plateau is 'bit-identical to a pure "
-                "neo-Hookean control deck with the same ground state'. "
+                "Two facts, both executed: (1) The plateau is not 'bit-identical to a pure neo-Hookean control deck with the same ground state'. "
                 "FEBio's \"neo-Hookean\" is COUPLED and cannot be the "
                 "child of `uncoupled viscoelastic` at all — putting it "
                 "there gives `Component \"...\" needs to have property "
@@ -266,8 +323,7 @@ KNOWLEDGE = {
                 "matches only once the hold is long: at t_end = 20*t2 "
                 "the two agree to 10 digits, at t_end = 200*t2 they "
                 "agree bit for bit. "
-                "(2) It said the sweep ran 'on two meshes'. The "
-                "shipped 1-element deck refined to 2x2x2 does not "
+                "(2) The sweep does not run on a second mesh: the shipped 1-element deck refined to 2x2x2 does not "
                 "complete: `3 negative jacobians detected.`, "
                 "`failed to converge at time : 1.4`, 6 of 50 steps, "
                 "`E R R O R   T E R M I N A T I O N`. Take the "
@@ -286,10 +342,7 @@ KNOWLEDGE = {
                 "here (the wrapper adds the child's bulk modulus into "
                 "its own before the child zeroes it, so k is used); do "
                 "not chase it. "
-                "(Executed 2026-08-03, corrected 2026-08-05, FEBio "
-                "4.12.0.86045466d. The claim above still FALSIFIES the "
-                "older rule that sum(g_i) >= 1 sends the long-time "
-                "response to zero.)"
+                "(Executed on FEBio 4.12.0.86045466d: sum(g_i) >= 1 does not send the long-time response to zero.)"
             ),
             (
                 "[Numerical] A relaxation time t_i shorter than the "
@@ -316,16 +369,16 @@ KNOWLEDGE = {
                 "reached. Both meshes gave the same drop to four "
                 "digits, so this is a time-integration property and "
                 "not a discretization artefact. "
-                "(Executed 2026-08-03, FEBio 4.12.0.86045466d.)"
+                "(Executed on FEBio 4.12.0.86045466d.)"
             ),
             (
                 "[Numerical] The relaxation is integrated by a recursive convolution that carries internal state per integration point, so the stress at a given time depends on the whole load history and not only on the current strain. "
                 "WRONG: assuming a shorter or coarser run reproduces a longer one, or resuming a run without carrying the internal state across. "
                 "RIGHT: run the full history in one job, and if you must restart, use FEBio's own dump/restart mechanism so the state travels with it. "
                 "Signal: none from the solver — measure it yourself. Refining the TIME STEP alone does not change the answer, which is the reassuring half. On two meshes, sweeping the step count over a factor of eight at fixed t_end changed the final relaxed stress only in the seventh significant digit while the peak moved in the fourth — so the scheme is converged in time at ordinary step counts, and a discrepancy larger than that between two runs of the same history is NOT step-size error and should be investigated as a state-handling problem. "
-                "THE RESTART HALF IS NOW EXECUTED, and the reassuring answer is that the internal state DOES travel: the recursive-convolution state serialises and restores exactly. Method, and note that the mechanism is a COMMAND-LINE flag, not XML — an earlier version of this entry told the reader to look for a <Control> dump setting, and no such tag exists anywhere in FEBio's XML readers. Write the dump by passing -dump=1 to febio4 beside -i deck.feb (levels 0-3, cmdoptions.cpp), which leaves <deck>.dmp beside the deck, then resume with `febio4 -r deck.dmp`. Executed 2026-08-05 on this deck at 400 x 0.025: the uninterrupted reference ends at sz = 40.3374331267, J = 1.04350808204; a run killed by SIGTERM mid-solve and resumed from its dump printed `- R E S T A R T -`, `Restarting from time 2.925.`, completed the full 400 steps and ended at sz = 40.3374331267, J = 1.04350808204 — bit-identical to all twelve printed digits. So a discrepancy between an interrupted-and-resumed run and an uninterrupted one is a real defect, not expected behaviour. "
+                "THE RESTART HALF IS NOW EXECUTED, and the reassuring answer is that the internal state DOES travel: the recursive-convolution state serialises and restores exactly. Method, and note that the mechanism is a COMMAND-LINE flag, not XML — there is no <Control> dump setting: no such tag exists anywhere in FEBio's XML readers. Write the dump by passing -dump=1 to febio4 beside -i deck.feb (levels 0-3, cmdoptions.cpp), which leaves <deck>.dmp beside the deck, then resume with `febio4 -r deck.dmp`. Executed on this deck at 400 x 0.025: a run killed by SIGTERM mid-solve and resumed from its dump printed `- R E S T A R T -`, `Restarting from time 2.925.`, completed the full 400 steps and ended at the sz and J of the uninterrupted reference — bit-identical to all twelve printed digits. So a discrepancy between an interrupted-and-resumed run and an uninterrupted one is a real defect, not expected behaviour. "
                 "ONE TRAP IN THE RESTART PATH: you cannot EXTEND a finished run by raising <time_steps> in a restart XML. m_tend is deserialised from the dump and only recomputed in FEAnalysis::Activate(), so FEBio prints `Restarting from time ...` and then runs ZERO steps with statistics byte-identical to the original — a clean-looking no-op. "
-                "(Time-step half executed 2026-08-03; restart half executed 2026-08-05, FEBio 4.12.0.86045466d.)"
+                "(Time-step half executed; restart half executed on FEBio 4.12.0.86045466d.)"
             ),
             (
                 "[Numerical] THE PRONY RECURSION HAS A FIRST-ORDER FORM "
@@ -341,19 +394,14 @@ KNOWLEDGE = {
                 "the midpoint form)\n"
                 "  W = (1 + exp(-dt/tau))/2 -> SECOND order (trapezoid), "
                 "correct but less accurate\n"
-                "  W = (1 - exp(-dt/tau))/(dt/tau) -> SECOND order, exact "
-                "when the elastic stress varies linearly within the step; "
-                "this is the weight FEBio's built-in `viscoelastic` and "
-                "`uncoupled viscoelastic` use (FEViscoElasticMaterial.cpp:"
-                "188-191), so FEBio uses none of the three above\n"
-                "All four converge and none raises anything, so a "
+                "All three converge and none raises anything, so a "
                 "first-order recursion looks like a working solve; it just "
                 "halves your error instead of quartering it when you halve "
                 "the step. If a study asks for second-order accuracy in "
                 "time, W = 1 cannot deliver it however fine the mesh is. "
                 "Signal: run the SAME model at dt, dt/2, dt/4 and fit the "
                 "error slope — 1 means you have the endpoint weight. "
-                "Measured 2026-08-30 on sigma_e = sin t, tau = 0.3, "
+                "Measured on sigma_e = sin t, tau = 0.3, "
                 "t_end = 1, against the closed-form integral, at "
                 "dt = 1/8 ... 1/256: the endpoint weight is FIRST order, "
                 "the midpoint weight SECOND order, and the "

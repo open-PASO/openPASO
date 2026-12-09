@@ -173,7 +173,7 @@ class STIGenerator(BaseGenerator):
                     "1 -- note it names neither STI nor thermo "
                     "and still spells the section in the "
                     "retired --SECTION dat form. (Verified by "
-                    "execution 2026-08-06; 'cannot clone "
+                    "execution; 'cannot clone "
                     "material for thermo' does not exist in "
                     "4C.)"
                 ),
@@ -192,8 +192,7 @@ class STIGenerator(BaseGenerator):
                     "whether your coupling is live.  Use the "
                     "temperature-scaling functions for "
                     "Arrhenius electrode kinetics, which is a "
-                    "different effect. (Verified by execution "
-                    "2026-08-06.)"
+                    "different effect. (Verified by execution.)"
                 ),
                 (
                     "[Numerical] STI has ONE time step, "
@@ -216,8 +215,8 @@ class STIGenerator(BaseGenerator):
                     "silently ignored, and changes nothing. "
                     "The real hazard is that second case: a "
                     "thermal time step you believe you set. "
-                    "(Verified by execution 2026-08-06; "
-                    "re-verified 2026-08-07 -- adding THERMAL "
+                    "(Verified by execution; "
+                    "re-verified -- adding THERMAL "
                     "DYNAMIC with TIMESTEP 12345 / NUMSTEP 999 "
                     "to an upstream STI deck left DT at 1.0, "
                     "the step count at 20 and all 28 result "
@@ -244,7 +243,7 @@ class STIGenerator(BaseGenerator):
                     "neither THERMAL nor the field nor the "
                     "block it skipped.  Count your result "
                     "entries against that number to find it. "
-                    "(Verified by execution 2026-08-07 on "
+                    "(Verified by execution on "
                     "sti_mono_2D_quad4_elch_s2i_"
                     "butlervolmerpeltier_diabatic.)"
                 ),
@@ -268,7 +267,7 @@ class STIGenerator(BaseGenerator):
                     "worse, completes with NO diagnostic and a "
                     "different answer.  Check the section "
                     "prefix against the field you meant. "
-                    "(Verified by execution 2026-08-06; "
+                    "(Verified by execution; "
                     "'condition does not apply to this field' "
                     "is not in the binary and there is no "
                     "parse-time field check.)"
@@ -292,7 +291,7 @@ class STIGenerator(BaseGenerator):
                     "ScaTraEleCalcElchElectrodeSTIThermo -- no "
                     "PROC 0 ERROR banner, no source file, and "
                     "SCATRATIMINTTYPE is never mentioned. "
-                    "(Verified by execution 2026-08-06; there "
+                    "(Verified by execution; there "
                     "is no quiet zero-Joule-heating run.)"
                 ),
             ],
@@ -346,9 +345,6 @@ class STIGenerator(BaseGenerator):
     def _template_monolithic_3d() -> str:
         return textwrap.dedent("""\
             # FORMAT TEMPLATE — all numerical values are placeholders.
-            # Written in the input grammar of 4C before 2026.3.0 (the 2026.2.0 release
-            # included); 4C 2026.3.0 renamed some of the keys below. The decks openPASO runs are served in the grammar of the
-            # 4C it finds.
             # ---------------------------------------------------------------
             # 3-D Monolithic Scalar-Thermo Interaction (STI)
             #
@@ -503,74 +499,3 @@ class STIGenerator(BaseGenerator):
 
     # -- Validation --------------------------------------------------------
 
-    def validate_parameters(self, params: dict[str, Any]) -> list[str]:
-        issues: list[str] = []
-
-        # Check diffusivity
-        diffusivity = params.get("DIFFUSIVITY")
-        if diffusivity is not None:
-            try:
-                d = float(diffusivity)
-                if d <= 0:
-                    issues.append(
-                        f"DIFFUSIVITY must be > 0, got {d}."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"DIFFUSIVITY must be a positive number, "
-                    f"got {diffusivity!r}."
-                )
-
-        # Check heat capacity
-        capa = params.get("CAPA")
-        if capa is not None:
-            try:
-                c = float(capa)
-                if c <= 0:
-                    issues.append(
-                        f"CAPA must be > 0, got {c}."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"CAPA must be a positive number, got {capa!r}."
-                )
-
-        # Check conductivity
-        conduct = params.get("CONDUCT")
-        if conduct is not None:
-            if isinstance(conduct, dict):
-                vals = conduct.get("constant", [])
-                if isinstance(vals, list):
-                    for v in vals:
-                        try:
-                            if float(v) <= 0:
-                                issues.append(
-                                    f"CONDUCT values must be > 0, got {v}."
-                                )
-                        except (TypeError, ValueError):
-                            issues.append(
-                                f"CONDUCT values must be positive, "
-                                f"got {v!r}."
-                            )
-
-        # Check CLONING MATERIAL MAP presence
-        has_cloning = params.get("has_cloning_material_map")
-        if has_cloning is not None and not has_cloning:
-            issues.append(
-                "CLONING MATERIAL MAP is required for STI.  It maps "
-                "the scalar transport material to the thermal material."
-            )
-
-        # Check convergence tolerance
-        convtol = params.get("CONVTOL")
-        if convtol is not None:
-            try:
-                ct = float(convtol)
-                if ct <= 0:
-                    issues.append(f"CONVTOL must be > 0, got {ct}.")
-            except (TypeError, ValueError):
-                issues.append(
-                    f"CONVTOL must be a positive number, got {convtol!r}."
-                )
-
-        return issues

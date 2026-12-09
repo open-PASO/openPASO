@@ -3,17 +3,24 @@
 Based on deal.II tutorial step-15 (minimal surface, Newton method).
 """
 
+from ..._placeholders import value as _v
+
 
 def _nonlinear_minimal_surface_2d(params: dict) -> str:
     """FORMAT TEMPLATE: generates a compilable deal.II C++ program.
 
-    All parameter defaults are placeholders. The user/agent must set values
-    appropriate to the specific problem being solved.
+    Every problem value is a SET_<name> placeholder unless params give it;
+    determine each one for your specific problem.
     Based on deal.II step-15 (Newton method).
     """
-    refinements = params.get("refinements", 4)
+    refinements = _v(params, "refinements")
+    L = _v(params, "L")                                   # domain [0, L]^2
+    degree = _v(params, "degree")                         # FE_Q degree
+    g_freq = _v(params, "g_freq")                         # boundary data g = sin(g_freq * pi * (x + y))
     return f'''\
 /* Minimal surface equation (nonlinear) — Newton method — deal.II step-15 */
+#include <deal.II/base/logstream.h>
+#include <deal.II/base/revision.h>
 #include <deal.II/grid/tria.h>
 #include <deal.II/grid/grid_generator.h>
 #include <deal.II/fe/fe_q.h>
@@ -40,17 +47,22 @@ template <int dim>
 class BoundaryValues : public Function<dim> {{
 public:
   double value(const Point<dim> &p, const unsigned int) const override {{
-    return std::sin(2 * numbers::PI * (p[0] + p[1]));
+    return std::sin({g_freq} * numbers::PI * (p[0] + p[1]));
   }}
 }};
 
 int main() {{
+  deallog.depth_console(2);   // and SolverControl at its defaults: a log flag adds a line per iteration
+  // the library's own line, its version and git revision from its headers, so the console shows
+  // which code ran whatever the solve (a direct one prints none)
+  deallog << DEAL_II_PACKAGE_NAME << ' ' << DEAL_II_PACKAGE_VERSION << ", git revision " << DEAL_II_GIT_REVISION
+          << std::endl;
   const int dim = 2;
   Triangulation<dim> tria;
-  GridGenerator::hyper_cube(tria, 0, 1);
+  GridGenerator::hyper_cube(tria, 0, {L});
   tria.refine_global({refinements});
 
-  FE_Q<dim> fe(1);
+  FE_Q<dim> fe({degree});
   DoFHandler<dim> dof_handler(tria);
   dof_handler.distribute_dofs(fe);
 
@@ -271,11 +283,9 @@ KNOWLEDGE = {
         "reference returns O(1) L2-error despite the reported "
         "residual being machine-precision-small.",
         "[API] For AD: use Differentiation::AD::EnergyFunctional "
-        "for the energy-functional formulation and "
-        "Differentiation::AD::ResidualLinearization for the "
-        "residual-vector formulation (step-72 shows both; "
-        "CellLevelBase is their abstract base class). "
-        "Mixing them up produces a tangent with the "
+        "(step-72) for the energy-functional formulation, "
+        "Differentiation::AD::CellLevelBase for the residual-vector "
+        "formulation. Mixing them up produces a tangent with the "
         "wrong sign on the off-diagonals. Signal: SolverGMRES "
         "with the AD-built tangent diverges or stalls — "
         "VectorTools::integrate_difference between AD and a "
@@ -284,8 +294,7 @@ KNOWLEDGE = {
         "point of the energy instead of the minimum.",
         "[Integration] SUNDIALS KINSOL (step-77) requires deal.II "
         "compiled with SUNDIALS support. The failure is at COMPILE "
-        "time, not link time, and not with the mangled symbol this "
-        "entry used to invent ('undefined reference to "
+        "time, not link time, and not with a mangled symbol ('undefined reference to "
         "KINSOL::SUNDIALS::solve_with_jacobian' is not a real "
         "message). On a SOURCE install the header "
         "<deal.II/sundials/kinsol.h> includes CLEANLY even with "

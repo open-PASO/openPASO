@@ -1,7 +1,9 @@
+# Settings kept as written (not problem values; each decides how 4C solves, never the problem): COUPALGO Monolithic with ITEMAX, TOLINC_GLOBAL, TOLRES_GLOBAL, NORM_INC and NORM_RESF (the coupled Newton); SECONDORDER and CONTIPARTINT; RESULTSEVERY, RESTARTEVERY and the runtime VTK entries (output); INT_STRATEGY Standard and DAMPING Material; THETA 1.0 in STRUCTURAL and FLUID DYNAMIC (One-Step-Theta with theta = 1: backward Euler; Poroelasticity needs the same theta in both); SUPG, GRAD_DIV, RSTAB, DEFINITION_TAU, EVALUATION_TAU and EVALUATION_MAT (the porous-flow stabilization's definition); SOLVER 1 to 3 UMFPACK (direct solves).
+# Structure, not problem values: the top load's VAL with FUNCT 1 scales FUNCT1, the load ramp; INITIALFIELD/STARTFUNCNO 2 (the porous fluid) and the Velocity INITIAL FIELD condition on DVOL 1 (every node) name the FUNCTs that hold the initial state (values); the structure's initial displacement is its reference configuration: this coupling reads no INITIALDISP (measured: a nonzero one changed no output).
 TITLE:
   - "3-D consolidation of a saturated poroelastic column, HEX8 poro elements."
-  - "Column 0.1 x 0.1 x 1.0, surface load q=1 ramped on over 0.05 s, drained"
-  - "at the top (p=0), impervious base and sides, lateral rollers all round."
+  - "A column under a surface load q ramped on in time, drained"
+  - "at the top, impervious base and sides, lateral rollers all round."
   - "The 3-D counterpart of the 2-D Terzaghi deck: excess pore pressure starts"
   - "at ~q and dissipates upwards; the settlement tends to the drained"
   - "oedometric value q*H/E_oed, which you should evaluate for your own"
@@ -15,9 +17,9 @@ PROBLEM SIZE:
 POROELASTICITY DYNAMIC:
   COUPALGO: "Monolithic"
   PHYSICAL_TYPE: "Poro"
-  NUMSTEP: 80
-  MAXTIME: 2.0
-  TIMESTEP: 0.025
+  NUMSTEP: <number_of_steps>
+  MAXTIME: <end_time>
+  TIMESTEP: <timestep>
   ITEMAX: 25
   TOLINC_GLOBAL: 1e-08
   TOLRES_GLOBAL: 1e-08
@@ -38,6 +40,8 @@ STRUCTURAL DYNAMIC/ONESTEPTHETA:
 FLUID DYNAMIC:
   LINEAR_SOLVER: 3
   THETA: 1.0
+  INITIALFIELD: "field_by_function"
+  STARTFUNCNO: 2
 FLUID DYNAMIC/POROUS-FLOW STABILIZATION:
   SUPG: false
   GRAD_DIV: false
@@ -71,196 +75,101 @@ MATERIALS:
     MAT_StructPoro:
       MATID: 2
       POROLAWID: 10
-      INITPOROSITY: 0.4
+      INITPOROSITY: <poro_initporosity>
   - MAT: 10
     MAT_PoroLawNeoHooke:
-      BULKMODULUS: 1e+07
-      PENALTYPARAMETER: 0.001
+      BULKMODULUS: <poro_law_bulkmodulus>
+      PENALTYPARAMETER: <poro_law_penaltyparameter>
   - MAT: 2
     MAT_ElastHyper:
       NUMMAT: 1
       MATIDS: [4]
-      DENS: 1.0
+      DENS: <skeleton_dens>
   - MAT: 4
     ELAST_CoupNeoHooke:
-      YOUNG: 1000
-      NUE: 0.2
+      YOUNG: <skeleton_neohooke_young>
+      NUE: <skeleton_neohooke_nue>
   - MAT: 3
     MAT_FluidPoro:
-      DYNVISCOSITY: 1.0
-      DENSITY: 1.0
-      PERMEABILITY: 0.001
+      DYNVISCOSITY: <pore_fluid_dynviscosity>
+      DENSITY: <pore_fluid_density>
+      PERMEABILITY: <pore_fluid_permeability>
 FUNCT1:
   - COMPONENT: 0
     SYMBOLIC_FUNCTION_OF_SPACE_TIME: "a"
   - VARIABLE: 0
     NAME: "a"
     TYPE: "multifunction"
-    NUMPOINTS: 3
-    TIMES: [0.0, 0.05, 1000.0]
-    DESCRIPTION: ["0.5*(1-cos(t*pi/0.05))", "1.0"]
+    NUMPOINTS: <load_ramp_number_of_points>
+    TIMES: <load_ramp_times>
+    DESCRIPTION: <load_ramp_pieces>
+FUNCT2:
+  - COMPONENT: 0
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_fluid_velocity_x>"
+  - COMPONENT: 1
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_fluid_velocity_y>"
+  - COMPONENT: 2
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_fluid_velocity_z>"
+  - COMPONENT: 3
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_fluid_pressure>"
+FUNCT3:
+  - COMPONENT: 0
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_velocity_x>"
+  - COMPONENT: 1
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_velocity_y>"
+  - COMPONENT: 2
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_velocity_z>"
 DESIGN SURF NEUMANN CONDITIONS:
   - E: 3
     NUMDOF: 3
     ONOFF: [0, 0, 1]
-    VAL: [0.0, 0.0, -1.0]
+    VAL: [0.0, 0.0, <top_load_z>]
     FUNCT: [0, 0, 1]
 DESIGN SURF DIRICH CONDITIONS:
   - E: 1
     NUMDOF: 3
     ONOFF: [1, 1, 0]
-    VAL: [0, 0, 0]
+    VAL: [<sides_displacement_x>, <sides_displacement_y>, 0]
     FUNCT: [0, 0, 0]
   - E: 2
     NUMDOF: 3
     ONOFF: [0, 0, 1]
-    VAL: [0, 0, 0]
+    VAL: [0, 0, <base_displacement_z>]
     FUNCT: [0, 0, 0]
 DESIGN SURF PORO DIRICH CONDITIONS:
   - E: 1
     NUMDOF: 4
     ONOFF: [1, 1, 0, 0]
-    VAL: [0, 0, 0, 0]
+    VAL: [<sides_fluid_velocity_x>, <sides_fluid_velocity_y>, 0, 0]
     FUNCT: [0, 0, 0, 0]
   - E: 2
     NUMDOF: 4
     ONOFF: [0, 0, 1, 0]
-    VAL: [0, 0, 0, 0]
+    VAL: [0, 0, <base_fluid_velocity_z>, 0]
     FUNCT: [0, 0, 0, 0]
   - E: 3
     NUMDOF: 4
     ONOFF: [0, 0, 0, 1]
-    VAL: [0, 0, 0, 0]
+    VAL: [0, 0, 0, <top_pressure>]
     FUNCT: [0, 0, 0, 0]
 DESIGN SURFACE PORO PARTIAL INTEGRATION:
   - E: 3
 DESIGN VOLUME POROCOUPLING CONDITION:
   - E: 1
+# the structure's initial velocity (FUNCT holds it, a value) on the set of every structure node
+DESIGN VOL INITIAL FIELD CONDITIONS:
+  - E: 1
+    FIELD: "Velocity"
+    FUNCT: 3
 DSURF-NODE TOPOLOGY:
-  - "NODE 1 DSURFACE 1"
-  - "NODE 2 DSURFACE 1"
-  - "NODE 3 DSURFACE 1"
-  - "NODE 4 DSURFACE 1"
-  - "NODE 5 DSURFACE 1"
-  - "NODE 6 DSURFACE 1"
-  - "NODE 7 DSURFACE 1"
-  - "NODE 8 DSURFACE 1"
-  - "NODE 9 DSURFACE 1"
-  - "NODE 10 DSURFACE 1"
-  - "NODE 11 DSURFACE 1"
-  - "NODE 12 DSURFACE 1"
-  - "NODE 13 DSURFACE 1"
-  - "NODE 14 DSURFACE 1"
-  - "NODE 15 DSURFACE 1"
-  - "NODE 16 DSURFACE 1"
-  - "NODE 17 DSURFACE 1"
-  - "NODE 18 DSURFACE 1"
-  - "NODE 19 DSURFACE 1"
-  - "NODE 20 DSURFACE 1"
-  - "NODE 21 DSURFACE 1"
-  - "NODE 22 DSURFACE 1"
-  - "NODE 23 DSURFACE 1"
-  - "NODE 24 DSURFACE 1"
-  - "NODE 25 DSURFACE 1"
-  - "NODE 26 DSURFACE 1"
-  - "NODE 27 DSURFACE 1"
-  - "NODE 28 DSURFACE 1"
-  - "NODE 29 DSURFACE 1"
-  - "NODE 30 DSURFACE 1"
-  - "NODE 31 DSURFACE 1"
-  - "NODE 32 DSURFACE 1"
-  - "NODE 33 DSURFACE 1"
-  - "NODE 34 DSURFACE 1"
-  - "NODE 35 DSURFACE 1"
-  - "NODE 36 DSURFACE 1"
-  - "NODE 1 DSURFACE 2"
-  - "NODE 2 DSURFACE 2"
-  - "NODE 3 DSURFACE 2"
-  - "NODE 4 DSURFACE 2"
-  - "NODE 33 DSURFACE 3"
-  - "NODE 34 DSURFACE 3"
-  - "NODE 35 DSURFACE 3"
-  - "NODE 36 DSURFACE 3"
+  # one line per node of each set, "NODE i DSURFACE k"
+  <dsurf_topology>
 DVOL-NODE TOPOLOGY:
-  - "NODE 1 DVOL 1"
-  - "NODE 2 DVOL 1"
-  - "NODE 3 DVOL 1"
-  - "NODE 4 DVOL 1"
-  - "NODE 5 DVOL 1"
-  - "NODE 6 DVOL 1"
-  - "NODE 7 DVOL 1"
-  - "NODE 8 DVOL 1"
-  - "NODE 9 DVOL 1"
-  - "NODE 10 DVOL 1"
-  - "NODE 11 DVOL 1"
-  - "NODE 12 DVOL 1"
-  - "NODE 13 DVOL 1"
-  - "NODE 14 DVOL 1"
-  - "NODE 15 DVOL 1"
-  - "NODE 16 DVOL 1"
-  - "NODE 17 DVOL 1"
-  - "NODE 18 DVOL 1"
-  - "NODE 19 DVOL 1"
-  - "NODE 20 DVOL 1"
-  - "NODE 21 DVOL 1"
-  - "NODE 22 DVOL 1"
-  - "NODE 23 DVOL 1"
-  - "NODE 24 DVOL 1"
-  - "NODE 25 DVOL 1"
-  - "NODE 26 DVOL 1"
-  - "NODE 27 DVOL 1"
-  - "NODE 28 DVOL 1"
-  - "NODE 29 DVOL 1"
-  - "NODE 30 DVOL 1"
-  - "NODE 31 DVOL 1"
-  - "NODE 32 DVOL 1"
-  - "NODE 33 DVOL 1"
-  - "NODE 34 DVOL 1"
-  - "NODE 35 DVOL 1"
-  - "NODE 36 DVOL 1"
+  # one line per node of each set, "NODE i DVOL k"
+  <dvol_topology>
 NODE COORDS:
-  - "NODE 1 COORD 0.0000 0.0000 0.0000"
-  - "NODE 2 COORD 0.1000 0.0000 0.0000"
-  - "NODE 3 COORD 0.0000 0.1000 0.0000"
-  - "NODE 4 COORD 0.1000 0.1000 0.0000"
-  - "NODE 5 COORD 0.0000 0.0000 0.1250"
-  - "NODE 6 COORD 0.1000 0.0000 0.1250"
-  - "NODE 7 COORD 0.0000 0.1000 0.1250"
-  - "NODE 8 COORD 0.1000 0.1000 0.1250"
-  - "NODE 9 COORD 0.0000 0.0000 0.2500"
-  - "NODE 10 COORD 0.1000 0.0000 0.2500"
-  - "NODE 11 COORD 0.0000 0.1000 0.2500"
-  - "NODE 12 COORD 0.1000 0.1000 0.2500"
-  - "NODE 13 COORD 0.0000 0.0000 0.3750"
-  - "NODE 14 COORD 0.1000 0.0000 0.3750"
-  - "NODE 15 COORD 0.0000 0.1000 0.3750"
-  - "NODE 16 COORD 0.1000 0.1000 0.3750"
-  - "NODE 17 COORD 0.0000 0.0000 0.5000"
-  - "NODE 18 COORD 0.1000 0.0000 0.5000"
-  - "NODE 19 COORD 0.0000 0.1000 0.5000"
-  - "NODE 20 COORD 0.1000 0.1000 0.5000"
-  - "NODE 21 COORD 0.0000 0.0000 0.6250"
-  - "NODE 22 COORD 0.1000 0.0000 0.6250"
-  - "NODE 23 COORD 0.0000 0.1000 0.6250"
-  - "NODE 24 COORD 0.1000 0.1000 0.6250"
-  - "NODE 25 COORD 0.0000 0.0000 0.7500"
-  - "NODE 26 COORD 0.1000 0.0000 0.7500"
-  - "NODE 27 COORD 0.0000 0.1000 0.7500"
-  - "NODE 28 COORD 0.1000 0.1000 0.7500"
-  - "NODE 29 COORD 0.0000 0.0000 0.8750"
-  - "NODE 30 COORD 0.1000 0.0000 0.8750"
-  - "NODE 31 COORD 0.0000 0.1000 0.8750"
-  - "NODE 32 COORD 0.1000 0.1000 0.8750"
-  - "NODE 33 COORD 0.0000 0.0000 1.0000"
-  - "NODE 34 COORD 0.1000 0.0000 1.0000"
-  - "NODE 35 COORD 0.0000 0.1000 1.0000"
-  - "NODE 36 COORD 0.1000 0.1000 1.0000"
+  # one line per node, "NODE i COORD x y z"
+  <node_coordinates>
 STRUCTURE ELEMENTS:
-  - "1 SOLIDPORO_PRESSURE_VELOCITY_BASED HEX8 1 2 4 3 5 6 8 7 MAT 1 KINEM nonlinear"
-  - "2 SOLIDPORO_PRESSURE_VELOCITY_BASED HEX8 5 6 8 7 9 10 12 11 MAT 1 KINEM nonlinear"
-  - "3 SOLIDPORO_PRESSURE_VELOCITY_BASED HEX8 9 10 12 11 13 14 16 15 MAT 1 KINEM nonlinear"
-  - "4 SOLIDPORO_PRESSURE_VELOCITY_BASED HEX8 13 14 16 15 17 18 20 19 MAT 1 KINEM nonlinear"
-  - "5 SOLIDPORO_PRESSURE_VELOCITY_BASED HEX8 17 18 20 19 21 22 24 23 MAT 1 KINEM nonlinear"
-  - "6 SOLIDPORO_PRESSURE_VELOCITY_BASED HEX8 21 22 24 23 25 26 28 27 MAT 1 KINEM nonlinear"
-  - "7 SOLIDPORO_PRESSURE_VELOCITY_BASED HEX8 25 26 28 27 29 30 32 31 MAT 1 KINEM nonlinear"
-  - "8 SOLIDPORO_PRESSURE_VELOCITY_BASED HEX8 29 30 32 31 33 34 36 35 MAT 1 KINEM nonlinear"
+  # one line per element, "e SOLIDPORO_PRESSURE_VELOCITY_BASED HEX8 n1 .. n8 MAT 1 KINEM nonlinear"
+  <structure_elements>

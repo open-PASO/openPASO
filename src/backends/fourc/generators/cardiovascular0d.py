@@ -44,8 +44,8 @@ class Cardiovascular0DGenerator(BaseGenerator):
                     "is local to the cavity you mis-tuned, and compliance bites "
                     "much harder than resistance: a stiff Windkessel refuses "
                     "volume and nearly freezes the wall it loads. Tune from "
-                    "Z_terminal = rho*c/A and a compliance estimate. (Audit "
-                    "2026-08-06, verified by execution.)"
+                    "Z_terminal = rho*c/A and a compliance estimate. (Audited,"
+                    " verified by execution.)"
                 ),
                 (
                     "[Input] Time-varying elastance is set by E_at_min/E_at_max "
@@ -57,7 +57,7 @@ class Cardiovascular0DGenerator(BaseGenerator):
                     "match the SYS-PUL CIRCULATION PARAMETERS section; setting "
                     "every max equal to its min is accepted silently and does "
                     "kill the pumping - ventricular pressure drops and the "
-                    "inflow reverses. (Audit 2026-08-06, verified by "
+                    "inflow reverses. (Audited, verified by "
                     "execution.)"
                 ),
                 (
@@ -70,8 +70,8 @@ class Cardiovascular0DGenerator(BaseGenerator):
                     "whatever faces remain and stops changing between steps. "
                     "Downstream NOX usually gives up with \"The nonlinear solver "
                     "did not converge!\", and that message says nothing about "
-                    "the surface, so the frozen volume is the real clue. (Audit "
-                    "2026-08-06, verified by execution.)"
+                    "the surface, so the frozen volume is the real clue. (Audited,"
+                    " verified by execution.)"
                 ),
                 (
                     "[Input] The 0D compartments are seeded by the p_*_0 "
@@ -82,7 +82,7 @@ class Cardiovascular0DGenerator(BaseGenerator):
                     "far from the settled one. There is no periodicity or "
                     "'still in warm-up' check, so seed physiological diastolic "
                     "pressures or run enough cycles and verify periodicity "
-                    "yourself. (Audit 2026-08-06, verified by execution.)"
+                    "yourself. (Audited, verified by execution.)"
                 ),
                 (
                     "[Input] There is no Cardiovascular0D PROBLEMTYPE; the 0D "
@@ -94,7 +94,7 @@ class Cardiovascular0DGenerator(BaseGenerator):
                     "and that is how 4C's own closed-loop heart deck is built: "
                     "PROBLEMTYPE Structure with VENTRICLE_MODEL \"0D\" and a "
                     "single dummy SOLID element whose displacements are all "
-                    "zero. (Audit 2026-08-06, verified by execution.)"
+                    "zero. (Audited, verified by execution.)"
                 ),
             ],
         }
@@ -108,5 +108,3 @@ class Cardiovascular0DGenerator(BaseGenerator):
         from ..inline_mesh import matched_cardiovascular0d_windkessel_input
         return matched_cardiovascular0d_windkessel_input()
 
-    def validate_parameters(self, params: dict[str, Any]) -> list[str]:
-        return []

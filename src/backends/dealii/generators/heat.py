@@ -3,26 +3,35 @@
 Based on deal.II tutorial step-26 (transient) and steady-state variants.
 """
 
+from ..._placeholders import count, is_placeholder, value as _v
+
 
 def _heat_2d_transient(params: dict) -> str:
     """FORMAT TEMPLATE: generates a compilable deal.II C++ program.
 
-    All parameter defaults are placeholders. The user/agent must set values
-    appropriate to the specific problem being solved.
+    Every problem value is a SET_<name> placeholder unless params give it;
+    determine each one for your specific problem.
     Based on deal.II step-26 pattern (simplified).
     """
-    degree = int(params.get("degree", params.get("order", 1)))
-    if degree < 1:
+    degree = _v(params, ("degree", "order"), count)
+    if not is_placeholder(degree) and degree < 1:
         raise ValueError(
             f"_heat_2d_transient: degree must be >= 1, got {degree!r}")
-    refinements = params.get("refinements", 4)
-    n_steps = params.get("n_steps", 20)
-    dt = params.get("dt", 0.05)
+    refinements = _v(params, "refinements")
+    n_steps = _v(params, "n_steps")
+    dt = _v(params, "dt")
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # domain [0, lx] x [0, ly]
+    T_left = _v(params, "T_left")                         # temperature on the left edge (boundary id 0)
+    T_other = _v(params, "T_other")                       # LeftBoundary's value off the left edge
+    T_init = _v(params, "T_init")                         # initial temperature
+    T_right = _v(params, "T_right")                       # temperature on the right edge (boundary id 1)
     return f'''\
-/* Transient heat equation on unit square — deal.II
+/* Transient heat equation on [0,{lx}] x [0,{ly}] — deal.II
  * dT/dt - laplacian(T) = 0, prescribed temperatures on boundaries
  * Backward Euler time stepping.
  */
+#include <deal.II/base/logstream.h>
+#include <deal.II/base/revision.h>
 #include <deal.II/grid/tria.h>
 #include <deal.II/grid/grid_generator.h>
 #include <deal.II/dofs/dof_handler.h>
@@ -52,14 +61,19 @@ class LeftBoundary : public Function<dim>
 public:
   virtual double value(const Point<dim> &p, const unsigned int) const override
   {{
-    return (p[0] < 1e-10) ? 1.0 : 0.0;
+    return (p[0] < 1e-10) ? {T_left} : {T_other};
   }}
 }};
 
 int main()
 {{
+  deallog.depth_console(2);   // and SolverControl at its defaults: a log flag adds a line per iteration
+  // the library's own line, its version and git revision from its headers, so the console shows
+  // which code ran whatever the solve (a direct one prints none)
+  deallog << DEAL_II_PACKAGE_NAME << ' ' << DEAL_II_PACKAGE_VERSION << ", git revision " << DEAL_II_GIT_REVISION
+          << std::endl;
   Triangulation<2> triangulation;
-  GridGenerator::hyper_rectangle(triangulation, Point<2>(0,0), Point<2>(1,1), true);
+  GridGenerator::hyper_rectangle(triangulation, Point<2>(0,0), Point<2>({lx},{ly}), true);
   triangulation.refine_global({refinements});
 
   FE_Q<2> fe({degree});
@@ -85,8 +99,8 @@ int main()
   MatrixTools::create_mass_matrix(dof_handler, QGauss<2>(fe.degree+1), mass_matrix);
   MatrixTools::create_laplace_matrix(dof_handler, QGauss<2>(fe.degree+1), stiffness_matrix);
 
-  // Initial condition: T=0
-  solution = 0;
+  // Initial condition: T = {T_init}
+  solution = {T_init};
 
   double dt = {dt};
   int n_steps = {n_steps};
@@ -103,9 +117,9 @@ int main()
       // BCs: prescribed temperature on left (boundary_id=0) and right (boundary_id=1)
       std::map<types::global_dof_index, double> boundary_values;
       VectorTools::interpolate_boundary_values(dof_handler, 0,
-        Functions::ConstantFunction<2>(1.0), boundary_values);
+        Functions::ConstantFunction<2>({T_left}), boundary_values);
       VectorTools::interpolate_boundary_values(dof_handler, 1,
-        Functions::ZeroFunction<2>(), boundary_values);
+        Functions::ConstantFunction<2>({T_right}), boundary_values);
       MatrixTools::apply_boundary_values(boundary_values, system_matrix, solution, system_rhs);
 
       SolverControl solver_control(1000, 1e-12);
@@ -132,21 +146,24 @@ int main()
 def _heat_2d_steady(params: dict) -> str:
     """FORMAT TEMPLATE: generates a compilable deal.II C++ program.
 
-    All parameter defaults are placeholders. The user/agent must set values
-    appropriate to the specific problem being solved.
+    Every problem value is a SET_<name> placeholder unless params give it;
+    determine each one for your specific problem.
     """
-    degree = int(params.get("degree", params.get("order", 1)))
-    if degree < 1:
+    degree = _v(params, ("degree", "order"), count)
+    if not is_placeholder(degree) and degree < 1:
         raise ValueError(
             f"_heat_2d_steady: degree must be >= 1, got {degree!r}")
-    refinements = params.get("refinements", 5)
-    T_left = params.get("T_left", 100.0)
-    T_right = params.get("T_right", 0.0)
+    refinements = _v(params, "refinements")
+    T_left = _v(params, "T_left")
+    T_right = _v(params, "T_right")
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # domain [0, lx] x [0, ly]
     return f'''\
-/* Steady heat conduction on unit square — deal.II
+/* Steady heat conduction on [0,{lx}] x [0,{ly}] — deal.II
  * -laplacian(T) = 0, T={T_left} on left, T={T_right} on right
  * Insulated top/bottom (natural Neumann BC).
  */
+#include <deal.II/base/logstream.h>
+#include <deal.II/base/revision.h>
 #include <deal.II/grid/tria.h>
 #include <deal.II/grid/grid_generator.h>
 #include <deal.II/dofs/dof_handler.h>
@@ -171,8 +188,13 @@ using namespace dealii;
 
 int main()
 {{
+  deallog.depth_console(2);   // and SolverControl at its defaults: a log flag adds a line per iteration
+  // the library's own line, its version and git revision from its headers, so the console shows
+  // which code ran whatever the solve (a direct one prints none)
+  deallog << DEAL_II_PACKAGE_NAME << ' ' << DEAL_II_PACKAGE_VERSION << ", git revision " << DEAL_II_GIT_REVISION
+          << std::endl;
   Triangulation<2> triangulation;
-  GridGenerator::hyper_rectangle(triangulation, Point<2>(0,0), Point<2>(1,1), true);
+  GridGenerator::hyper_rectangle(triangulation, Point<2>(0,0), Point<2>({lx},{ly}), true);
   triangulation.refine_global({refinements});
 
   FE_Q<2> fe({degree});
@@ -253,24 +275,30 @@ int main()
 def _heat_rectangle(params: dict) -> str:
     """FORMAT TEMPLATE: generates a compilable deal.II C++ program.
 
-    All parameter defaults are placeholders. The user/agent must set values
-    appropriate to the specific problem being solved.
+    Every problem value is a SET_<name> placeholder unless params give it;
+    determine each one for your specific problem.
     """
-    degree = int(params.get("degree", params.get("order", 1)))
-    if degree < 1:
+    degree = _v(params, ("degree", "order"), count)
+    if not is_placeholder(degree) and degree < 1:
         raise ValueError(
             f"_heat_rectangle: degree must be >= 1, got {degree!r}")
-    refinements = params.get("refinements", 3)
-    lx = params.get("lx", 2.0)
-    ly = params.get("ly", 1.0)
-    T_left = params.get("T_left", 100.0)
-    T_right = params.get("T_right", 0.0)
-    nx = int(lx * 4)
-    ny = int(ly * 4)
+    refinements = _v(params, "refinements")
+    lx = _v(params, "lx")                                 # domain [0, lx] x [0, ly]
+    ly = _v(params, "ly")
+    T_left = _v(params, "T_left")
+    T_right = _v(params, "T_right")
+    nx = _v(params, "nx", count)                            # cells along x and y before refine_global
+    ny = _v(params, "ny", count)
+    # "LXxLY" in the header: a space keeps two placeholders apart; given values render as before
+    size = (f"{lx} x {ly}" if is_placeholder(lx) or is_placeholder(ly) else f"{lx}x{ly}")
+    # the C++ unsigned suffix u goes on a given count only, so a placeholder stays a clean name
+    nx_u, ny_u = (nx if is_placeholder(nx) else f"{nx}u"), (ny if is_placeholder(ny) else f"{ny}u")
     return f'''\
-/* Heat conduction on [{lx}x{ly}] rectangle — deal.II
+/* Heat conduction on [{size}] rectangle — deal.II
  * T={T_left} on left, T={T_right} on right
  */
+#include <deal.II/base/logstream.h>
+#include <deal.II/base/revision.h>
 #include <deal.II/grid/tria.h>
 #include <deal.II/grid/grid_generator.h>
 #include <deal.II/dofs/dof_handler.h>
@@ -295,9 +323,14 @@ using namespace dealii;
 
 int main()
 {{
+  deallog.depth_console(2);   // and SolverControl at its defaults: a log flag adds a line per iteration
+  // the library's own line, its version and git revision from its headers, so the console shows
+  // which code ran whatever the solve (a direct one prints none)
+  deallog << DEAL_II_PACKAGE_NAME << ' ' << DEAL_II_PACKAGE_VERSION << ", git revision " << DEAL_II_GIT_REVISION
+          << std::endl;
   Triangulation<2> triangulation;
   GridGenerator::subdivided_hyper_rectangle(triangulation,
-    {{{nx}u, {ny}u}}, Point<2>(0, 0), Point<2>({lx}, {ly}), true /*colorize*/);
+    {{{nx_u}, {ny_u}}}, Point<2>(0, 0), Point<2>({lx}, {ly}), true /*colorize*/);
   triangulation.refine_global({refinements});
 
   FE_Q<2> fe({degree});
@@ -373,7 +406,7 @@ int main()
 
 KNOWLEDGE = {
     "description": "Heat equation: transient (step-26) with AMR, steady-state, time-stepping",
-    "tutorial_steps": ["step-26 (transient + AMR)", "step-86 (PETSc TS via PETScWrappers::TimeStepper)"],
+    "tutorial_steps": ["step-26 (transient + AMR)", "step-86 (SUNDIALS ARKode)"],
     "function_space": "FE_Q<dim>(1)",
     "solver": "CG + SSOR for each time step. SUNDIALS for adaptive time stepping",
     "time_stepping": "Theta method (0=forward Euler, 0.5=Crank-Nicolson, 1=backward Euler)",
@@ -404,7 +437,7 @@ KNOWLEDGE = {
     "solvers": [
         "SolverCG<>                   — Heat-equation stiffness K and mass matrix M are SPD; CG works for all theta in (0,1]",
         "SolverGMRES<>                — needed only when the time-step matrix becomes non-symmetric (rare; happens with full-coupled nonlinear source terms)",
-        "SUNDIALS::ARKode             — adaptive additive Runge-Kutta time integrator (no tutorial uses it; step-86 uses PETScWrappers::TimeStepper). Use when wall-time / step-count matters and dt is hard to estimate a priori",
+        "SUNDIALS::ARKode             — adaptive multi-step time integrator; step-86. Use when wall-time / step-count matters and dt is hard to estimate a priori",
     ],
     "preconditioners": [
         "PreconditionSSOR             — works on (M + dt*theta*K) at each step for moderate dt",
@@ -422,9 +455,7 @@ KNOWLEDGE = {
         "count is normal.",
         "[Physics] RHS at each step is "
         "M*u_old - dt*(1-theta)*K*u_old + dt*theta*f_new + "
-        "dt*(1-theta)*f_old. Dropping the (1-theta)*K*u_old term does "
-        "NOT give you backward Euler, which is what this entry used to "
-        "claim — it gives an INCONSISTENT scheme that converges to the "
+        "dt*(1-theta)*f_old. Dropping the (1-theta)*K*u_old term does NOT give you backward Euler — it gives an INCONSISTENT scheme that converges to the "
         "WRONG ANSWER as dt is refined. Verified on u_t = Lap(u) on "
         "the unit square with u=0 on the boundary and "
         "u0 = sin(pi x) sin(pi y), whose exact amplitude decays as "

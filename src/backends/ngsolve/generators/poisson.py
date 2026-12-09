@@ -1,22 +1,30 @@
 """NGSolve Poisson equation generators and knowledge."""
 
 
-def _poisson_2d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values for your specific problem.
+from ..._placeholders import as_float, expression, is_placeholder, setting, value as _v
 
-    Poisson -Δu = f on [0,1]², u=0 on ∂Ω."""
-    nx = params.get("nx", 32)
-    f_val = params.get("f", 1.0)
-    order = params.get("order", 1)
-    maxh = 1.0 / nx
+
+def _poisson_2d(params: dict) -> str:
+    """FORMAT TEMPLATE — every problem value is a SET_<name> placeholder unless params give it; determine each one for your specific problem.
+
+    Poisson -Δu = f on [0, lx] x [0, ly], u = u_boundary on ∂Ω."""
+    nx = _v(params, "nx")
+    f_val = _v(params, "f")
+    order = _v(params, ("degree", "order"))               # H1 degree: 1 P1, 2 P2
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # the rectangle [0, lx] x [0, ly]
+    u_boundary = _v(params, "u_boundary")                # the Dirichlet value on the boundary
+    maxh = lx / nx
     return f'''\
-"""Poisson -Δu = {f_val} on [0,1]², u=0 on boundary — NGSolve"""
+"""Poisson -Δu = {f_val} on [0, {lx}] x [0, {ly}], u = {u_boundary} on the boundary — NGSolve"""
 from ngsolve import *
+from netgen.occ import WorkPlane, OCCGeometry
 from ngsolve.webgui import Draw  # type: ignore
 import json
 
 # Mesh
-mesh = Mesh(unit_square.GenerateMesh(maxh={maxh}))
+shape = (WorkPlane().Line({lx}, name="bottom").Rotate(90).Line({ly}, name="right").Rotate(90)
+         .Line({lx}, name="top").Rotate(90).Line({ly}, name="left").Rotate(90).Face())
+mesh = Mesh(OCCGeometry(shape, dim=2).GenerateMesh(maxh={maxh}))
 print(f"Mesh: {{mesh.ne}} elements, {{mesh.nv}} vertices")
 
 # FE space
@@ -25,11 +33,16 @@ u, v = fes.TnT()
 
 # Bilinear form and linear form
 a = BilinearForm(grad(u)*grad(v)*dx).Assemble()
-f = LinearForm({f_val}*v*dx).Assemble()
+# the source enters through a Parameter: a zero constant (0*v*dx) collapses and NGSolve refuses it
+# ('Linearform must have TestFunction'); a Parameter assembles every value, 0 included
+f = LinearForm(Parameter({f_val})*v*dx).Assemble()
 
-# Solve
+# Solve: the Dirichlet value on the boundary dofs, the correction on the free dofs
 gfu = GridFunction(fes)
-gfu.vec.data = a.mat.Inverse(fes.FreeDofs()) * f.vec
+gfu.Set({u_boundary}, BND)
+r = f.vec.CreateVector()
+r.data = f.vec - a.mat * gfu.vec
+gfu.vec.data += a.mat.Inverse(fes.FreeDofs()) * r
 
 # Output
 max_val = max(gfu.vec)
@@ -55,21 +68,26 @@ print("Poisson solve complete.")
 
 
 def _poisson_3d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values for your specific problem.
+    """FORMAT TEMPLATE — every problem value is a SET_<name> placeholder unless params give it; determine each one for your specific problem.
 
-    Poisson -Δu = f on [0,1]³, u=0 on ∂Ω."""
-    nx = params.get("nx", 8)
-    f_val = params.get("f", 1.0)
-    order = params.get("order", 1)
-    maxh = 1.0 / nx
+    Poisson -Δu = f on [0, lx] x [0, ly] x [0, lz], u = u_boundary on ∂Ω."""
+    nx = _v(params, "nx")
+    f_val = _v(params, "f")
+    order = _v(params, ("degree", "order"))               # H1 degree: 1 P1, 2 P2
+    lx, ly, lz = _v(params, "lx"), _v(params, "ly"), _v(params, "lz")   # the box [0, lx] x [0, ly] x [0, lz]
+    u_boundary = _v(params, "u_boundary")                # the Dirichlet value on the boundary
+    maxh = lx / nx
     return f'''\
-"""Poisson -Δu = {f_val} on [0,1]³, u=0 on boundary — NGSolve"""
+"""Poisson -Δu = {f_val} on [0, {lx}] x [0, {ly}] x [0, {lz}], u = {u_boundary} on the boundary — NGSolve"""
 from ngsolve import *
 import json
-from netgen.csg import unit_cube
+from netgen.csg import CSGeometry, Plane, Pnt, Vec
 
-# Mesh
-geo = unit_cube
+# Mesh: the box as six planes, with the face names back/front/left/right/bottom/top
+geo = CSGeometry()
+geo.Add(Plane(Pnt(0, 0, 0), Vec(-1, 0, 0)).bc("back") * Plane(Pnt({lx}, {ly}, {lz}), Vec(1, 0, 0)).bc("front")
+        * Plane(Pnt(0, 0, 0), Vec(0, -1, 0)).bc("left") * Plane(Pnt({lx}, {ly}, {lz}), Vec(0, 1, 0)).bc("right")
+        * Plane(Pnt(0, 0, 0), Vec(0, 0, -1)).bc("bottom") * Plane(Pnt({lx}, {ly}, {lz}), Vec(0, 0, 1)).bc("top"))
 mesh = Mesh(geo.GenerateMesh(maxh={maxh}))
 print(f"Mesh: {{mesh.ne}} elements, {{mesh.nv}} vertices")
 
@@ -78,10 +96,15 @@ fes = H1(mesh, order={order}, dirichlet=".*")
 u, v = fes.TnT()
 
 a = BilinearForm(grad(u)*grad(v)*dx).Assemble()
-f = LinearForm({f_val}*v*dx).Assemble()
+# the source enters through a Parameter: a zero constant (0*v*dx) collapses and NGSolve refuses it
+# ('Linearform must have TestFunction'); a Parameter assembles every value, 0 included
+f = LinearForm(Parameter({f_val})*v*dx).Assemble()
 
 gfu = GridFunction(fes)
-gfu.vec.data = a.mat.Inverse(fes.FreeDofs()) * f.vec
+gfu.Set({u_boundary}, BND)
+r = f.vec.CreateVector()
+r.data = f.vec - a.mat * gfu.vec
+gfu.vec.data += a.mat.Inverse(fes.FreeDofs()) * r
 
 max_val = max(gfu.vec)
 print(f"max(u) = {{max_val:.10f}}")
@@ -124,50 +147,46 @@ KNOWLEDGE = {
             "print(f_expr(mesh(0.5, 0.5))) must equal f(0.5, 0.5). "
             "With xref it does not, and it also differs from one "
             "element to the next for the same physical point. "
-            "Measured on -div(K grad u) = f with K = [[5,2],[2,4]] "
-            "and the known solution u = sin(pi x) sin(pi y) on the "
-            "unit square, H1 order 1, maxh = 1/4 to 1/32: the global "
-            "x, y form converges to it at order 2.07, while the "
-            "identical script with "
-            "xref = specialcf.xref(2); x = xref[0]; y = xref[1] stays "
-            "46% off at an observed order of 0.06 — and its own "
-            "successive differences still fall steadily, by a factor "
-            "of about 2.7 per level. (Measured 2026-10-16 on NGSolve "
-            "6.2.2604; the failure was first found in an agent-written "
-            "script.)",
+            "Measured on -div(K grad u) = f with K = [[3,-1],[-1,2]] "
+            "on the unit square, H1 order 1, maxh = 1/64: the global "
+            "x, y form gives a max|u| verified correct "
+            "against an independent reference, at order 2.069, while "
+            "the identical script with "
+            "xref = specialcf.xref(2); x = xref[0]; y = xref[1] gives "
+            "6.158955e-02 at an observed order of 0.028 — a clean-looking "
+            "study whose own successive differences fall smoothly. "
+            "(Verified empirically on NGSolve 6.2.2604 by "
+            "running one real agent-written script and the same script "
+            "with the two lines removed.)",
             "[API] A CONSTANT MATRIX COEFFICIENT MUST BE WRITTEN "
             "CoefficientFunction((k11, k12, k21, k22), "
             "dims=(2,2)). The natural nested-list spelling "
-            "CoefficientFunction([[k11, k12], [k21, k22]]) does NOT "
-            "build a matrix: it builds a SCALAR equal to the first "
+            "CoefficientFunction([[3,-1],[-1,2]]) does NOT build "
+            "a matrix: it builds a SCALAR equal to the first "
             "entry (dim 1, dims []), so InnerProduct(K*grad(u), "
             "grad(v))*dx assembles an ISOTROPIC problem, "
             "assembles without complaint, solves, and converges "
             "cleanly to the wrong function. "
-            "CoefficientFunction(((k11, k12), (k21, k22))) and "
-            "CoefficientFunction((k11, k12, k21, k22)) without dims are "
+            "CoefficientFunction(((3,-1),(-1,2))) and "
+            "CoefficientFunction((3,-1,-1,2)) without dims are "
             "also not matrices — they are 4-vectors (dims [4]) — "
             "and a numpy array raises outright, which is the only "
             "spelling that fails loudly. "
-            "Signal: require K.shape == (2, 2) (equivalently "
-            "tuple(K.dims) == (2, 2)); a scalar gives () and a "
-            "flat vector (4,). K.dims is a pyngcore Array: "
-            "print(K.dims) shows '0: 2' / '1: 2' lines, and "
-            "K.dims == [2, 2] is False even for a true matrix. "
+            "Signal: print(K.dims) and "
+            "require [2, 2]; a scalar prints [] and a flat "
+            "vector prints [4]. "
             "Measured on -div(K grad u) = f with "
-            "K = [[5,2],[2,4]] and the known solution "
-            "u = sin(pi x) sin(pi y) on the unit square, H1 order 1, "
-            "maxh = 1/4 to 1/32: "
-            "the dims=(2,2) form converges to it at order 2.07, while "
-            "CoefficientFunction([[5,2],[2,4]]) assembles the same "
-            "stiffness matrix, bit for bit, as the isotropic "
-            "CoefficientFunction(5.0) and stays 12.5% off at an "
-            "observed order of 0.02, i.e. the anisotropy is silently "
-            "discarded — and the refinement study still looks "
-            "perfect: its successive differences fall at order 2.2 "
-            "to 2.5. "
-            "(Measured 2026-10-16 on NGSolve 6.2.2604 by solving the "
-            "spellings and comparing matrices and fields.)",
+            "K = [[3,-1],[-1,2]] on the unit square, H1 order 1, "
+            "maxh = 1/64, read at cell-midpoint probes: the dims=(2,2) "
+            "form gives the reference max|u| and an observed "
+            "convergence order of 2.069, while "
+            "CoefficientFunction([[3,-1],[-1,2]]) gives "
+            "a max|u| BIT-IDENTICAL to the isotropic "
+            "CoefficientFunction(3.0) — and an observed order of "
+            "0.07, i.e. the anisotropy is silently discarded and "
+            "the refinement study still looks perfect. (Verified "
+            "empirically on NGSolve 6.2.2604 by "
+            "solving all five spellings and comparing fields.)",
             "[Syntax] Boundary names in the `dirichlet=` "
             "argument of H1/HCurl/etc. must match the mesh's "
             "boundary labels EXACTLY (case-sensitive). The "
@@ -180,7 +199,7 @@ KNOWLEDGE = {
             "'Left|...').FreeDofs() reports 0 fixed DoFs instead "
             "of the boundary count; sum(bool(f) for f in "
             "fes.FreeDofs()) equals fes.ndof. (Verified "
-            "empirically 2026-06-01 with unit_square + wrong "
+            "empirically with unit_square + wrong "
             "capitalisation.)",
             "[API] max(gfu.vec) returns the maximum over the "
             "underlying FlatVector of DOF VALUES, not the "
@@ -205,15 +224,8 @@ KNOWLEDGE = {
             "max(gfu.vec) = -0.010028 against sampled +1.025495. "
             "Only order 1 coincides (0.048828 vs 0.048752 and "
             "0.750000 vs 0.748606). Use Integrate/gfu(mesh(x,y)) "
-            "sampling for a true L_inf. (Verified empirically "
-            "2026-08-03 on NGSolve 6.2.2604 — counterexample "
-            "supplied; the prior caveat that a stronger "
-            "counterexample was needed is resolved. Order-2 "
-            "numbers and the "
-            "'from order 2 upward' bound re-measured in the "
-            "2026-08-03 adversarial re-audit, which falsified the "
-            "claim that on orders 1 and 2 the two still "
-            "coincide.)",
+            "sampling for a true L_inf. (Verified empirically"
+            " on NGSolve 6.2.2604 , with a counterexample; order-2 numbers and the 'from order 2 upward' bound measured: on orders 1 and 2 the two do not coincide.)",
             "[API] Dirichlet inhomogeneous values on NGSolve: "
             "construct gfu = GridFunction(fes); call gfu.Set("
             "boundary_cf, definedon=mesh.Boundaries(name)) to "
@@ -229,8 +241,8 @@ KNOWLEDGE = {
             "while overwriting with "
             "gfu.vec.data = a.mat.Inverse(...) * f.vec gives L2 "
             "error 4.22e-01 — i.e. the boundary data is simply "
-            "erased, no exception. (Verified empirically "
-            "2026-08-03 on NGSolve 6.2.2604.)",
+            "erased, no exception. (Verified empirically"
+            " on NGSolve 6.2.2604.)",
             "[API] VTKOutput writes .vtu natively — no XDMF "
             "conversion required. The constructor expects a "
             "(mesh, coefs, names, filename) tuple; VTKOutput.Do() "
@@ -256,7 +268,7 @@ KNOWLEDGE = {
             "length prefixes, so follow the XML offsets — "
             "reading the element text gives an empty array and "
             "assuming an 8-byte prefix gives garbage. (Verified "
-            "empirically 2026-08-03, extended 2026-08-06 on "
+            "empirically, extended on "
             "NGSolve 6.2.2604 — the all-linear-triangles "
             "wording holds only at subdivision 0.)",
             "[API] subdivision=2 on VTKOutput is the recommended "
@@ -267,13 +279,10 @@ KNOWLEDGE = {
             "GridFunction — subdivision=0 -> NumberOfCells=24, "
             "3514 bytes; subdivision=1 -> 72 cells, 6731 bytes; "
             "subdivision=2 -> 240 cells, 16983 bytes; "
-            "subdivision=3 -> 864 cells, 52745 bytes. The prior "
-            "catalog numbers (N_elements*3 cells / ~10 KB at "
-            "subdivision=0; N_elements*48 / ~150 KB at "
-            "subdivision=2) were both WRONG. Note the .vtu is "
+            "subdivision=3 -> 864 cells, 52745 bytes. Note the "
+            ".vtu is "
             "BINARY-appended — open it 'rb' if you want to grep "
-            "the header. (Verified empirically 2026-08-03 on "
-            "NGSolve 6.2.2604 — catalog-drift correction.)",
+            "the header. (Verified empirically on NGSolve 6.2.2604.)",
             "[Numerical] The H1 order/convergence promise in "
             "`spaces` above was measured on this install, not "
             "asserted: a manufactured solution on unit_square "
@@ -287,13 +296,10 @@ KNOWLEDGE = {
             "run. Bring your own manufactured field. Signal: if "
             "your own MMS rate comes out one order low, suspect "
             "under-integration — pass an explicit `order=` to "
-            "Integrate when measuring the error (or "
-            "dx(bonus_intorder=...) for Integrate(cf*dx, mesh), "
-            "which takes no order=), because Integrate's default "
-            "quadrature is a fixed order 5, independent of the "
-            "FE order, which under-integrates a high-order error "
-            "functional against a transcendental exact "
-            "solution. (Verified empirically 2026-08-03 on "
+            "Integrate when measuring the error, because the "
+            "default quadrature is chosen for the FORM, not for "
+            "an error functional against a transcendental exact "
+            "solution. (Verified empirically on "
             "NGSolve 6.2.2604.)",
         ],
     },

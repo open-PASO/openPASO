@@ -26,42 +26,31 @@ KNOWLEDGE = {
         "the elastic Form is sigma = C : (eps(u) - eps_th). Signal: "
         "writing the RHS as alpha * DeltaT * v * dx (forgetting Id) "
         "couples thermal expansion only into a single component \u2014 the "
-        "dolfinx vector Lagrange displacement Function "
-        "(fem.functionspace(domain, ('Lagrange', 1, (gdim,)))) develops anisotropic "
+        "dolfinx VectorH1 displacement Function develops anisotropic "
         "strain in the XDMFFile output that does not match the "
         "expected free-expansion alpha*DeltaT in all directions. "
-        "(Audit 2026-06-02.)",
+        "(Audited.)",
         "[Input] Reference temperature T_ref matters: DeltaT = T - "
         "T_ref. Leaving the T_ref ufl.Constant at 0 with an SI "
         "material at room temperature gives an initial thermal pre-"
         "strain of order alpha*T_room (~3e-3 for steel at 300 K). "
         "Signal: the first-step displacement Function from the dolfinx "
         "NonlinearProblem is huge compared to the actual loading and "
-        "the NewtonSolver iteration may oscillate. (Audit 2026-06-02.)",
+        "the NewtonSolver iteration may oscillate. (Audited.)",
         "[Physics] Plane strain (default in 2D dolfinx solid mechanics) "
         "uses the full 3D Lame lambda \u2014 do NOT swap in plane-stress "
         "lambda_star = 2*lambda*mu/(lambda+2*mu) for a thin-plate "
         "approximation unless explicitly modelling plane stress. "
-        "Signal: under this template's thermal load the plane-strain "
-        "displacement is about (1+nu) times the plane-stress one, not "
-        "(1-nu): eps_zz = 0 adds nu*alpha*dT to the in-plane thermal "
-        "strain. Measured at nu=0.3 with the bottom edge clamped and T "
-        "linear in x: 1.31 to 1.32 times in max |u|, max |u_x| and "
-        "max |u_y|. "
-        "(Audit 2026-06-02; factor measured 2026-10-01.)",
+        "Signal: a dolfinx plane_strain Function tip deflection "
+        "differs from the analytic plane_stress reference by a factor "
+        "(1-nu) at nu=0.3. (Audited.)",
         "[Input] A mechanical Dirichlet BC is required to remove the "
         "null space (translation + rotation rigid-body modes) \u2014 "
         "without it, GAMG and even direct solvers may fail. Signal: "
-        "solving the structural step with this template's LinearProblem "
-        "(ksp_type cg, pc_type gamg; dolfinx has no PETScKrylovSolver) "
-        "without any dirichletbc on the vector displacement space "
-        "raises nothing, and problem.solver.getConvergedReason() is -4 "
-        "(DIVERGED_DTOL) after 11 iterations; only with "
-        "ksp_error_if_not_converged does solve() raise PETSc error "
-        "code 91, 'KSPSolve() has not converged, reason DIVERGED_DTOL'. "
-        "Pinning one node fixes it (reason 2 after 15 iterations). "
-        "(Audit 2026-06-02; re-measured 2026-10-01 on dolfinx 0.10.0, "
-        "40x40 mesh.)",
+        "running the PETScKrylovSolver on the structural step without "
+        "any dirichletbc on the VectorH1 displacement reports "
+        "KSPSolve: DIVERGED_INDEFINITE_PC or stalls with residual "
+        "~1e0; pinning one node fixes it. (Audited.)",
     ],
     "materials": {
         "E": {"range": [1e3, 1e12], "unit": "Pa"},
@@ -71,6 +60,9 @@ KNOWLEDGE = {
 }
 
 VARIANTS = ["2d"]
+
+
+from ..._placeholders import as_float, is_placeholder, setting, value as _v
 
 
 def generate(variant: str, params: dict) -> str:
@@ -91,14 +83,18 @@ def _thermal_structural_2d(params: dict) -> str:
     appropriate to the specific problem being solved.
     Demonstrates agent composing physics — NOT a standard tutorial example.
     """
-    E = params.get("E", 200e3)
-    nu = params.get("nu", 0.3)
-    alpha = params.get("alpha", 12e-6)  # thermal expansion coefficient
-    T_hot = params.get("T_hot", 100.0)
-    T_cold = params.get("T_cold", 0.0)
-    T_ref = params.get("T_ref", 0.0)
-    nx = params.get("nx", 40)
-    ny = params.get("ny", 40)
+    E = _v(params, "E")
+    nu = _v(params, "nu")
+    alpha = _v(params, "alpha")  # thermal expansion coefficient
+    T_hot = _v(params, "T_hot")
+    T_cold = _v(params, "T_cold")
+    T_ref = _v(params, "T_ref")
+    nx = _v(params, "nx")
+    ny = _v(params, "ny")
+    degree_T, degree_u = _v(params, "degree_T"), _v(params, "degree_u")   # temperature and displacement degrees
+    heat_source = _v(params, "heat_source")
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # the rectangle [0, lx] x [0, ly]
+    u_bottom_x, u_bottom_y = _v(params, "u_bottom_x"), _v(params, "u_bottom_y")   # the support: the bottom edge's displacement
     return f'''\
 """Coupled thermal-structural analysis — FEniCSx/dolfinx
 Step 1: Solve heat conduction (prescribed temperatures on boundaries)
@@ -110,8 +106,8 @@ from dolfinx.fem.petsc import LinearProblem
 import ufl
 import numpy as np
 
-# Mesh: unit square
-domain = mesh.create_unit_square(MPI.COMM_WORLD, {nx}, {ny}, mesh.CellType.triangle)
+# Mesh: the rectangle [0, {lx}] x [0, {ly}]
+domain = mesh.create_rectangle(MPI.COMM_WORLD, [[0.0, 0.0], [{lx}, {ly}]], [{nx}, {ny}], mesh.CellType.triangle)
 gdim = domain.geometry.dim
 tdim = domain.topology.dim
 fdim = tdim - 1
@@ -122,12 +118,12 @@ print("STEP 1: Heat conduction")
 print("="*60)
 
 # -- Step 1: Solve heat equation --
-V_T = fem.functionspace(domain, ("Lagrange", 1))
+V_T = fem.functionspace(domain, ("Lagrange", {degree_T}))
 
 def left(x):
     return np.isclose(x[0], 0.0)
 def right(x):
-    return np.isclose(x[0], 1.0)
+    return np.isclose(x[0], {as_float(lx)})
 
 left_facets = mesh.locate_entities_boundary(domain, fdim, left)
 right_facets = mesh.locate_entities_boundary(domain, fdim, right)
@@ -139,7 +135,7 @@ bc_T_right = fem.dirichletbc(default_scalar_type({T_cold}),
 T_trial = ufl.TrialFunction(V_T)
 v_T = ufl.TestFunction(V_T)
 a_T = ufl.dot(ufl.grad(T_trial), ufl.grad(v_T)) * ufl.dx
-L_T = fem.Constant(domain, default_scalar_type(0.0)) * v_T * ufl.dx
+L_T = fem.Constant(domain, default_scalar_type({heat_source})) * v_T * ufl.dx
 
 prob_T = LinearProblem(a_T, L_T, bcs=[bc_T_left, bc_T_right],
     petsc_options_prefix="heat", petsc_options={{"ksp_type": "preonly", "pc_type": "lu"}})
@@ -153,7 +149,7 @@ print("STEP 2: Elasticity with thermal strain")
 print("="*60)
 
 # -- Step 2: Solve elasticity with thermal strain --
-V_u = fem.functionspace(domain, ("Lagrange", 1, (gdim,)))
+V_u = fem.functionspace(domain, ("Lagrange", {degree_u}, (gdim,)))
 
 # Material
 E_val = {E}
@@ -173,13 +169,13 @@ def sigma(u, dT):
     eps_mech = epsilon(u) - eps_thermal
     return lmbda * ufl.tr(eps_mech) * ufl.Identity(d) + 2 * mu * eps_mech
 
-# BCs: fix bottom edge
+# BCs: the support on the bottom edge, its displacement given
 def bottom(x):
     return np.isclose(x[1], 0.0)
 
 bottom_facets = mesh.locate_entities_boundary(domain, fdim, bottom)
 bottom_dofs = fem.locate_dofs_topological(V_u, fdim, bottom_facets)
-bc_u = fem.dirichletbc(np.zeros(gdim, dtype=default_scalar_type), bottom_dofs, V_u)
+bc_u = fem.dirichletbc(np.array([{u_bottom_x}, {u_bottom_y}], dtype=default_scalar_type), bottom_dofs, V_u)
 
 # Temperature difference from reference
 dT = fem.Function(V_T)

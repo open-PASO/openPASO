@@ -1,6 +1,6 @@
 # The tools the AI model gets
 
-openPASO gives the AI model **25 tools**. You never call them yourself: you describe what you want, and the model decides which tool to use. This page tells you what each one is for, so you can follow what the model is doing.
+openPASO gives the AI model **28 tools**. You never call them yourself: you describe what you want, and the model decides which tool to use. This page tells you what each one is for, so you can follow what the model is doing.
 
 Each tool page also shows the full description the model reads. It is long and technical on purpose: it is written for the model, not for you.
 
@@ -23,12 +23,13 @@ Each tool page also shows the full description the model reads. It is long and t
 | [`check_input`](check_input.md) | Checks an input file for known mistakes before anything is run. |
 | [`generate_mesh`](generate_mesh.md) | Builds a mesh with Gmsh: a rectangle, an L-shape, a plate with a hole, a channel, or your own shape. |
 | [`visualize`](visualize.md) | Makes plots and statistics from a result, with automatic sanity checks. |
+| [`write_fourc_deck`](write_fourc_deck.md) | Writes your 4C input deck from its sections as a 4C YAML file, checked against the installed 4C's own grammar. |
+| [`probe_field`](probe_field.md) | Writes the values of a result file's field at your points to a CSV, using the file's own cells. |
 
 ## Check the answer
 
 | Tool | What it is for |
 |---|---|
-| [`verify_mesh_independence`](verify_mesh_independence.md) | Refines the mesh step by step and reports whether the answer stopped changing. |
 | [`verify_pde_consistency`](verify_pde_consistency.md) | Checks that the computed field actually satisfies the equation it claims to solve. |
 | [`verify_interface_flux`](verify_interface_flux.md) | For two coupled solvers: checks that what leaves one side arrives at the other. |
 | [`audit_results`](audit_results.md) | Reads the result files and names anything missing, inconsistent or suspicious. |
@@ -44,6 +45,8 @@ Each tool page also shows the full description the model reads. It is long and t
 | [`couple_precice`](couple_precice.md) | Couples two solvers through the preCICE library instead of openPASO's own driver. |
 | [`transfer_field`](transfer_field.md) | Moves a result from one solver's output into another solver's input. |
 | [`write_participant_contract`](write_participant_contract.md) | Writes the fill-in participant script for one solver of a coupled problem into your folder: everything around the solve, which you then write yourself. |
+| [`prepare_coupling`](prepare_coupling.md) | Prepares the sides of a coupled problem in one call: each side's participant script and a config.json naming every key it reads. |
+| [`fill_hole`](fill_hole.md) | Puts your code into one marked hole of a written participant script, and changes nothing else. |
 
 ## Set up and develop
 

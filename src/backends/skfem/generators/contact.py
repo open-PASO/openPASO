@@ -14,17 +14,24 @@ Mirrors scikit-fem upstream ex04 (linearized contact).
 """
 
 
+from ..._placeholders import as_float, expression, is_placeholder, setting, value as _v
+
+
 def _contact_2d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate
-    values for your specific problem.
+    """FORMAT TEMPLATE — every problem value is a SET_<name> placeholder
+    unless params give it; determine each one for your specific problem.
 
     2D elastic block pressed onto a rigid obstacle via Picard
     iteration on the active set."""
-    nx = params.get("nx", 16)
-    E = params.get("E", 1000.0)
-    nu = params.get("nu", 0.3)
-    obstacle_y = params.get("obstacle_y", -0.02)
-    n_iters = params.get("n_iters", 6)
+    nx = _v(params, "nx")
+    E = _v(params, "E")
+    nu = _v(params, "nu")
+    obstacle_y = _v(params, "obstacle_y")
+    # setting (not a problem value): the number of active-set (Picard) iterations
+    n_iters = setting(params, "n_iters", 6)
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # the block [0,lx] x [0,ly]
+    fx, fy = _v(params, "fx"), _v(params, "fy")          # the body force
+    u_top_x, u_top_y = _v(params, "u_top_x"), _v(params, "u_top_y")   # the support: the top edge's displacement
     return f'''\
 """Linearized frictionless contact — 2D plane strain — scikit-fem"""
 from skfem import (MeshTri, Basis, ElementVector, ElementTriP1,
@@ -44,16 +51,16 @@ n_iters = {n_iters}
 mu_lame = E_mod / (2.0 * (1.0 + nu_p))
 lam_lame = (E_mod * nu_p / ((1.0 + nu_p) * (1.0 - 2.0 * nu_p)))
 
-# Block geometry: [0, 1] x [0, 1] resting above the rigid line
-# y = obstacle_y. A downward body force pushes the block into
-# contact.
-m = MeshTri.init_tensor(np.linspace(0.0, 1.0, nx + 1),
-                        np.linspace(0.0, 1.0, nx + 1))
+# Block geometry: [0, {lx}] x [0, {ly}] resting above the rigid line
+# y = obstacle_y. The body force (0, {fy}) has to push the block
+# toward that line for contact to occur.
+m = MeshTri.init_tensor(np.linspace(0.0, {lx}, nx + 1),
+                        np.linspace(0.0, {ly}, nx + 1))
 m = m.with_boundaries({{
-    "top":    lambda x: np.isclose(x[1], 1.0),
+    "top":    lambda x: np.isclose(x[1], {ly}),
     "bottom": lambda x: np.isclose(x[1], 0.0),
     "left":   lambda x: np.isclose(x[0], 0.0),
-    "right":  lambda x: np.isclose(x[0], 1.0),
+    "right":  lambda x: np.isclose(x[0], {lx}),
 }})
 
 # Vector P1 displacement field.
@@ -71,19 +78,18 @@ def linear_elasticity(u, v, w):
 
 @LinearForm
 def body_force(v, w):
-    # Strong downward gravity-like load (drives the block well
-    # past the obstacle so the constraint is genuinely active).
-    # For E=1000 and obstacle at y=-0.05, body force ~-100 gives
-    # ~0.1 free displacement → cleanly engages contact.
-    return -100.0 * v.value[1]
+    # The load has to carry the block past the obstacle for the
+    # constraint to be active: compare the free displacement under
+    # this load (no obstacle) with the gap to obstacle_y.
+    return {fx} * v.value[0] + {fy} * v.value[1]
 
 
 K = linear_elasticity.assemble(ib)
 f = body_force.assemble(ib)
 
-# Top edge: fully clamp (Dirichlet in both x and y) to remove
-# rigid-body modes; the block hangs below, gravity (body force)
-# pulls it down into the obstacle.
+# Top edge: the support, its displacement given in both x and y (it also removes
+# rigid-body modes; the block hangs below, and the body force
+# drives it toward the obstacle.
 clamp_top_x = ib.get_dofs("top").nodal["u^1"]
 clamp_top_y = ib.get_dofs("top").nodal["u^2"]
 D_clamp = np.concatenate([clamp_top_x, clamp_top_y])
@@ -124,6 +130,8 @@ for it in range(n_iters):
 
     # x_full holds prescribed values for ALL constrained DOFs.
     x_full = ib.zeros()
+    x_full[clamp_top_x] = {u_top_x}       # the support's displacement
+    x_full[clamp_top_y] = {u_top_y}
     x_full[active_dofs] = obstacle_y     # u_y = obstacle_y
     D = np.concatenate([D_clamp, active_dofs])
 
@@ -221,30 +229,26 @@ KNOWLEDGE: dict = {
             "`ib.get_dofs(name).nodal['u^1']` for x-component and "
             "`'u^2'` for y-component (1-indexed because UFL/skfem "
             "uses 1-based subscript labels for vector components). "
-            "Signal: measured 2026-08-03 on skfem 12.0.1, "
+            "Signal: measured on skfem 12.0.1, "
             "MeshTri().refined(2).with_boundaries({'bottom': ...}) "
             "— Basis(m, ElementVector(ElementTriP1()))"
             ".get_dofs('bottom').nodal has keys ['u^1', 'u^2'], "
             "while the SCALAR Basis(m, ElementTriP1()) has keys "
-            "['u'] (NOT `nodal[None]`, as the prior text said). "
+            "['u'] (no key None, so not `nodal[None]` either). "
             "So the failure signal is KeyError('u^1') against a "
-            "dict whose only key is 'u'. (Verified empirically "
-            "2026-08-03 — key-name correction.)",
+            "dict whose only key is 'u'. (Verified "
+            "empirically.)",
 
             "[API] `condense(K, f, x=x_full, D=D)` for prescribed "
             "non-zero Dirichlet values requires x_full to be a "
             "FULL-LENGTH vector (size ib.N) with the prescribed "
             "values placed at the constrained DOF positions, zero "
             "elsewhere. Passing a SHORT vector (size len(D)) "
-            "raises IndexError 'index <i> is out of bounds for "
-            "axis 0 with size <len(D)>' from condense's x[D] "
-            "indexing, before any spsolve call (if D happens to "
-            "be 0..len(D)-1, the same IndexError comes from "
-            "solve() when it expands the solution). "
-            "Signal: that IndexError; nothing is silently "
-            "zero-filled. Omitting x altogether raises nothing: "
-            "condense then uses zeros, so `u[D]` does not equal "
-            "the intended prescribed values after solve.",
+            "raises a shape mismatch in scipy.sparse.linalg.spsolve. "
+            "Signal: ValueError 'shape mismatch' from spsolve, or "
+            "`u[D]` does not equal the intended prescribed values "
+            "after solve; condense quietly used zeros where you "
+            "intended non-zero values.",
 
             "[Physics] Reaction force balance: the vertical "
             "reaction at the active set should equal the "
@@ -265,25 +269,21 @@ KNOWLEDGE: dict = {
             "mesh with the named boundary tags; the lambda "
             "predicates are evaluated at every node. Forgetting "
             "to reassign `m = m.with_boundaries(...)` leaves the "
-            "original tagless mesh in place, and "
-            "`ib.get_dofs('bottom')` raises ValueError. "
-            "Signal: ValueError(\"Boundary 'bottom' not found.\") "
-            "from `get_dofs('bottom')`. A tag whose predicate "
-            "matches no facets instead gives an empty "
-            "`nodal['u^2']`.",
+            "original tagless mesh in place and "
+            "`ib.get_dofs('bottom')` raises KeyError. "
+            "Signal: KeyError 'bottom' from `get_dofs('bottom')`; "
+            "or `nodal['u^2']` is empty because no DOFs were "
+            "tagged.",
 
             "[Output] Vector-field VTK output requires extracting "
             "per-component arrays before passing to "
             "`meshio.Mesh(..., point_data=...)`. The interleaved "
             "layout (u[2i] = u_x[i], u[2i+1] = u_y[i]) is "
             "skfem's vector-component default for ElementVector; "
-            "deinterleave via `u_x = u[ib.nodal_dofs[0]]` "
-            "or `u[::2]` (not `u[ib.get_dofs().nodal['u^1']]`: "
-            "get_dofs() with no argument returns only boundary "
-            "DOFs). "
-            "Signal: `meshio.Mesh` ValueError('len(points) = <N>, "
-            "but len(point_data[\"u_x\"]) = <M>') when the slice "
-            "misses; or "
+            "deinterleave via `u_x = u[ib.get_dofs().nodal['u^1']]` "
+            "or `u[::2]` as fallback. "
+            "Signal: `meshio.Mesh` ValueError 'len(points) != "
+            "len(point_data[\"u_x\"])' when the slice misses; or "
             "ParaView shows 'u_x' as zero everywhere when the "
             "slice picks the wrong stride. Verified pattern: "
             "`u.reshape((-1, 2))[:n_nodes]` then `[:, 0]` and "

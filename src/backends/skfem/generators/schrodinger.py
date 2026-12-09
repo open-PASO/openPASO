@@ -13,21 +13,22 @@ In atomic units (ℏ = m = ω = 1), E_n = (n + 1/2). The lowest 4
 eigenvalues are 0.5, 1.5, 2.5, 3.5 — and a P1 finite-element
 discretization on a fine mesh should reproduce these to 4+ digits.
 
-No upstream scikit-fem Schrödinger example; the closest pattern is
-ex16 (1D MeshLine generalized eigenproblem via
-eigsh(L, M=M, sigma=0.)).
+Mirrors scikit-fem upstream ex39 (1D Schrödinger).
 """
 
 
+from ..._placeholders import as_float, expression, is_placeholder, setting, value as _v
+
+
 def _schrodinger_1d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate
-    values for your specific problem.
+    """FORMAT TEMPLATE — every problem value is a SET_<name> placeholder
+    unless params give it; determine each one for your specific problem.
 
     1D quantum harmonic oscillator on [-L, L] with k lowest
     eigenpairs computed via scipy.sparse.linalg.eigsh."""
-    L = params.get("L", 8.0)
-    nx = params.get("nx", 200)
-    k = params.get("n_eigs", 4)
+    L = _v(params, "L")
+    nx = _v(params, "nx")
+    k = _v(params, "n_eigs")                              # number of eigenpairs the problem asks for
     return f'''\
 """1D Schrödinger — quantum harmonic oscillator — scikit-fem"""
 from skfem import (MeshLine, Basis, ElementLineP1, BilinearForm,
@@ -126,7 +127,7 @@ KNOWLEDGE: dict = {
             "E_n = (n + ½) (atomic units ℏ=m=ω=1). Generalized "
             "eigenvalue problem solved via "
             "scipy.sparse.linalg.eigsh with shift-invert (sigma=0) "
-            "to target the lowest k."
+            "to target the lowest k. Mirrors scikit-fem ex39."
         ),
         "weak_form": (
             "H ψ = E M ψ where "
@@ -180,7 +181,7 @@ KNOWLEDGE: dict = {
             "connectivity and produces a degenerate stiffness "
             "matrix. "
             "Signal: NOTHING at construction — this is a silent "
-            "trap. Measured 2026-08-03 on skfem 12.0.1: "
+            "trap. Measured on skfem 12.0.1: "
             "MeshLine(np.array([0., 0.5, 0.25, 0.75, 1.0])) "
             "constructs happily, m.p comes back in the same "
             "unsorted order, the assembled stiffness matrix is "
@@ -194,9 +195,7 @@ KNOWLEDGE: dict = {
             "non-monotonic coordinates' TypeError and no "
             "ArpackNoConvergence. Defend with an explicit "
             "assert np.all(np.diff(pts) > 0) before "
-            "constructing. (Verified empirically 2026-08-03 — "
-            "catalog-drift correction: the failure is silent, "
-            "not loud.)",
+            "constructing. (Verified empirically: the failure is silent, not loud.)",
 
             "[API] `condense(H, M, D=D)` for a GENERALIZED "
             "eigenvalue problem returns FOUR values: "
@@ -217,22 +216,19 @@ KNOWLEDGE: dict = {
             "x=0 unless nx is large enough that h = 2L/nx is "
             "smaller than the curvature lengthscale (~1). For "
             "the default 4 lowest eigenvalues with L=8, nx=200 "
-            "gives h=0.08 ≪ 1 and max abs error ~5e-3 (E_0 "
-            "error ~2e-4). Halving nx "
+            "gives h=0.08 ≪ 1 and error ~1e-4. Halving nx "
             "quadruples the error (O(h²) for eigenvalues with "
             "P1). "
             "Signal: max_abs_error from "
-            "`scipy.sparse.linalg.eigsh` grows from ~5e-3 "
-            "(nx=200) to ~2e-2 (nx=100) to ~8e-2 (nx=50) as "
-            "`MeshLine` nx halves; convergence ratio ~4 "
+            "`scipy.sparse.linalg.eigsh` grows from ~1e-4 to "
+            "~1e-3 as `MeshLine` nx halves; convergence ratio ~4 "
             "between successive refinements (this is the right "
             "P1 rate; the surprise is if the ratio is NOT ~4, "
             "which indicates a bug in the `BilinearForm` "
             "assembly).",
         ],
         "references": [
-            "scikit-fem ex16 (1D MeshLine eigsh pattern; no "
-            "upstream Schrödinger example)",
+            "scikit-fem ex39 (1D Schrödinger)",
             "Griffiths, 'Introduction to Quantum Mechanics' 2nd "
             "ed., Ch. 2 (harmonic oscillator).",
             "Cross-backend: dealii step-25 (Sine-Gordon) and "

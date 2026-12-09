@@ -1,5 +1,6 @@
 {
   "id": "kratos-phantom-knowledge-import",
+  "served": false,
   "date": "2026-06-02",
   "backend": "kratos",
   "physics": "_all",

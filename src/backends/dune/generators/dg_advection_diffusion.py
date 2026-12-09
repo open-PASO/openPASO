@@ -1,20 +1,26 @@
 """DUNE-fem steady SIPG advection-diffusion generator and knowledge."""
 
+from ..._placeholders import as_float, count, setting, value as _v
+
 
 def _dg_advection_diffusion_2d(params: dict) -> str:
     """Return a complete generic SIPG solve on a triangular ALUGrid."""
-    nx = int(params.get("nx", 8))
-    ny = int(params.get("ny", nx))
-    degree = int(params.get("order", 2))
-    epsilon = float(params.get("diffusion", 1.0))
-    velocity_x = float(params.get("bx", 2.0))
-    velocity_y = float(params.get("by", 1.0))
-    beta = float(params.get("beta", 20.0))
-    source = float(params.get("source", 1.0))
+    # every problem value from params, else its SET_<name> placeholder (no anchoring)
+    nx = _v(params, "nx", count)
+    ny = _v(params, "ny", count)
+    degree = _v(params, ("degree", "order"), count)
+    epsilon = _v(params, "diffusion", float)
+    velocity_x = _v(params, "bx", float)
+    velocity_y = _v(params, "by", float)
+    beta = _v(params, "beta", float)                      # interior-penalty parameter
+    source = _v(params, "source", float)
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # domain [0, lx] x [0, ly]
+    boundary_value = _v(params, "u_boundary")            # Dirichlet value, imposed weakly
+    probe_x, probe_y = _v(params, "probe_x"), _v(params, "probe_y")   # point the solution is reported at
     return f'''\
 """Steady SIPG advection-diffusion on triangles -- DUNE-fem.
 
-Solves -epsilon*laplace(u) + velocity . grad(u) = source with u=0
+Solves -epsilon*laplace(u) + velocity . grad(u) = source with u = boundary_value
 imposed weakly by SIPG/Nitsche boundary terms. Adapt ``source_expr`` and
 ``boundary_value`` for the problem at hand; do not add a strong DirichletBC to
 this discontinuous space.
@@ -38,7 +44,7 @@ beta = {beta!r}
 
 # ALUGrid triangulates every logical rectangle: exactly 2*nx*ny triangles.
 grid = aluConformGrid(
-    cartesianDomain([0, 0], [1, 1], [nx, ny]), dimgrid=2)
+    cartesianDomain([0, 0], [{lx}, {ly}], [nx, ny]), dimgrid=2)
 if grid.size(0) != 2 * nx * ny:
     raise RuntimeError(
         f"expected {{2*nx*ny}} triangles, got {{grid.size(0)}}")
@@ -53,7 +59,7 @@ h_avg = (h("+") + h("-")) / 2.0
 
 # Replace this scalar by the task's UFL expression in x[0], x[1].
 source_expr = Constant({source!r}, name="source")
-boundary_value = Constant(0.0, name="boundary_value")
+boundary_value = Constant({boundary_value}, name="boundary_value")
 
 normal_velocity = dot(velocity, normal)
 upwind = (
@@ -107,12 +113,12 @@ if not info["converged"]:
 if not np.isfinite(values).all():
     raise RuntimeError("DUNE returned non-finite solution coefficients")
 
-center = float(pointSample(solution, [0.5, 0.5]))
+center = float(pointSample(solution, [{probe_x}, {probe_y}]))
 print("DUNE_SIPG_OK")
 print(f"NDOF = {{int(space.size)}}")
 print(f"triangles = {{grid.size(0)}}")
 print(f"linear_iterations = {{info.get('linear_iterations')}}")
-print(f"u(0.5,0.5) = {{center:.12e}}")
+print(f"u({probe_x},{probe_y}) = {{center:.12e}}")
 grid.writeVTK("result", pointdata={{"u": solution}})
 with open("results_summary.json", "w") as stream:
     json.dump({{"ndof": int(space.size), "triangles": int(grid.size(0)),

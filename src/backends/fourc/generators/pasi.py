@@ -212,8 +212,7 @@ class PASIGenerator(BaseGenerator):
                     "nor PASI nor the strategy, and reads "
                     "like a missing mesh, so grep for the "
                     "file name rather than for any word of "
-                    "the symptom. (Audit 2026-06-02; "
-                    "corrected by execution 2026-08-06.)"
+                    "the symptom. (Verified by execution.)"
                 ),
                 (
                     "[Input] PARTICLE DYNAMIC/INTERACTION "
@@ -235,8 +234,7 @@ class PASIGenerator(BaseGenerator):
                     "mismatch' string, and the run never "
                     "reaches a result test, so there is no "
                     "zero-force output to inspect either. "
-                    "(Audit 2026-06-02; corrected by "
-                    "execution 2026-08-06.)"
+                    "(Verified by execution.)"
                 ),
                 (
                     "[Mesh] Structural elements at the "
@@ -263,9 +261,7 @@ class PASIGenerator(BaseGenerator):
                     ".cpp, which names neither the mesh "
                     "nor the particle diameter nor the "
                     "interface. Vary h in both directions "
-                    "before blaming the tolerances. (Audit "
-                    "2026-06-02; corrected by execution "
-                    "2026-08-06.)"
+                    "before blaming the tolerances. (Verified by execution.)"
                 ),
                 (
                     "[Numerical] Time step must satisfy "
@@ -289,8 +285,7 @@ class PASIGenerator(BaseGenerator):
                     "written, and the message names "
                     "neither the particle field nor the "
                     "contact stiffness nor the time step. "
-                    "(Audit 2026-06-02; corrected by "
-                    "execution 2026-08-06.)"
+                    "(Verified by execution.)"
                 ),
                 (
                     "[Input] PASI requires SEPARATE geometry "
@@ -310,9 +305,7 @@ class PASIGenerator(BaseGenerator):
                     "an ordinary malformed-element error, "
                     "so it sends you to the wrong place; "
                     "there is no 'unexpected particle "
-                    "entry' string in 4C. (Audit "
-                    "2026-06-02; corrected by execution "
-                    "2026-08-06.)"
+                    "entry' string in 4C. (Verified by execution.)"
                 ),
                 (
                     "[Numerical] For SPH-structure coupling, "
@@ -335,9 +328,8 @@ class PASIGenerator(BaseGenerator):
                     "longer held off the surface — its "
                     "normal velocity can reverse sign.  "
                     "Result-test a near-wall density "
-                    "against INITDENSITY. (Audit "
-                    "2026-06-02; confirmed by execution "
-                    "2026-08-06.)"
+                    "against INITDENSITY. (Audited;"
+                    " confirmed by execution.)"
                 ),
                 (
                     "[Input] COUPLING defaults to "
@@ -362,7 +354,7 @@ class PASIGenerator(BaseGenerator):
                     "partitioned_twowaycoup_disprelaxaitken; "
                     "all three need at least one CONVTOL* set, "
                     "since those default to -1.0. (Verified by "
-                    "execution 2026-08-07.)"
+                    "execution.)"
                 ),
                 (
                     "[Numerical] Under PASI the time step "
@@ -386,8 +378,7 @@ class PASIGenerator(BaseGenerator):
                     "so do not try to sub-cycle the particle "
                     "field that way; change PASI DYNAMIC's "
                     "TIMESTEP, which moves both fields "
-                    "together. (Verified by execution "
-                    "2026-08-07.)"
+                    "together. (Verified by execution.)"
                 ),
             ],
             "typical_experiments": [
@@ -474,6 +465,8 @@ class PASIGenerator(BaseGenerator):
             # == Structure (deformable plate) ==================================
             STRUCTURAL DYNAMIC:
               DYNAMICTYPE: "GenAlpha"
+              INITIALDISP: "displacement_by_function"
+              STARTFUNCNO: <initial_displacement_function_id>
               TIMESTEP: <structure_timestep>
               NUMSTEP: <structure_num_steps>
               LINEAR_SOLVER: 1
@@ -496,6 +489,8 @@ class PASIGenerator(BaseGenerator):
               PARTICLE_WALL_MOVING: true
               PARTICLE_WALL_LOADED: true
             # Contact properties live HERE, not in MAT_ParticleDEM.
+            PARTICLE DYNAMIC/INITIAL AND BOUNDARY CONDITIONS:
+              INITIAL_VELOCITY_FIELD: "phase1 <particle_initial_velocity_function_id>"
             PARTICLE DYNAMIC/DEM:
               MAX_RADIUS: <max_particle_radius>
               MAX_VELOCITY: <max_expected_particle_velocity>
@@ -558,12 +553,12 @@ class PASIGenerator(BaseGenerator):
 
             # == Boundary Conditions ===========================================
 
-            # Structural: fixed boundary
+            # Structural: held boundary (its displacement prescribed)
             DESIGN SURF DIRICH CONDITIONS:
               - E: <fixed_face_id>
                 NUMDOF: 3
                 ONOFF: [1, 1, 1]
-                VAL: [0.0, 0.0, 0.0]
+                VAL: [<fixed_face_displacement_x>, <fixed_face_displacement_y>, <fixed_face_displacement_z>]
                 FUNCT: [0, 0, 0]
 
             # The coupling surface itself. Required because
@@ -589,6 +584,11 @@ class PASIGenerator(BaseGenerator):
               - "TYPE phase1 POS <x> <y> <z>"
 
             # == Geometry ======================================================
+            # the structure's initial velocity (its FUNCT holds it, a value) on the set of every structure node
+            DESIGN VOL INITIAL FIELD CONDITIONS:
+              - E: <structure_volume_id>
+                FIELD: "Velocity"
+                FUNCT: <initial_velocity_function_id>
             STRUCTURE GEOMETRY:
               FILE: "<mesh_file>"
               ELEMENT_BLOCKS:
@@ -609,88 +609,3 @@ class PASIGenerator(BaseGenerator):
 
     # -- Validation --------------------------------------------------------
 
-    def validate_parameters(self, params: dict[str, Any]) -> list[str]:
-        issues: list[str] = []
-
-        # Check particle density.  The particle materials spell it
-        # INITDENSITY; DENS belongs to the STRUCTURAL material.
-        dens = params.get("INITDENSITY") or params.get("DENS")
-        if dens is not None:
-            try:
-                d = float(dens)
-                if d <= 0:
-                    issues.append(f"INITDENSITY must be > 0, got {d}.")
-            except (TypeError, ValueError):
-                issues.append(
-                    f"INITDENSITY must be a positive number, "
-                    f"got {dens!r}."
-                )
-
-        # Check particle radius.  MAT_ParticleDEM / MAT_ParticleSPHFluid
-        # spell it INITRADIUS; there is no plain RADIUS particle key.
-        radius = params.get("INITRADIUS")
-        if radius is not None:
-            try:
-                r = float(radius)
-                if r <= 0:
-                    issues.append(
-                        f"INITRADIUS must be > 0, got {r}."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"INITRADIUS must be a positive number, got {radius!r}."
-                )
-        if params.get("RADIUS") is not None:
-            issues.append(
-                "RADIUS is not a particle-material key.  MAT_ParticleDEM, "
-                "MAT_ParticlePD, MAT_ParticleSPHFluid and "
-                "MAT_ParticleSPHBoundary all use INITRADIUS."
-            )
-
-        # Check contact Young's modulus.  For DEM contact this is
-        # YOUNG_MODULUS in PARTICLE DYNAMIC/DEM; plain YOUNG is a
-        # structural-material key (ELAST_CoupNeoHooke, ELAST_CoupSVK, ...).
-        for young_key in ("YOUNG_MODULUS", "YOUNG"):
-            young = params.get(young_key)
-            if young is not None:
-                try:
-                    e = float(young)
-                    if e <= 0:
-                        issues.append(f"{young_key} must be > 0, got {e}.")
-                except (TypeError, ValueError):
-                    issues.append(
-                        f"{young_key} must be a positive number, "
-                        f"got {young!r}."
-                    )
-
-        # Check BIN_SIZE_LOWER_BOUND
-        bin_size = params.get("BIN_SIZE_LOWER_BOUND")
-        if bin_size is not None:
-            try:
-                bs = float(bin_size)
-                if bs <= 0:
-                    issues.append(
-                        f"BIN_SIZE_LOWER_BOUND must be > 0, got {bs}."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"BIN_SIZE_LOWER_BOUND must be a positive number, "
-                    f"got {bin_size!r}."
-                )
-
-        # Check timestep
-        timestep = params.get("TIMESTEP")
-        if timestep is not None:
-            try:
-                dt = float(timestep)
-                if dt <= 0:
-                    issues.append(
-                        f"TIMESTEP must be > 0, got {dt}."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"TIMESTEP must be a positive number, "
-                    f"got {timestep!r}."
-                )
-
-        return issues

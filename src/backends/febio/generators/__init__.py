@@ -103,7 +103,7 @@ KNOWLEDGE["_general"] = {
             "after each adaptation, so a working refinement prints an "
             "increasing sequence of node counts. If it prints the "
             "original count once, nothing was refined. "
-            "(Executed 2026-08-03, FEBio 4.12.0.86045466d.)"),
+            "(Executed on FEBio 4.12.0.86045466d.)"),
         "pitfalls": [
             (
                 "[Syntax] Putting type= on the <MeshAdaptor> SECTION "
@@ -129,7 +129,7 @@ KNOWLEDGE["_general"] = {
                 "how_to_tell_it_worked. In the CORRECT form a bad type "
                 "IS diagnosed: tag mesh_adaptor (line N) : `invalid "
                 "value for attribute \"type\"`. "
-                "(Executed 2026-08-03, FEBio 4.12.0.86045466d.)"
+                "(Executed on FEBio 4.12.0.86045466d.)"
             ),
             (
                 "[Syntax] A wrong-form <MeshAdaptor type=...> that "
@@ -157,7 +157,7 @@ KNOWLEDGE["_general"] = {
                 "self-closing tag are merely ignored — so the trigger "
                 "is nesting depth, not the particular tag, and the two "
                 "failure modes look different from the outside. "
-                "(Executed 2026-08-03, FEBio 4.12.0.86045466d.)"
+                "(Executed on FEBio 4.12.0.86045466d.)"
             ),
             (
                 "[Syntax] `max_elems` is a parameter of the "
@@ -178,15 +178,13 @@ KNOWLEDGE["_general"] = {
                 "tag` and `Reading file ...FAILED!` — but ONLY in the "
                 "correct <mesh_adaptor> child form. In the wrong form "
                 "above it is accepted in silence like everything else. "
-                "(Executed 2026-08-03, FEBio 4.12.0.86045466d.)"
+                "(Executed on FEBio 4.12.0.86045466d.)"
             ),
             (
-                "[Syntax] The `relative error` and `min-max filter` "
+                "[Syntax] The `relative error` and `max_variable` "
                 "criteria REQUIRE a nested <data> property naming "
                 "another criterion, and that inner type must itself be "
                 "registered — `element stress` is not, `stress` is. "
-                "`max_variable` takes NO <data>: a <data> child is an "
-                "`unrecognized tag`, and its only parameter is <dof>. "
                 "WRONG: <criterion type=\"relative error\">"
                 "<error>0.05</error></criterion>, or a <data "
                 "type=\"element stress\"/> child, or "
@@ -202,7 +200,7 @@ KNOWLEDGE["_general"] = {
                 "tag`. The simplest criterion that needs no <data> "
                 "child at all is `element_selection` with an "
                 "<element_list>. "
-                "(Executed 2026-08-03, FEBio 4.12.0.86045466d.)"
+                "(Executed on FEBio 4.12.0.86045466d.)"
             ),
             (
                 "[Numerical] hex_refine splits elements without "
@@ -222,7 +220,7 @@ KNOWLEDGE["_general"] = {
                 "info:` block; a run whose node count multiplies "
                 "between adaptor iterations is about to become "
                 "unaffordable. "
-                "(Executed 2026-08-03, FEBio 4.12.0.86045466d, on a "
+                "(Executed on FEBio 4.12.0.86045466d, on a "
                 "hex8 cube at two criterion settings.)"
             ),
         ],
@@ -233,8 +231,7 @@ KNOWLEDGE["_general"] = {
             "sort orders, enum spellings, default values, and known "
             "header/implementation disagreements. Treat the XML shapes "
             "in it as needing the <mesh_adaptor> child wrapper "
-            "documented above: several of the older notes describe an "
-            "<Adaptive> / <Step> placement that FEBio 4.12 does not "
+            "documented above: several of its notes describe an <Adaptive> / <Step> placement that FEBio 4.12 does not "
             "use."),
         "mesh_adaptors": {
             "erosion":       "FEErosionAdaptor — remove elements failing a criterion",
@@ -316,7 +313,7 @@ KNOWLEDGE["_general"] = {
                         "/ FE_QUAD4G4 surface elements."),
                     "reconstruct": (
                         "RECONSTRUCT — discard existing surface faces, "
-                        "rebuild from FEMesh::DomainBoundary(domainList) "
+                        "rebuild from FEDomainBoundary(domainList) "
                         "where the surface name matches a registered "
                         "FEDomainList name. Surfaces NOT generated "
                         "from part lists with matching names are "
@@ -469,7 +466,7 @@ KNOWLEDGE["_general"] = {
                     "the refinement does not match the user's "
                     "mental model. Pre-align meshes to Z before "
                     "applying hex_refine2d. "
-                    "(File walk FEAMR/FEHexRefine2D.cpp 2026-06-03.)"
+                    "(File walk FEAMR/FEHexRefine2D.cpp.)"
                 ),
             },
             "mmg_remesh (FEMMGRemesh)": {
@@ -533,12 +530,8 @@ KNOWLEDGE["_general"] = {
                 },
                 "init_requirements": (
                     "Init() only accepts mesh.IsType(ET_TET4) — "
-                    "for non-tet meshes (HEX8, prisms, mixed) it "
-                    "returns false without a message of its own, "
-                    "and the run then stops at initialisation with "
-                    "the generic 'Mesh adaptor 1 (<unnamed>) failed "
-                    "to initialize' (rc 1, measured on a HEX8 deck "
-                    "2026-10-01), which does not say why. "
+                    "non-tet meshes (HEX8, prisms, mixed) "
+                    "SILENTLY return false without feLogError. "
                     "Compare to FEHexRefine.cpp which DOES "
                     "feLogError on the wrong element type. Users "
                     "with a hex mesh wanting MMG-style remeshing "
@@ -558,34 +551,22 @@ KNOWLEDGE["_general"] = {
                     "without first checking HAS_MMG would segv. "
                     "No log message tells the user 'FEBio "
                     "without MMG cannot do mmg_remesh' — they "
-                    "see silent zero-refinement. Check whether "
-                    "MMG was enabled at build time in the FEBio "
-                    "CMake config (`USE_MMG:BOOL=ON` in "
-                    "CMakeCache.txt); `febio4 -info` prints the "
-                    "compile date and the version but no list of "
-                    "build features, so grepping it for MMG finds "
-                    "nothing. "
-                    "(2) Mesh-type gate: Init() returns false on "
-                    "non-TET4 meshes without its own feLogError, "
-                    "and FEBio then aborts: an mmg_remesh set up "
-                    "like hex_refine on a hex mesh reads SUCCESS "
-                    "and then stops with "
-                    "'Mesh adaptor 1 (<unnamed>) failed to "
-                    "initialize' and 'Model initialization "
-                    "failed', exit 1. On a TET4 mesh a remesh that "
-                    "does nothing (e.g. a build without MMG) logs "
-                    "'-- Starting Mesh refinement.' followed by "
-                    "'Nothing to refine.', with no '-- Mesh "
-                    "refinement completed.' and no 'Mesh "
-                    "Statistics' block; check the log for that "
-                    "after the first refinement step. 'Elements "
-                    "to refine' is printed only by hex_refine and "
-                    "hex_refine2d, and mmg_remesh prints no 'MMG "
-                    "remesh' progress line. "
+                    "see silent zero-refinement. Check the "
+                    "binary with `febio4 -info | grep MMG` or "
+                    "inspect the FEBio CMake config to confirm "
+                    "MMG was enabled at build time. "
+                    "(2) Mesh-type silent-fail: Init() returns "
+                    "false on non-TET4 meshes WITHOUT feLogError. "
+                    "Setup the same as hex_refine but on a hex "
+                    "mesh? Silent zero refinement. Workaround: "
+                    "always check the FEBio log after the first "
+                    "refinement step — 'Elements to refine: 0' "
+                    "or absence of the 'MMG remesh' log line is "
+                    "the only signal. "
                     "(3) Default-data interpolator (m_transferMethod "
                     "= TRANSFER_MLQ at line 85) uses "
                     "FELeastSquaresInterpolator under the hood — "
-                    "which #160 flagged as having a commented-"
+                    "which was found to have a commented-"
                     "out KDTree.build (brute-force "
                     "findNeirestNeighbors fallback) and "
                     "non-fatal assert(M > 4) (potentially "
@@ -598,7 +579,7 @@ KNOWLEDGE["_general"] = {
                     "yet (m_transferMethod is hard-coded in the "
                     "ctor). "
                     "(File walk FEAMR/FEMMGRemesh.cpp + "
-                    "FEMMGRemesh.h 2026-06-03.)"
+                    "FEMMGRemesh.h.)"
                 ),
             },
         },
@@ -634,11 +615,10 @@ KNOWLEDGE["_general"] = {
                 "(GetElementValue returns false). Default range "
                 "[-1e37,+1e37] makes the criterion a silent pass-"
                 "through regardless of clamp mode — users must set "
-                "min/max explicitly. A missing <data> property is "
-                "NOT silent: the input stops with 'Component \"\" "
-                "needs to have property \"data\" defined (line N)', "
-                "rc 1 (measured 2026-10-01). "
-                "Source: FEAMR/FEFilterAdaptorCriterion.cpp"),
+                "min/max explicitly. Missing <data> property is "
+                "silently no-op (return false; same pattern as "
+                "FEElementDataCriterion and FEErosionAdaptor's "
+                "criterion). Source: FEAMR/FEFilterAdaptorCriterion.cpp"),
             "relative error": (
                 "FEDomainErrorCriterion — SPACED tag name. Required "
                 "child params: <error> (double, target relative-error "
@@ -657,12 +637,9 @@ KNOWLEDGE["_general"] = {
                 "<element_data>...</element_data>. The string value "
                 "is dispatched via fecore_new<FELogElemData>(name, "
                 "fem) to look up a registered log-element-data "
-                "variant; an unknown name returns nullptr → Init() "
-                "returns false → model initialisation aborts with "
-                "'The property \"criterion\" failed to initialize or "
-                "was not defined.' and 'Mesh adaptor N (...) failed "
-                "to initialize' (exit 1), even though the reader "
-                "reported SUCCESS. Vocabulary matches the "
+                "variant; unknown name silently returns nullptr → "
+                "Init() returns false → criterion is silently "
+                "disabled with no log line. Vocabulary matches the "
                 "<plot> tag set (use the same registered "
                 "FELogElemData names you see in .feb plot output). "
                 "Source: FEAMR/FEElementDataCriterion.cpp"),
@@ -809,12 +786,12 @@ KNOWLEDGE["_general"] = {
             "which sub-step (element-set recreation / surface "
             "update) failed. "
             "(File walks "
-            "FEAMR/FEAMR.cpp 2026-06-02, "
-            "FEAMR/FEDomainErrorCriterion.cpp 2026-06-03, "
-            "FEAMR/FEElementQualityCriterion.cpp 2026-06-03, "
-            "FEAMR/FEErosionAdaptor.cpp 2026-06-03, "
-            "FEAMR/FEFilterAdaptorCriterion.cpp 2026-06-03, "
-            "FEAMR/FEHexRefine.cpp 2026-06-03.)"
+            "FEAMR/FEAMR.cpp, "
+            "FEAMR/FEDomainErrorCriterion.cpp, "
+            "FEAMR/FEElementQualityCriterion.cpp, "
+            "FEAMR/FEErosionAdaptor.cpp, "
+            "FEAMR/FEFilterAdaptorCriterion.cpp, "
+            "FEAMR/FEHexRefine.cpp.)"
         ),
     },
     "cmake_embedding": {
@@ -829,7 +806,7 @@ KNOWLEDGE["_general"] = {
             "<config>/../../../include exists) and then globs for a "
             "*build* directory containing libfecore.so, so a cmake "
             "build directory named cbuild or build2 is found as "
-            "readily as one named build. EXECUTED 2026-08-03 against "
+            "readily as one named build. EXECUTED against "
             "the FEBio 4.12.0.86045466d source tree: FEBio_FOUND=1 and "
             "all eleven imported targets resolve."),
         "imported_targets": [
@@ -861,7 +838,7 @@ KNOWLEDGE["_general"] = {
             "though the remaining subset would be enough for "
             "mechanics-only embedding. "
             "THE TRAP: the imported targets created BEFORE the missing "
-            "one still exist. Executed 2026-08-03 with libfeimglib.so "
+            "one still exist. Executed with libfeimglib.so "
             "removed from a copy of the prefix: FEBio_FOUND came back 0 "
             "and `if(TARGET FEBio::FECore)` was nevertheless TRUE. So a "
             "CMakeLists that calls find_package(FEBio) WITHOUT REQUIRED "
@@ -871,7 +848,7 @@ KNOWLEDGE["_general"] = {
             "Workaround for a deliberate partial build: keep a local "
             "fork of FEBioConfig.cmake with the unwanted names removed "
             "from _FEBIO_LIBS. "
-            "(Executed 2026-08-03 against FEBio 4.12.0.86045466d, both "
+            "(Executed against FEBio 4.12.0.86045466d, both "
             "the complete prefix and a prefix with one library removed.)"
         ),
     },

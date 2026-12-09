@@ -11,10 +11,14 @@
       "type": "string",
       "description": "Short kebab-case slug used as the filename stem (without .json). Stable identifier the agent references in breadcrumbs."
     },
+    "served": {
+      "type": "boolean",
+      "description": "false: the record is the development's own engineering history and holds no lesson for someone solving a problem with the codes; it stays here as a record and no door serves it (knowledge(topic='postmortems') and the physics door's breadcrumbs skip it). Absent or true: the record is served, and every field but date and source_refs is served text: it keeps its lessons and the facts of codes and methods, stated as they hold now, and follows the rule of served text (no date, no development label, no count or share of runs; tests/test_the_served_text_carries_no_campaign_vocabulary.py)."
+    },
     "date": {
       "type": "string",
       "format": "date",
-      "description": "ISO-8601 date the post-mortem was written (YYYY-MM-DD)."
+      "description": "ISO-8601 date the post-mortem was written (YYYY-MM-DD). Record-keeping: not served."
     },
     "backend": {
       "type": "string",
@@ -50,16 +54,16 @@
         "type": "string",
         "pattern": "^\\[(Syntax|Physics|Numerical|API|Integration)\\] "
       },
-      "description": "The exact strings (with [Category] prefix) added to the relevant KNOWLEDGE['pitfalls'] list as part of this fix. Each entry SHOULD include a 'Signal:' clause stating the observable symptom — that is the string the post-execution critic matches against."
+      "description": "The record's lessons, one string each with its [Category] prefix, as they hold now (the relevant KNOWLEDGE['pitfalls'] list may carry a longer form of the same lesson). Each entry SHOULD include a 'Signal:' clause stating the observable symptom — that is the string the post-execution critic matches against."
     },
     "agent_detection_after_fix": {
       "type": "string",
-      "description": "How the agent now catches this earlier — which knowledge surface, which signal, which critic gate. The 'what changed' from the agent's perspective."
+      "description": "How the failure is caught: which knowledge surface, which signal, which check, as they are now (what holds, not what changed)."
     },
     "source_refs": {
       "type": "array",
       "items": { "type": "string" },
-      "description": "PR numbers, commit hashes, paper sections, upstream issue links — the audit trail for this record."
+      "description": "PR numbers, commit hashes, paper sections, upstream issue links — the audit trail for this record. Record-keeping: not served."
     }
   },
   "additionalProperties": true

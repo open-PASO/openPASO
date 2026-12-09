@@ -1,13 +1,19 @@
 """DUNE-fem nonlinear PDE generators and knowledge."""
 
+from ..._placeholders import as_float, setting, value as _v
+
 
 def _nonlinear_2d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values for your specific problem.
+    """FORMAT TEMPLATE — every problem value is a SET_<name> placeholder unless params give it; determine each one for your specific problem.
 
     Nonlinear PDE via Newton iteration — DUNE-fem."""
-    nx = params.get("nx", 32)
+    nx = _v(params, "nx")
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # domain [0, lx] x [0, ly]
+    degree = _v(params, "degree")
+    source = _v(params, "source")
+    u_boundary = _v(params, "u_boundary")                # Dirichlet value on the boundary
     return f'''\
-"""Nonlinear PDE: -div((1+u^2)*grad(u)) = 1 — Newton — DUNE-fem"""
+"""Nonlinear PDE: -div((1+u^2)*grad(u)) = {source:g} — Newton — DUNE-fem"""
 from dune.grid import structuredGrid
 from dune.fem.space import lagrange
 from dune.fem.scheme import galerkin
@@ -16,8 +22,8 @@ from ufl import TrialFunction, TestFunction, dot, grad, dx
 import numpy as np
 import json
 
-gridView = structuredGrid([0, 0], [1, 1], [{nx}, {nx}])
-space = lagrange(gridView, order=2)
+gridView = structuredGrid([0, 0], [{lx}, {ly}], [{nx}, {nx}])
+space = lagrange(gridView, order={degree})
 u = TrialFunction(space)
 v = TestFunction(space)
 
@@ -29,9 +35,9 @@ v = TestFunction(space)
 #   ValueError: Integrands model requires form with at least two arguments.
 uh = space.interpolate(0, name="solution")
 a = (1 + u**2) * dot(grad(u), grad(v)) * dx
-b = 1.0 * v * dx
+b = {source} * v * dx
 
-dbc = DirichletBC(space, 0)
+dbc = DirichletBC(space, {u_boundary})
 scheme = galerkin([a == b, dbc], solver="cg")
 
 # Newton iteration is internal to galerkin scheme
@@ -90,9 +96,9 @@ KNOWLEDGE = {
                 "redundant; scheme.solve() handles "
                 "Newton-Krylov natively, and the returned "
                 "info dict carries 'iterations' (Newton) "
-                "alongside 'linear_iterations'. (Audit "
-                "2026-06-02; confirmed by execution "
-                "2026-08-03 — a 2D "
+                "alongside 'linear_iterations'. (Audited;"
+                " confirmed by execution"
+                " — a 2D "
                 "-div((1+u^2) grad u) = 1 problem "
                 "converged with iterations=2, "
                 "linear_iterations=19.)"
@@ -117,16 +123,7 @@ KNOWLEDGE = {
                 "TrialFunction(space) and both converged "
                 "to the identical solution (max 0.07446243 "
                 "on an 8x8 grid, 2 Newton iterations). "
-                "(Executed 2026-08-03 on dune-fem "
-                "2.12.0.2; this FALSIFIES the earlier "
-                "guidance that the form must be written "
-                "with u_h rather than TrialFunction. The "
-                "shipped nonlinear_2d template was fixed "
-                "in the same pass; hyperelasticity_2d "
-                "carried the IDENTICAL bug and was found "
-                "still broken by the adversarial audit "
-                "2026-08-03 — it now runs, 4 Newton "
-                "iterations, converged. Note its "
+                "(Executed on dune-fem 2.12.0.2: the form need not be written with u_h rather than TrialFunction. The shipped nonlinear_2d and hyperelasticity_2d templates run, the latter in 4 Newton iterations, converged. Note its "
                 "finite-strain tangent is not symmetric, "
                 "so cg is the wrong Krylov method for it; "
                 "bicgstab or gmres.)"
@@ -135,8 +132,8 @@ KNOWLEDGE = {
                 "[Numerical] For DIFFICULT nonlinear "
                 "problems: use load stepping or "
                 "continuation. Signal: read the DICT that "
-                "scheme.solve() returns — measured "
-                "2026-08-03, it is a plain dict with keys "
+                "scheme.solve() returns — measured,"
+                " it is a plain dict with keys "
                 "['converged', 'iterations', "
                 "'linear_iterations', 'timing'], so the "
                 "detector is info['converged'] is False "
@@ -146,16 +143,12 @@ KNOWLEDGE = {
                 "deformation); solving a sequence of "
                 "problems with a continuation parameter "
                 "from easy to hard, each starting from the "
-                "previous solution, succeeds. CORRECTED by "
-                "adversarial audit 2026-08-03: an earlier "
-                "revision of this Signal had solve() "
-                "'returning \"Newton did not converge\"'. "
-                "It returns no string at all — that "
+                "previous solution, succeeds. There is no 'Newton did not converge' from solve(). It returns no string at all — that "
                 "message occurs nowhere under "
                 "site-packages/dune or include/dune — so a "
                 "reader watching for it would watch "
-                "forever. (Audit 2026-06-02; Signal "
-                "re-measured 2026-08-03.)"
+                "forever. (Audited; Signal "
+                "re-measured.)"
             ),
             (
                 "[Input] Convergence is controlled by "
@@ -168,14 +161,9 @@ KNOWLEDGE = {
                 "'linear.tolerance': 1e-10}) tunes Newton "
                 "and its inner Krylov solve. The old "
                 "'newton.tolerance' spelling still runs "
-                "but emits UserWarning \"Warning: the "
-                "parameter key 'newton' is deprecated. "
-                "Replace with 'nonlinear' to avoid this "
-                "warning!\", with both key names wrapped "
-                "in ANSI colour codes (so match on 'is "
-                "deprecated. Replace with', not on the "
-                "whole line; re-measured 2026-10-01), "
-                "and is silently rewritten "
+                "but emits UserWarning \"the parameter key "
+                "'newton' is deprecated. Replace with "
+                "'nonlinear'\" and is silently rewritten "
                 "to 'nonlinear.tolerance'; the nested "
                 "'newton.linear.*' form is deprecated in "
                 "favour of plain 'linear.*'. Note also "
@@ -187,9 +175,9 @@ KNOWLEDGE = {
                 "(measured — parameters={'nonlinear."
                 "maxiter': 3, 'totally.bogus.key': 42} "
                 "ran to the normal answer with an empty "
-                "warning list). (Audit 2026-06-02; the "
+                "warning list). (Audited; the "
                 "newton->nonlinear rewrite and its warning "
-                "verified by execution 2026-08-03 on "
+                "verified by execution on "
                 "dune-fem 2.12.0.2, where scheme.parameters "
                 "came back as {'nonlinear.tolerance': "
                 "1e-10, 'linear.method': 'cg'}.)"

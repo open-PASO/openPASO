@@ -184,8 +184,7 @@ class XFEMFluidGenerator(BaseGenerator):
                     '4C_fem_discretization.hpp:1849 -- rendered as Cannot find '
                     'state dispnp in discretization fluid, a missing-state message that '
                     'names neither XFEM nor ALE. Keep NA: Euler; do not expect a '
-                    'warning about a leftover ALE DYNAMIC block. (Audit 2026-06-02; '
-                    'corrected by execution 2026-08-06.)'
+                    'warning about a leftover ALE DYNAMIC block. (Verified by execution.)'
                 ),
                 (
                     '[Numerical] Ghost-penalty stabilisation matters for cut '
@@ -198,7 +197,7 @@ class XFEMFluidGenerator(BaseGenerator):
                     "UMFPACK is untroubled. There is no 'Belos: condition number' "
                     "or 'solver diverged after 0 iterations' message in 4C. Detect "
                     'this by comparing against a reference, not by watching the '
-                    'solver. (Audit 2026-06-02; corrected by execution 2026-08-06.)'
+                    'solver. (Verified by execution.)'
                 ),
                 (
                     '[Input] The interface must be described by a level-set field '
@@ -209,7 +208,7 @@ class XFEMFluidGenerator(BaseGenerator):
                     '4C_cut_cutwizard.cpp, before any time step completes, so no '
                     'result test is reached and there is no non-enriched answer to '
                     'compare with. 4C prints no count of enriched elements at any '
-                    'point. (Audit 2026-06-02; corrected by execution 2026-08-06.)'
+                    'point. (Verified by execution.)'
                 ),
                 (
                     '[Input] Two-phase level-set XFEM is not configured through a '
@@ -222,8 +221,7 @@ class XFEMFluidGenerator(BaseGenerator):
                     "with 'wrong number of nodes' from 4C_fem_general_element.cpp; "
                     'the only upstream decks that mention the condition leave it as '
                     'an empty list. Treat two-phase XFEM as unavailable rather than '
-                    'mis-specified. (Audit 2026-06-02; corrected by execution '
-                    '2026-08-06.)'
+                    'mis-specified. (Verified by execution.)'
                 ),
                 (
                     '[Numerical] Cut elements need a special integration rule, '
@@ -235,8 +233,7 @@ class XFEMFluidGenerator(BaseGenerator):
                     'with the MPI runtime\'s signal block naming a segmentation '
                     'fault, signal 11, and no 4C-level '
                     'diagnostic at all. If a cut run dies without a PROC 0 ERROR '
-                    'block, check this key first. (Audit 2026-06-02; corrected by '
-                    'execution 2026-08-06.)'
+                    'block, check this key first. (Verified by execution.)'
                 ),
                 (
                     '[Numerical] The Nitsche penalty knob is NIT_STAB_FAC in XFLUID '
@@ -249,7 +246,7 @@ class XFEMFluidGenerator(BaseGenerator):
                     'Mis-setting the real key gives wrong results rather than a '
                     'solver stall, and on problems the space reproduces exactly it '
                     "changes nothing, because Nitsche's method is consistent. "
-                    '(Audit 2026-06-02; corrected by execution 2026-08-06.)'
+                    '(Verified by execution.)'
                 ),
                 (
                     '[Output] An XFEM fluid writes NO VTU files, per sub-domain or '
@@ -260,7 +257,7 @@ class XFEMFluidGenerator(BaseGenerator):
                     'mentions that the requested output was skipped. Read XFEM '
                     'results from the legacy Ensight .result file, or set '
                     'OUTPUT_GMSH with GMSH_SOL_OUT and read the Gmsh .pos files. '
-                    '(Audit 2026-06-02; corrected by execution 2026-08-06.)'
+                    '(Verified by execution.)'
                 ),
             ],
             "typical_experiments": [
@@ -351,6 +348,8 @@ class XFEMFluidGenerator(BaseGenerator):
             # == Fluid dynamics =================================================
             FLUID DYNAMIC:
               TIMEINTEGR: "Np_Gen_Alpha"
+              INITIALFIELD: "field_by_function"
+              STARTFUNCNO: <fluid_initial_function_id>
               TIMESTEP: <fluid_timestep>
               NUMSTEP: <fluid_num_steps>
               MAXTIME: <fluid_max_time>
@@ -422,12 +421,12 @@ class XFEMFluidGenerator(BaseGenerator):
                 ONOFF: [1, 1, 1, 0]
                 VAL: [<inlet_velocity_x>, <inlet_velocity_y>, <inlet_velocity_z>, 0.0]
                 FUNCT: [<inlet_ramp_function>, 0, 0, 0]
-              # Fluid: no-slip walls
+              # Fluid: walls (their velocity prescribed)
               - E: <wall_node_set_id>
                 ENTITY_TYPE: "node_set_id"
                 NUMDOF: 4
                 ONOFF: [1, 1, 1, 0]
-                VAL: [0.0, 0.0, 0.0, 0.0]
+                VAL: [<wall_velocity_x>, <wall_velocity_y>, <wall_velocity_z>, 0.0]
                 FUNCT: [0, 0, 0, 0]
 
             # Inlet ramp function
@@ -499,106 +498,3 @@ class XFEMFluidGenerator(BaseGenerator):
 
     # -- Validation --------------------------------------------------------
 
-    def validate_parameters(self, params: dict[str, Any]) -> list[str]:
-        issues: list[str] = []
-
-        # Check fluid viscosity
-        viscosity = params.get("DYNVISCOSITY")
-        if viscosity is not None:
-            try:
-                mu = float(viscosity)
-                if mu <= 0:
-                    issues.append(
-                        f"DYNVISCOSITY must be > 0, got {mu}."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"DYNVISCOSITY must be a positive number, "
-                    f"got {viscosity!r}."
-                )
-
-        # Check fluid density
-        density = params.get("DENSITY")
-        if density is not None:
-            try:
-                rho = float(density)
-                if rho <= 0:
-                    issues.append(
-                        f"DENSITY must be > 0, got {rho}."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"DENSITY must be a positive number, got {density!r}."
-                )
-
-        # Reject the fabricated Nitsche key outright: 4C has no such
-        # parameter and would abort with "Could not match this input".
-        if params.get("NITSCHE_PENALTY_PARAMETER") is not None:
-            issues.append(
-                "NITSCHE_PENALTY_PARAMETER does not exist in 4C.  The "
-                "Nitsche penalty factor is NIT_STAB_FAC (default 35) in "
-                "XFLUID DYNAMIC/STABILIZATION, with NIT_STAB_FAC_TANG for "
-                "the tangential term."
-            )
-
-        # Check Nitsche penalty factor (the real key)
-        for key in ("NIT_STAB_FAC", "NIT_STAB_FAC_TANG"):
-            nitsche = params.get(key)
-            if nitsche is None:
-                continue
-            try:
-                n = float(nitsche)
-                if n <= 0:
-                    issues.append(f"{key} must be > 0, got {n}.")
-            except (TypeError, ValueError):
-                issues.append(
-                    f"{key} must be a positive number, got {nitsche!r}."
-                )
-
-        # Check ghost penalty factor
-        gpf = params.get("GHOST_PENALTY_FAC")
-        if gpf is not None:
-            try:
-                g = float(gpf)
-                if g <= 0:
-                    issues.append(
-                        f"GHOST_PENALTY_FAC must be > 0, got {g}."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"GHOST_PENALTY_FAC must be a positive number, "
-                    f"got {gpf!r}."
-                )
-
-        # Check coupling method against 4C's actual enum
-        coupling = params.get("COUPLING_METHOD")
-        if coupling is not None and coupling not in (
-            "Nitsche", "Hybrid_LM_Cauchy_stress", "Hybrid_LM_viscous_stress",
-        ):
-            issues.append(
-                f"COUPLING_METHOD must be one of 'Nitsche', "
-                f"'Hybrid_LM_Cauchy_stress', 'Hybrid_LM_viscous_stress', "
-                f"got {coupling!r}.  ('penalty' is not a 4C value.)"
-            )
-
-        # Check cut integration scheme
-        for key in ("VOLUME_GAUSS_POINTS_BY", "BOUNDARY_GAUSS_POINTS_BY"):
-            scheme = params.get(key)
-            if scheme is None:
-                continue
-            if scheme not in ("Tessellation", "DirectDivergence", "MomentFitting"):
-                issues.append(
-                    f"{key} must be one of 'Tessellation', "
-                    f"'DirectDivergence', 'MomentFitting', got {scheme!r}.  "
-                    f"It belongs in XFEM GENERAL, not in any XFLUID DYNAMIC "
-                    f"section."
-                )
-            elif scheme == "MomentFitting":
-                issues.append(
-                    f"{key}: 'MomentFitting' terminates 4C with SIGSEGV "
-                    f"inside Core::FE::GaussPointsComposite::num_points and "
-                    f"prints no diagnostic.  Use 'Tessellation' or "
-                    f"'DirectDivergence'."
-                )
-
-        return issues

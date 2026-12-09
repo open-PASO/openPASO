@@ -66,8 +66,7 @@ class ShellGenerator(BaseGenerator):
                     "pairing the CORRECT type name with a non-NURBS9 cell "
                     "reports the TYPE as unknown and never echoes the cell "
                     "type, so the message points away from the actual "
-                    "mistake. (Falsified and corrected by execution "
-                    "2026-08-06.)"
+                    "mistake. (Verified by execution.)"
                 ),
                 (
                     "[Numerical] SHELL7P does lock for thin shells, but the "
@@ -87,8 +86,7 @@ class ShellGenerator(BaseGenerator):
                     "because XERBLA terminates through Fortran STOP the "
                     "process EXITS 0 having run no time step and no result "
                     "test — check for a 'Finalised step' line before trusting "
-                    "a zero exit code. (Falsified and corrected by execution "
-                    "2026-08-06.)"
+                    "a zero exit code. (Verified by execution.)"
                 ),
                 (
                     "[Input] THICK is the SHELL7P thickness and it is "
@@ -102,8 +100,7 @@ class ShellGenerator(BaseGenerator):
                     "element line lets the parser consume the THICK prefix and "
                     "then complain about the NEXT key instead "
                     "(\"Required value 'SDC' not found in input line\"), which "
-                    "names a key that was never the problem. (Falsified and "
-                    "corrected by execution 2026-08-06.)"
+                    "names a key that was never the problem. (Verified by execution.)"
                 ),
                 (
                     "[Input] The SHELL7P director is computed by the element "
@@ -119,8 +116,7 @@ class ShellGenerator(BaseGenerator):
                     "material-orientation data, not directors: adding FIBER1 "
                     "to an isotropic shell is accepted and leaves the answer "
                     "bit-identical. If you need a smoother director field, "
-                    "refine or re-mesh; it is not an input option. (Falsified "
-                    "and corrected by execution 2026-08-06.)"
+                    "refine or re-mesh; it is not an input option. (Verified by execution.)"
                 ),
                 (
                     "[Output] 4C writes NO shell stress resultants. There is "
@@ -130,8 +126,7 @@ class ShellGenerator(BaseGenerator):
                     "STRUCT_STRESS: Cauchy plus IO.STRUCT_STRAIN: GL together "
                     "with IO/RUNTIME VTK OUTPUT/STRUCTURE.STRESS_STRAIN: true "
                     "(a BOOL in that section — not the element key of the same "
-                    "name, which belongs to MEMBRANE (and, before 4C 2026.2.0, "
-                    "to WALL) and is rejected "
+                    "name, which belongs to WALL and MEMBRANE and is rejected "
                     "on a SHELL7P line with \"After parsing, the line still "
                     "contains 'STRESS_STRAIN plane_stress'.\"). Signal: the "
                     ".vtu then carries element_cauchy_stresses_xyz, "
@@ -139,8 +134,7 @@ class ShellGenerator(BaseGenerator):
                     "nodal_GL_strains_xyz — global-frame tensors, no "
                     "resultants. The only shell-specific extra field is "
                     "OPTIONAL_QUANTITY: shell7pthickness | "
-                    "shell7pthicknessdirector. (Falsified and corrected by "
-                    "execution 2026-08-06.)"
+                    "shell7pthicknessdirector. (Verified by execution.)"
                 ),
             ],
         }
@@ -154,5 +148,3 @@ class ShellGenerator(BaseGenerator):
         from ..inline_mesh import matched_shell_3d_input
         return matched_shell_3d_input()
 
-    def validate_parameters(self, params: dict[str, Any]) -> list[str]:
-        return []

@@ -20,6 +20,9 @@ import functools
 import re
 from pathlib import Path
 
+# the mend of NGSolve's SumMatrix pitfall, one text (backends/ngsolve/generators/heat.py), for _NGSOLVE_SUM_INVERSE_FIX
+from backends.ngsolve.generators.heat import SUMMED_MATRIX_OPERATOR as _NGSOLVE_SUMMED_MATRIX_OPERATOR
+
 # ── facts shared by the write-time traps and the run-time table ───────────
 # Each measured on this install (scikit-fem 12.0.1, dolfinx 0.10.0): the wrong call raised the
 # quoted error and the named call ran. The scripts of one coupled round died on every one of them.
@@ -178,12 +181,69 @@ _NGSOLVE_REBOUND_FIX = (
     "the name was rebound after u, v = fes.TnT() -- a Python loop over mesh.vertices whose variable is "
     "named v (or u), or v = mesh.vertices[i], leaves the name holding a vertex once it ends. Give the "
     "vertex its own name (for vert in mesh.vertices) and keep u, v for the TnT pair")
+# A NODE GIVEN TO A RANGE OF NODES, measured on this install (NGSolve 6.2.2604): an element's .vertices, .edges and
+# .faces hold NodeIds, printed V<n>, E<n>, F<n> (C<n> a cell) as a MeshNode is printed; mesh.vertices[node] (and
+# mesh.edges, mesh.faces, mesh.facets, mesh.nodes(<type>)) raises "__getitem__(): incompatible function arguments" with
+# the one overload (self: ngsolve.comp.MeshNodeRange, arg0: SupportsInt) and "Invoked with: <ngsolve.comp.MeshNodeRange
+# object at 0x...>, V0", for a NodeId and for a MeshNode alike. mesh[node] is the MeshNode, mesh[node].point a vertex's
+# coordinates (an edge's raises "point only available for vertex nodes"), mesh[node].vertices an edge's or a face's
+# vertices, and node.nr the number the range takes: the calls the served NGSolve contract makes (lagrange_nodes,
+# own_cells in data/coupling_participants/participant_ngsolve.py). Development round 24 (two NGSolve runs of the
+# 122B): three such errors were answered with _NGSOLVE_REBOUND_FIX, and one run renamed its variable as it said and
+# met the same error; four more (an edge range given E2) were not answered at all.
+# the mend of a NodeId taken for a MeshNode, one text for _NGSOLVE_NODE_INDEX_FIX and _NGSOLVE_NODEID_FIX
+_NGSOLVE_NODEID_MEND = ("mesh[node] is its MeshNode -- mesh[node].point a vertex's coordinates, mesh[node].vertices an "
+                        "edge's or a face's vertices -- and node.nr its number")
+_NGSOLVE_NODE_INDEX_FIX = (
+    "mesh.vertices, mesh.edges and mesh.faces are indexed by a node's NUMBER, and this range was given a node itself "
+    "(V<number>, E<number>, F<number>: the NodeIds an element's .vertices, .edges and .faces hold, printed as a "
+    "MeshNode is): " + _NGSOLVE_NODEID_MEND + ", the index the range takes")
+# A NodeId ASKED FOR WHAT ITS MeshNode HOLDS, measured on this install (NGSolve 6.2.2604): a NodeId's public attributes
+# are nr and type, a MeshNode's edges, elements, faces, nr, point, type and vertices; node.point, edge.vertices and
+# node.edges on an element's NodeIds raise "AttributeError: 'ngsolve.comp.NodeId' object has no attribute '<name>'",
+# and mesh[node] answers each. Development rounds 24 and 25: three runs of the 122B asked an element's NodeId for its
+# point (round 24 seed 1 after the range's error, seed 2; round 25 seed 5 through the shell) and no reply named the mend.
+_NGSOLVE_NODEID_FIX = (
+    "a NodeId (V<number>, E<number>, F<number>: what an element's .vertices, .edges and .faces hold, printed as a "
+    "MeshNode is) carries its type and its number only (.type, .nr): " + _NGSOLVE_NODEID_MEND)
 _NGSOLVE_DIMS_FIX = (
     "CoefficientFunction reads a Python LIST as ONE number, its first entry: CoefficientFunction([[kxx, "
     "kxy], [kyx, kyy]]) has no dims and the value kxx, and the same list with dims=(2, 2) raises this. A "
     "2x2 matrix is a TUPLE of its four entries, row by row, with dims: CoefficientFunction((kxx, kxy, "
     "kyx, kyy), dims=(2, 2)) -- the form the served NGSolve contract builds from config.json's k -- and "
     "K * grad(u) * grad(v) * dx then assembles (K grad u) . grad v")
+# A VECTOR OF AN EXPRESSION'S VALUE, one text for the mend wherever it is said: NGSolve's deciding fact 8, which
+# prepare_simulation serves (consolidated._DECIDING_FACTS, measured there), and the answer to a run that used an
+# expression of vectors as a vector (_NGSOLVE_EXPRESSION_FIX).
+_NGSOLVE_EXPRESSION_VALUE = ("a vector of the expression's value is r = gfu.vec.CreateVector() then r.data = "
+                             "<expression>, or BaseVector(<expression>)")
+# AN EXPRESSION OF VECTORS USED AS A VECTOR, measured on this install (NGSolve 6.2.2604, H1(order=2) on the unit square,
+# e = f.vec - a.mat * gfu.vec): e, a.mat * gfu.vec and 2.0 * gfu.vec are ngsolve.la.DynamicVectorExpression, and
+# len(e), e[0], e * e, iterating e, e.FV(), e.NumPy(), e.data and float(e) raise a TypeError or an AttributeError that
+# names 'ngsolve.la.DynamicVectorExpression'; np.array(e) is a 0-d object array (len() of it raises "len() of unsized
+# object", a product of two the same TypeError); r = gfu.vec.CreateVector() with r.data = e, and BaseVector(e), hold
+# the value, whose numbers r.FV().NumPy() and np.array(r) give. Development round 24:
+# seven failed runs of three NGSolve runs of the 122B printed one of these and no reply named the mend; round 25's
+# runs printed them again, through run_simulation and through the shell.
+_NGSOLVE_EXPRESSION_FIX = (
+    "arithmetic on vectors (f.vec - a.mat * gfu.vec, 2.0 * gfu.vec) gives an expression of vectors, not a vector, with "
+    "no entries to index, count, iterate or multiply; " + _NGSOLVE_EXPRESSION_VALUE + ", whose numbers are "
+    "r.FV().NumPy() or np.array(r) (np.array of the expression itself is a 0-d array holding it)")
+# A VECTOR MULTIPLIED BY None, measured on this install (NGSolve 6.2.2604): None * vec builds a DynamicVectorExpression
+# without an error, and its assignment, x.data = None * vec, raises "NgException: DynamicBaseScalVec AssignTo not
+# available" (a string or a list as the factor raises a TypeError at the product instead). The None comes from the
+# Inverse(...) of a sum of assembled matrices: a.mat + b.mat is a SumMatrix, whose Inverse prints "BaseMatrix::
+# InverseMatrix not available" and returns None, on an H1 space and on a Taylor-Hood product space alike; there the
+# pitfall's mend, M = a.mat.CreateMatrix(); M.AsVector().data = a.mat.AsVector() + b.mat.AsVector(), inverts, and its
+# solution equals that of one BilinearForm holding both forms. Development rounds 24 and 25: nine failed runs of three
+# NGSolve runs of the 122B printed it (one run six times in a row), each from the Inverse of a.mat + b.mat, and no reply
+# said why; the SumMatrix pitfall of NGSolve's heat knowledge states the cause and this mend.
+_NGSOLVE_SUM_INVERSE_FIX = (
+    "a vector multiplied by None fails only where the product is assigned, with this message, and None is what the "
+    "Inverse(...) of a sum of assembled matrices returns: m.mat + dt*a.mat is a SumMatrix, whose Inverse prints "
+    "'BaseMatrix::InverseMatrix not available'. Build the operator as " + _NGSOLVE_SUMMED_MATRIX_OPERATOR
+    + ", one matrix (measured also for two forms of one product space: the same solution as one BilinearForm "
+    "holding both)")
 
 # A NAME BOUND ONCE AND USED LATER, and nothing in between that binds it again: an assignment to it,
 # or a def/for/with line that names it. Used by the traps that follow a value from the call that made
@@ -213,27 +273,21 @@ _TRAPS: tuple[tuple[str, str, str, str], ...] = (
      "facet tags come from the lowercase FUNCTION in the mesh module: "
      "dolfinx.mesh.meshtags(mesh, mesh.topology.dim - 1, indices, values)"),
     ("fenics", r"dolfinx\.nls\.NewtonSolver|from\s+dolfinx\.nls\s+import\s+NewtonSolver",
-     "ImportError: cannot import name 'NewtonSolver' from 'dolfinx.nls' (the attribute "
-     "form: AttributeError: module 'dolfinx.nls' has no attribute 'NewtonSolver')",
-     "on dolfinx 0.10 use dolfinx.fem.petsc.NonlinearProblem(F, u, bcs=[...], "
-     "petsc_options_prefix='nl_').solve() (PETSc SNES); dolfinx.nls.petsc.NewtonSolver "
-     "still exists but is deprecated (the DeprecationWarning is hidden by default) and "
-     "takes a dolfinx.fem.petsc.NewtonSolverNonlinearProblem -- handed a NonlinearProblem "
-     "it raises AttributeError: 'NonlinearProblem' object has no attribute 'a'"),
+     "ImportError: cannot import name 'NewtonSolver' from 'dolfinx.nls'",
+     "the Newton solver is in the petsc submodule: `import dolfinx.nls.petsc` "
+     "then dolfinx.nls.petsc.NewtonSolver"),
     ("fenics", r"\b(?:conditional|lt|gt|le|ge)\s*\([^\n]*?\)\s*[|&]",
      "TypeError: unsupported operand type(s) for |: 'Conditional' and 'Conditional'",
      "UFL conditions combine with Or(a, b) and And(a, b) from ufl, not with "
      "Python's | and &. The error names the operator and not the fix, so it "
-     "reads as a backend fault -- one recorded run called it a segfault and "
-     "abandoned the backend with Or already on its own import line"),
+     "reads as a backend fault -- a run called it a segfault and abandoned the backend with Or already on its own import line"),
     ("dune", r"\b(?:conditional|lt|gt|le|ge)\s*\([^\n]*?\)\s*[|&]",
      "TypeError: unsupported operand type(s) for |: 'Conditional' and 'Conditional'",
      "UFL conditions combine with Or(a, b) and And(a, b) from ufl, not with "
      "Python's | and &. The error names the operator and not the fix, so it "
-     "reads as a backend fault -- one recorded run called it a segfault and "
-     "abandoned the backend with Or already on its own import line"),
+     "reads as a backend fault -- a run called it a segfault and abandoned the backend with Or already on its own import line"),
     ("fenics", r"\bufl\.Eq\s*\(",
-     "AttributeError: module 'ufl' has no attribute 'Eq'",
+     "ImportError: cannot import name 'Eq' from 'ufl'",
      "a variational equation is written with the operator, `a == L`; ufl.eq is "
      "a BOOLEAN comparison for conditionals and is not it"),
     ("skfem", r"\.ndof\b",
@@ -322,7 +376,7 @@ _TRAPS: tuple[tuple[str, str, str, str], ...] = (
      "TypeError: unsupported operand type(s) for *: 'int' and 'property'", _SKFEM_ELEMENT_FIX),
     # ── NGSolve ───────────────────────────────────────────────────────────
     ("ngsolve", r"\.AddVertex\s*\(",
-     "AttributeError: 'netgen.libngpy._geom2d.SplineGeometry' object has no attribute 'AddVertex'",
+     "AttributeError: 'SplineGeometry' object has no attribute 'AddVertex'",
      "a rectangle is geo.AddRectangle((X0, Y0), (X1, Y1), bcs=(bottom, right, top, left)); "
      "single points are AddPoint(x, y) / AppendPoint(x, y), with SEPARATE coordinates"),
     ("ngsolve", r"from\s+ngsolve\s+import\s*\([^)]*\b(?:CG|GMRes|MinRes)\b|from\s+ngsolve\s+import[^\n(]*\b(?:CG|GMRes|MinRes)\b",
@@ -330,13 +384,13 @@ _TRAPS: tuple[tuple[str, str, str, str], ...] = (
      "the Krylov solvers live in ngsolve.solvers (CG, GMRes, MinRes): "
      "`from ngsolve.solvers import CG` (measured on this install)"),
     ("ngsolve", r"\.AddRect\s*\(",
-     "AttributeError: 'netgen.libngpy._geom2d.SplineGeometry' object has no attribute 'AddRect'",
+     "AttributeError: 'SplineGeometry' object has no attribute 'AddRect'",
      "the call is AddRectangle, spelled in full"),
     ("ngsolve", r"\.Faces\s*\(\s*\)|\.Vertices\s*\(\s*\)|\.Edges\s*\(\s*\)",
-     "AttributeError: 'ngsolve.comp.Mesh' object has no attribute 'Faces' (or 'Vertices', 'Edges')",
+     "AttributeError: 'Mesh' object has no attribute 'Faces' (or 'Vertices')",
      "the mesh iterators are LOWERCASE properties: mesh.vertices, mesh.faces, mesh.edges"),
     ("ngsolve", r"\bfes\.Dofs\s*\(",
-     "AttributeError: 'ngsolve.comp.H1' object has no attribute 'Dofs'",
+     "AttributeError: 'H1' object has no attribute 'Dofs'",
      "a vertex's dof is fes.GetDofNrs(NodeId(VERTEX, vert.nr))[0]; the free set is fes.FreeDofs()"),
     ("ngsolve", r"\.vertexnr\b|NodeId\([^)]*\)\.index\b|\bv\.index\b",
      "AttributeError: the node object has no 'vertexnr' / 'index'",
@@ -389,10 +443,11 @@ _TRAPS: tuple[tuple[str, str, str, str], ...] = (
      "TypeError: __getitem__(): incompatible function arguments (a BitArray is not an index)",
      "take numbers out with v.FV().NumPy() or np.array(v), and assign through v.data"),
     ("ngsolve", r"CoefficientFunction\s*\(\s*(lambda|[A-Z_]+SRC)|(?<![A-Za-z_])CF\s*\(\s*lambda",
-     "ValueError: Cannot make CoefficientFunction from <function ...> of type <class 'function'> "
-     "(a Python function is not a CoefficientFunction)",
-     "sample the function at the vertices into a P1 GridFunction and integrate that; a GridFunction "
-     "IS a CoefficientFunction"),
+     "TypeError: incompatible constructor arguments (a Python function is not a CoefficientFunction)",
+     "a datum's function the served contract reads from config.json (F_SRC, B_SRC) is CALLED on NGSolve's own x, y: "
+     "F_SRC(x, y) is its CoefficientFunction; a function of your own known only at points is sampled at the space's "
+     "nodes into a GridFunction of its order (the served contract: lagrange_nodes / from_values); a GridFunction IS "
+     "a CoefficientFunction"),
     # A MATRIX WRITTEN AS A PYTHON LIST. Measured on this install: CoefficientFunction([[a, b], [c, d]])
     # has no dims and the value a, and every form built on it runs; the same list with dims=(2, 2)
     # raises. A hand-written side solved with the scalar first entry of its conductivity that way.
@@ -484,7 +539,8 @@ _TRAPS: tuple[tuple[str, str, str, str], ...] = (
     # ── Kratos ────────────────────────────────────────────────────────────
     ("kratos", r"LaplacianElement2D4N",
      "Error: The Element \"LaplacianElement2D4N\" is not registered!",
-     "2-D conduction is P1 TRIANGLES: LaplacianElement2D3N (3-D is LaplacianElement3D4N)"),
+     "the 2-D conduction elements are LaplacianElement2D3N (P1 triangles) and LaplacianElement2D9N (Q2 "
+     "quadrilaterals); 3-D: LaplacianElement3D4N, 3D8N, 3D27N"),
 )
 
 _IMPORT_MARKERS = {
@@ -583,13 +639,20 @@ _OTHER_SIDE = {"dirichlet": "neumann", "neumann": "dirichlet"}
 
 def _side_test(test) -> tuple:
     """(side, plain) for an `if` test that picks one side: `SIDE == "x"`, alone (plain: its else
-    is the other side) or as the first operand of an `and`; ('', False) for any other test."""
+    is the other side) or as an operand of an `and` (`if COUPLED and SIDE == "x":` is that side within
+    COUPLED's branch: its else is not the other side); ('', False) for any other test."""
     import ast
-    t = test.values[0] if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And) else test
-    if (isinstance(t, ast.Compare) and isinstance(t.left, ast.Name) and t.left.id == "SIDE"
-            and len(t.ops) == 1 and isinstance(t.ops[0], ast.Eq) and isinstance(t.comparators[0], ast.Constant)
-            and t.comparators[0].value in _OTHER_SIDE):
-        return t.comparators[0].value, t is test
+
+    def picks(t):
+        return (isinstance(t, ast.Compare) and isinstance(t.left, ast.Name) and t.left.id == "SIDE"
+                and len(t.ops) == 1 and isinstance(t.ops[0], ast.Eq) and isinstance(t.comparators[0], ast.Constant)
+                and t.comparators[0].value in _OTHER_SIDE)
+    if picks(test):
+        return test.comparators[0].value, True
+    if isinstance(test, ast.BoolOp) and isinstance(test.op, ast.And):
+        hit = [t for t in test.values if picks(t)]
+        if len(hit) == 1:
+            return hit[0].comparators[0].value, False
     return "", False
 
 
@@ -678,6 +741,176 @@ def undefined_names(text: str) -> list:
             f"NameError/UnboundLocalError there. The served contract lists the names its surviving "
             f"lines need; every one of them has to come out of your solve."
             for n, ln in sorted(missing.items(), key=lambda kv: kv[1])]
+
+
+# THE NAMES A STAR IMPORT BINDS THAT A FORM READS (L1, development round 3, 18 Nov 2026): `from ngsolve import *` binds
+# x, y and z to the coordinate CoefficientFunctions (measured on this install: CoefficientFunction each)
+_STAR_COORDINATES = {"ngsolve": ("x", "y", "z")}
+# what builds a CoefficientFunction or a form from its arguments, and the measures a form's integrand carries
+_CF_BUILDERS = frozenset({"CoefficientFunction", "CF", "Integrate", "Set", "IfPos"})
+_FORM_MEASURES = frozenset({"dx", "ds"})
+
+
+_EVAL = "\0eval"                   # a use found through eval of a text (coordinate_rebinding_findings)
+
+
+def _reads_module(e) -> bool:
+    """Whether the expression node `e` is an eval of a text with no namespace of its own -- eval(s), eval(s,
+    globals()), eval(s, vars()) -- which reads the module's names when it runs (L1)."""
+    import ast
+    if not (isinstance(e, ast.Call) and isinstance(e.func, ast.Name) and e.func.id == "eval"):
+        return False
+    if len(e.args) + len(e.keywords) == 1:
+        return True
+    ns = e.args[1] if len(e.args) >= 2 else next((k.value for k in e.keywords if k.arg == "globals"), None)
+    return (isinstance(ns, ast.Call) and isinstance(ns.func, ast.Name) and ns.func.id in ("globals", "vars")
+            and not ns.args)
+
+
+def coordinate_rebinding_findings(text: str) -> list:
+    """A NAME THE CODE'S STAR IMPORT BINDS, REBOUND BEFORE A FORM OR CoefficientFunction READS IT (L1, development
+    round 3, 18 Nov 2026), by Python's own name resolution: after `from ngsolve import *` the module-level names x, y, z
+    are ngsolve's coordinates; an assignment, a for loop's target, an unpacking, a with-target or a walrus at module
+    level (function and class bodies, and comprehensions, keep their own names) that names one of them rebinds it, and
+    from there on a CoefficientFunction, an Integrate/Set/IfPos, or a form's integrand (an expression with dx or ds)
+    built from it -- directly, through a name assigned from it after the rebinding, or through eval of a text with no
+    namespace of its own (eval(s), eval(s, globals()), eval(s, vars())), which reads the module's names, these among
+    them, when it runs -- is built from that value, a constant. Measured: a probe reader's
+    `x, y, w = float(parts[0]), ...` before the source made the source one value
+    and the velocity zero (an NGSolve run; with the loop names alone changed its files equalled a correct run's), and
+    on this install a source that integrates to 0.8333 over the unit square integrated to 0.5 after a loop that named
+    x and y; and a weights writer's module-level `for (x, y), w in zip(...)` before CoefficientFunction(eval(source))
+    made the source a constant and the velocity zero (with the loop's names changed alone, its files equalled a correct
+    run's to 1e-15). Reports the first such use per name; [] where the file binds no such name or does not parse."""
+    import ast
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return []
+    star = [(n.lineno, _STAR_COORDINATES[n.module.split(".")[0]]) for n in tree.body
+            if isinstance(n, ast.ImportFrom) and n.module and n.module.split(".")[0] in _STAR_COORDINATES
+            and any(al.name == "*" for al in n.names)]
+    if not star:
+        return []
+    star_line, names = star[0]
+    lines = text.splitlines()
+
+    def module_level(stmts):
+        """Every statement executed at module level, in source order (compound statements' bodies included; function
+        and class bodies not)."""
+        for s in stmts:
+            yield s
+            if isinstance(s, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                continue
+            for field in ("body", "orelse", "finalbody"):
+                yield from module_level(getattr(s, field, []) or [])
+            for h in getattr(s, "handlers", []) or []:
+                yield from module_level(h.body)
+
+    def stores(node):
+        """The names a statement binds at module level (not inside a comprehension or a lambda)."""
+        out = []
+        targets = []
+        if isinstance(node, ast.Assign):
+            targets = node.targets
+        elif isinstance(node, (ast.AugAssign, ast.AnnAssign)):
+            targets = [node.target]
+        elif isinstance(node, (ast.For, ast.AsyncFor)):
+            targets = [node.target]
+        elif isinstance(node, (ast.With, ast.AsyncWith)):
+            targets = [it.optional_vars for it in node.items if it.optional_vars is not None]
+        for tg in targets:
+            for sub in ast.walk(tg):
+                if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Store):
+                    out.append(sub.id)
+        return out
+
+    def own_expressions(node):
+        """The expressions a statement evaluates itself (its compound children are visited as statements)."""
+        if isinstance(node, (ast.For, ast.AsyncFor)):
+            return [node.iter]
+        if isinstance(node, (ast.While, ast.If)):
+            return [node.test]
+        if isinstance(node, (ast.With, ast.AsyncWith)):
+            return [it.context_expr for it in node.items]
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Try)):
+            return []
+        return [node]
+
+    def reads(expr, through_eval: bool = True):
+        """The names an expression reads, outside lambdas and comprehensions (their own scopes); `through_eval`: and
+        the coordinates an eval of a text with no namespace of its own reads when it runs (_reads_module)."""
+        got, stack = set(), [expr]
+        while stack:
+            e = stack.pop()
+            if isinstance(e, (ast.Lambda, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+                continue
+            if isinstance(e, ast.Name) and isinstance(e.ctx, ast.Load):
+                got.add(e.id)
+            if through_eval and _reads_module(e):
+                got.update(names)
+            stack.extend(ast.iter_child_nodes(e))
+        return got
+
+    def builds(expr):
+        """The sub-expressions of `expr` that build a CoefficientFunction or a form: a call of a builder, and an
+        expression that carries a form's measure."""
+        out = []
+        for e in ast.walk(expr):
+            if isinstance(e, ast.Call):
+                fn = e.func.id if isinstance(e.func, ast.Name) else (e.func.attr if isinstance(e.func, ast.Attribute)
+                                                                      else "")
+                if fn in _CF_BUILDERS:
+                    out.append(e)
+            elif isinstance(e, ast.BinOp) and (reads(e) & _FORM_MEASURES):
+                out.append(e)
+        return out
+
+    rebound: dict = {}                  # name -> the line that rebound it
+    tainted: dict = {}                  # a name assigned from a rebound value -> (the coordinate, its line)
+    found: dict = {}
+    for st in module_level(tree.body):
+        if st.lineno <= star_line:
+            continue
+        for ex in own_expressions(st):
+            for b in builds(ex):
+                got = reads(b)
+                for n in names:
+                    if n in rebound and n in got and n not in found:
+                        found[n] = (rebound[n], b.lineno, "" if n in reads(b, through_eval=False) else _EVAL)
+                for v, (n, _ln) in tainted.items():
+                    if v in got and n not in found:
+                        found[n] = (rebound[n], b.lineno, v)
+            if isinstance(st, (ast.Assign, ast.AugAssign, ast.AnnAssign)) and getattr(st, "value", None) is not None:
+                got = reads(st.value)
+                src = next((n for n in names if n in rebound and n in got), None) or next(
+                    (tainted[v][0] for v in got if v in tainted), None)
+                for tg in stores(st):
+                    if src is not None and tg not in names:
+                        tainted[tg] = (src, st.lineno)
+                    elif tg in tainted and src is None:
+                        tainted.pop(tg, None)
+        for n in stores(st):
+            if n in names:
+                rebound.setdefault(n, st.lineno)
+        if isinstance(st, ast.Expr) or isinstance(st, ast.Assign):
+            for sub in ast.walk(st):
+                if isinstance(sub, ast.NamedExpr) and sub.target.id in names:
+                    rebound.setdefault(sub.target.id, st.lineno)
+    out = []
+    for n, (at, used, via) in sorted(found.items(), key=lambda kv: kv[1][1]):
+        if used <= at:
+            continue
+        code = lines[at - 1].strip()[:80] if 0 < at <= len(lines) else ""
+        out.append(f"`{n}` is ngsolve's coordinate after `from ngsolve import *` (line {star_line}), and line {at} "
+                   f"(`{code}`) rebinds it at module level: from there on `{n}` is that value, not the coordinate, and "
+                   f"line {used} builds a CoefficientFunction or a form from it"
+                   + (f" through eval of a text (an eval with no namespace of its own reads `{n}` from the module's "
+                      f"names when the text names it)" if via == _EVAL else f" through `{via}`" if via else "")
+                   + f", which is then a constant in place of a function of the coordinates (measured: such a source "
+                     f"made one run's velocity zero). Name the loop or unpacked variables otherwise, or build the "
+                     f"source before them.")
+    return out
 
 
 # KRATOS'S SOLVER MESSAGES, ANSWERED FOR WHAT EACH WAS MEASURED TO COME FROM (Kratos 10.3 on this
@@ -895,10 +1128,15 @@ _ERROR_FIXES: tuple = (
      "fes.GetDofNrs(NodeId(VERTEX, i)), which returns a tuple. GetDofs takes a "
      "Region (mesh.Boundaries('name')), not an integer"),
     (("ngsolve",), "Set(): incompatible function arguments",
-     "NGSolve: GridFunction.Set takes a FIELD -- a CoefficientFunction, a "
-     "symbolic expression or a scalar -- not a dof array. To write raw values "
-     "use gfu.vec.FV().NumPy()[:] = <array>, or index gfu.vec directly. "
-     "Measured: gfu.Set(np.zeros(fes.ndof)) raises this, gfu.Set(x*y) works"),
+     "NGSolve: GridFunction.Set takes a FIELD and, where it is set on part of the mesh, a REGION, and the line "
+     "'Invoked with:' above shows which of the two it was given wrongly. THE REGION is the keyword definedon: "
+     "gfu.Set(cf, definedon=mesh.Boundaries('left|top')) on named edges, gfu.Set(cf, BND) on the whole boundary; the "
+     "second positional argument is VOL or BND alone: an edge's name ('left') or ds('left') there raises this, and "
+     "BND('left') raises 'VorB object is not callable' (each measured on this install). THE FIELD is a "
+     "CoefficientFunction, a symbolic expression or a number -- not a Python function (call a datum's function on "
+     "ngsolve's own x, y: it returns the CoefficientFunction) and not a dof array (to write raw values use "
+     "gfu.vec.FV().NumPy()[:] = <array>, or index gfu.vec directly). Measured: gfu.Set(np.zeros(fes.ndof)) raises "
+     "this, gfu.Set(x*y) works"),
     (("dune",), ".LeafGrid' object has no attribute 'geometry'",
      "DUNE-fem: a grid view has no geometry -- geometry belongs to an ENTITY. "
      "Iterate and ask the element: for e in gridView.elements: "
@@ -947,9 +1185,11 @@ _ERROR_FIXES: tuple = (
      "return the solution, it fills the target and returns an info dict"),
     ((), "input is less than 3-dimensional since all points have the same",
      "scipy griddata: the points lie on one line -- an interface -- and Qhull cannot triangulate a "
-     "line. Interpolate along it instead: np.interp(t_new, t, values) on the coordinate the interface "
-     "runs along (sorted). Measured: griddata on nine points sharing one x raises this QhullError, "
-     "np.interp on their y returns the value"),
+     "line. Measured: griddata on nine points sharing one x raises this QhullError. Read a field there "
+     "by its own elements instead: a side's own field at a point by the shape functions of its own cell "
+     "that holds the point (the participant library's OwnElements(nodes, cells, degree).evaluate(values, "
+     "point), or the code's own point evaluation), and a partner's interface data through apply_trace "
+     "on both sides' interface cells -- never a triangulation of the points or a line through them"),
     (("kratos",), "SetSolutionStepValue(): incompatible function arguments",
      "Kratos: SetSolutionStepValue takes (variable, value) or (variable, step, value), and the "
      "step is an INT -- 0 is the current step. Measured: "
@@ -984,11 +1224,9 @@ _ERROR_FIXES: tuple = (
      "parent -- add `import dolfinx.fem.petsc` (or `from dolfinx.fem.petsc "
      "import LinearProblem`) and the attribute appears"),
     (("fenics",), "cannot import name 'NewtonSolver' from 'dolfinx.nls'",
-     "FEniCSx: on dolfinx 0.10 the nonlinear solve is "
-     "dolfinx.fem.petsc.NonlinearProblem(F, u, bcs=[...], petsc_options_prefix='nl_').solve() "
-     "(PETSc SNES). dolfinx.nls.petsc.NewtonSolver lives in the petsc submodule (importing "
-     "dolfinx.nls does not bring it in), is deprecated, and takes a "
-     "dolfinx.fem.petsc.NewtonSolverNonlinearProblem, not a NonlinearProblem"),
+     "FEniCSx: the Newton solver is in the petsc submodule -- `import "
+     "dolfinx.nls.petsc` then dolfinx.nls.petsc.NewtonSolver. The same shape as "
+     "dolfinx.fem.petsc: importing the parent does not bring it in"),
     (("fenics",), "'MatrixCSR' object has no attribute 'assemble'", "FEniCSx: " + _DOLFINX_CSR_FIX),
     (("fenics",), "'MatrixCSR' object has no attribute 'mat'", "FEniCSx: " + _DOLFINX_CSR_FIX),
     (("fenics",), "'MatrixCSR' object has no attribute 'shape'", "FEniCSx: " + _DOLFINX_CSR_FIX),
@@ -1076,8 +1314,12 @@ _ERROR_FIXES: tuple = (
      "plane-strain pair. Measured exports of skfem.models.elasticity: "
      "BilinearForm, ddot, eye, lame_parameters, linear_elasticity, "
      "linear_stress, plane_stress, sym_grad, trace. For PLANE STRAIN write "
-     "linear_elasticity(*lame_parameters(E, nu)); plane_stress(E, nu) is the "
-     "separate plane-stress helper"),
+     "linear_elasticity(*lame_parameters(E, nu)); for PLANE STRESS write "
+     "linear_elasticity(E*nu/(1-nu**2), E/(2*(1+nu))), exact on 12.0.1 and "
+     "12.0.2. plane_stress(E, nu) changed meaning between them: 12.0.1 returns "
+     "(E', nu') to pass through lame_parameters, 12.0.2 returns the "
+     "plane-stress Lame pair itself, and the other combination gives a wrong "
+     "field without an error"),
     (("skfem",), "'Dofs' object has no attribute 'shape'",
      "scikit-fem: get_dofs returns a DofsView, not an array. It has .flatten() "
      "for the index array, .all() (optionally .all('u^1')) and .nodal['u^1'] / "
@@ -1100,7 +1342,20 @@ _ERROR_FIXES: tuple = (
      "NGSolve: the mesh iterators are lowercase properties -- mesh.vertices, mesh.faces, mesh.edges"),
     # A TEST FUNCTION REBOUND TO A MESH VERTEX: three messages, one cause (see _NGSOLVE_REBOUND_FIX).
     # The 'Operator' one comes before the general MeshNode entry, whose .nr/.point fact is not its fix.
-    (("ngsolve",), re.compile(r"Invoked with: [^\n]*?\bV\d+\b"), "NGSolve: " + _NGSOLVE_REBOUND_FIX),
+    # THE "Invoked with" ONE ONLY WHERE THE ERROR IS THAT ONE: the node went to an operation of a CoefficientFunction,
+    # every overload listed `self: ngsolve.fem.CoefficientFunction` (measured: *, the reflected *, +, -, / and
+    # InnerProduct on a GridFunction, a ProxyFunction or a Parameter), and not to its evaluation, __call__, which takes
+    # a point (gfu(node) prints the same overload self and "Invoked with: <...GridFunctionD...>, V3"). A node given to
+    # a range of nodes (the next entry), a vector or the mesh's own call lists another self, and NodeId's constructor
+    # prints "incompatible constructor arguments".
+    (("ngsolve",), re.compile(r"(?<!__call__)\(\): incompatible function arguments\. The following argument types "
+                              r"are supported:\n(?:[ \t]*\d+\. \(self: ngsolve\.fem\.CoefficientFunction\b[^\n]*\n)+"
+                              r"\s*(?P<said>Invoked with: [^\n]*?\bV\d+\b)"),
+     "NGSolve: " + _NGSOLVE_REBOUND_FIX),
+    (("ngsolve",), re.compile(r"Invoked with: <ngsolve\.comp\.MeshNodeRange object at 0x[0-9a-fA-F]+>, [VEFC]\d+\b"),
+     "NGSolve: " + _NGSOLVE_NODE_INDEX_FIX),
+    (("ngsolve",), re.compile(r"'ngsolve\.comp\.NodeId' object has no attribute '\w+'"),
+     "NGSolve: " + _NGSOLVE_NODEID_FIX),
     (("ngsolve",), "for *: 'ngsolve.comp.MeshNode'", "NGSolve: " + _NGSOLVE_REBOUND_FIX),
     (("ngsolve",), "MeshNode' object has no attribute 'Operator'", "NGSolve: " + _NGSOLVE_REBOUND_FIX),
     (("ngsolve",), "MeshNode' object has no attribute",
@@ -1117,6 +1372,11 @@ _ERROR_FIXES: tuple = (
      "NGSolve: Sym takes a matrix, so build the strain from the gradient -- Sym(Grad(u)), not Sym(u)"),
     (("ngsolve",), "cannot import name 'Div' from 'ngsolve'",
      "NGSolve: the divergence is lowercase div(u); inside a stress it is Trace(Sym(Grad(u)))"),
+    # every message an expression of vectors prints where a vector belongs names its class (see
+    # _NGSOLVE_EXPRESSION_FIX); the run's own exception line is quoted
+    (("ngsolve",), re.compile(r"\w*(?:Error|Exception): [^\n]*'ngsolve\.la\.DynamicVectorExpression'[^\n]*"),
+     "NGSolve: " + _NGSOLVE_EXPRESSION_FIX),
+    (("ngsolve",), "DynamicBaseScalVec AssignTo not available", "NGSolve: " + _NGSOLVE_SUM_INVERSE_FIX),
     (("ngsolve",), "object has no attribute 'Data'",
      "NGSolve: a BaseVector is assigned through lowercase .data, vec.data = <expression>; vec.Data = ... "
      "raises nothing and leaves the vector as it was (measured)"),
@@ -1200,8 +1460,9 @@ _ERROR_FIXES: tuple = (
        "Kratos: the name that is not registered is an ELEMENT. A name exists only once the "
        "application that defines it is imported, and most names end in the dimension and node "
        "count (2D3N: 2-D, 3 nodes). `import KratosMultiphysics.ConvectionDiffusionApplication` "
-       "registers the conduction elements: LaplacianElement2D3N in 2-D, which is P1 TRIANGLES "
-       "(there is no LaplacianElement2D4N), and LaplacianElement3D4N in 3-D; without that import "
+       "registers the conduction elements: LaplacianElement2D3N (P1 triangles) and LaplacianElement2D9N "
+       "(Q2 quadrilaterals) in 2-D (there is no LaplacianElement2D4N), LaplacianElement3D4N, 3D8N and "
+       "3D27N in 3-D; without that import "
        "neither exists. CreateNewElement's error lists every element that is registered")
       for _needle in ("The following Elements are registered", "spelling of the element name")),
     *((("kratos",), _needle,
@@ -1209,8 +1470,9 @@ _ERROR_FIXES: tuple = (
        "exists only once the application that defines it is imported, and most names end in the "
        "dimension and node count of the boundary piece: 2D2N for an edge in 2-D, 3D3N for a "
        "triangle face in 3-D. `import KratosMultiphysics.ConvectionDiffusionApplication` registers "
-       "the heat-flux conditions FluxCondition2D2N and ThermalFace2D2N (3-D: FluxCondition3D3N, "
-       "ThermalFace3D3N); without that import neither exists, while LineCondition2D2N needs no "
+       "the heat-flux conditions FluxCondition2D2N, FluxCondition2D3N and ThermalFace2D2N (3-D: "
+       "FluxCondition3D3N, 3D4N, 3D9N, ThermalFace3D3N); without that import neither exists, while "
+       "LineCondition2D2N needs no "
        "application. CreateNewCondition's error lists every condition that is registered")
       for _needle in ("The following Conditions are registered", "spelling of the condition name")),
     # 21 recorded transcripts carry one of these two; one run met it four times,
@@ -1374,6 +1636,8 @@ def _failing_codes(output: str) -> set:
     an installed package names that package's code, and a type in the error line may carry its
     module (dolfinx.cpp.common.IndexMap). Empty when the output shows none of these."""
     codes: set = set()
+    # SETTING (scan caps; decide only how much is read to name the codes): the first 40 distinct frames, and a
+    # frame's source file only below 4 MB
     for path in list(dict.fromkeys(_FRAME.findall(output)))[:40]:
         p = path.replace("\\", "/")
         codes.update(c for seg, c in _LIBRARY_CODES if seg in p)
@@ -1398,6 +1662,17 @@ _HEAP_DAMAGE = re.compile(r"(?:free|malloc|malloc_consolidate|realloc|munmap_chu
 _SOLVER_ECHO = "'LinearProblem' object has no attribute '_solver'"
 
 
+def _closes_unraisable_block(text: str, i: int, j: int) -> bool:
+    """Whether the echo at j is the last line of the 'Exception ignored in' block whose first line starts at i.
+    Python prints an exception it cannot raise (sys.unraisablehook) as that line, 'Traceback (most recent call
+    last):', the frames (an indented `File` line and indented source lines each) and the exception's own line
+    last, `<Type>: <message>`; so every line between is a traceback line and the echo's line opens with its type."""
+    lines = text[i:j].split("\n")
+    middle, head = lines[1:-1], lines[-1]
+    return (bool(re.fullmatch(r"(?:\w+\.)*\w+: ", head))
+            and all(ln.startswith("Traceback (most recent call last)") or ln[:1] in (" ", "\t") for ln in middle))
+
+
 def _del_echo_finding(output: str) -> tuple:
     """(finding, the output without the echo) when the run printed LinearProblem.__del__'s echo.
 
@@ -1413,7 +1688,7 @@ def _del_echo_finding(output: str) -> tuple:
     while _SOLVER_ECHO in rest:
         j = rest.find(_SOLVER_ECHO)
         i = rest.rfind("Exception ignored in", 0, j)
-        if i < 0 or rest.count("\n", i, j) > 12:
+        if i < 0 or not _closes_unraisable_block(rest, i, j):
             i = rest.rfind("\n", 0, j) + 1              # not inside an echo block: cut its line only
         k = rest.find("\n", j)
         rest = rest[:i] + (rest[k + 1:] if k >= 0 else "")
@@ -1448,13 +1723,139 @@ _KRATOS_CRASH = ("the program was KILLED BY SIGSEGV (exit 139, 'dumped core'): a
                  "whose ProcessInfo holds no CONVECTION_DIFFUSION_SETTINGS dies this way at strategy.Solve(): "
                  f"{_KRATOS_SETTINGS}. `python -X faulthandler <script>` prints the Python line a crash died on. "
                  "Measured on this install.")
+_NO_CODE = ", and the output names no code"
+# AN NGSolve GridFunction OF A PRODUCT SPACE CALLED WITH TWO NUMBERS, gfu(x, y): measured on this install (NGSolve
+# 6.2.2604, VectorH1(order=2) * H1(order=1) with and without a NumberSpace factor, and H1 * H1), the process dies with
+# SIGSEGV and no Python error; a run that wrote its point values so died with only "dumped core" in its output, and the
+# list below named Kratos and deal.II cases alone.
 _UNNAMED_CRASH = ("the program was KILLED BY SIGSEGV (exit 139, 'dumped core'): a crash inside compiled code, not "
-                  "an install fault, and the output names no code. What this install measured to crash with no "
+                  f"an install fault{_NO_CODE}. What this install measured to crash with no "
                   "message: a Kratos LaplacianElement3D4N model whose ProcessInfo holds no "
                   "CONVECTION_DIFFUSION_SETTINGS (it dies at strategy.Solve()); in a Release deal.II, an FEValues "
                   "accessor whose update flag was not requested, or an index vector handed unsized to "
-                  "get_dof_indices. `python -X faulthandler <script>` prints the Python line a crash died on. "
+                  "get_dof_indices; an NGSolve GridFunction of a product space called with the point as two numbers, "
+                  "gfu(x, y). `python -X faulthandler <script>` prints the Python line a crash died on. "
                   "Measured on this install.")
+# THE SIGNAL A PROGRAM DIED OF IS THE ONE THE OUTPUT NAMES. The sentences above said SIGSEGV and exit 139 of every
+# output that held 'core dumped'; measured on a recorded run, a Kratos script that ended with exit 134 ('Aborted', its
+# log holding Kratos's own "what():  Error: WARNING:: ELEMENT ID: 1 INVERTED") was told four times that it was killed
+# by SIGSEGV, that the output named no code, and what crashes Kratos with no message. Measured on this install (bash,
+# the C and the German locale; core dumps on and off): a command a signal ends is reported by the shell as
+# "<shell>: line <n>: <pid> <words>  (core dumped) <the command>" and its exit code is 128 + the signal's number --
+#     Segmentation fault 139, Aborted 134, Floating point exception 136, Bus error 135, Illegal instruction 132, each
+#     with '(core dumped)', and Killed 137 without it
+# (German: Speicherzugriffsfehler, Abgebrochen, Gleitkomma-Ausnahme, Bus-Zugriffsfehler, Ungültiger Maschinenbefehl,
+# each with '(Speicherabzug geschrieben)', and Getötet). `timeout` prints "the monitored command dumped core" for a
+# command that dumped core and passes its code on (the shell then reports the same words for `timeout`, without
+# '(core dumped)'); behind a pipe that line is all the output holds; and when its own time is up it exits 124, also
+# when the program dumped core on its SIGTERM.
+_SIGNAL_WORDS = (("SIGSEGV", "Segmentation fault", "Speicherzugriffsfehler"), ("SIGABRT", "Aborted", "Abgebrochen"),
+                 ("SIGFPE", "Floating point exception", "Gleitkomma-Ausnahme"), ("SIGBUS", "Bus error", "Bus-Zugriffsfehler"),
+                 ("SIGILL", "Illegal instruction", "Ungültiger Maschinenbefehl"), ("SIGKILL", "Killed", "Getötet"))
+_WORD_SIGNAL = {w: name for name, *ws in _SIGNAL_WORDS for w in ws}
+_WORDS = "|".join(re.escape(w) for w in _WORD_SIGNAL)
+# the shell's report of a command a signal ended: its words, and the command it prints after them
+_SHELL_REPORT = re.compile(rf"^[^\n]*?\b(?:line|Zeile) \d+:[ \t]+\d+ ({_WORDS})[ \t]*"
+                           rf"(?:\((?:core dumped|Speicherabzug geschrieben)\))?[ \t]*([^\n]*)$", re.M)
+_CORE_WORDS = re.compile(rf"\b({_WORDS})[ \t]*\((?:core dumped|Speicherabzug geschrieben)\)")
+_EXIT_CODE = re.compile(r"(?i)\b(?:exit(?:ed)?(?:[ \t]+with)?(?:[ \t]+(?:code|status))?|return[ \t]?code|rc)"
+                        r"[ \t]*[:=]?[ \t]*(-?\d+)\b")
+_SEGV_WORDS = re.compile(r"Segmentation fault|SIGSEGV|signal 11")
+_TIMEOUT_EXIT = 124                      # coreutils' `timeout`: its own exit code when the time was up
+# a command that runs a program under `timeout` (`timeout 60 ...`, `timeout -s KILL 60 ...`, `... && timeout 5s ...`):
+# the word as a command, not as an option or a keyword argument (`--timeout 60`, `timeout=900`)
+_UNDER_TIMEOUT = re.compile(r"(?:^|[\s;&|(`])timeout\s+\S")
+
+
+def _signal_of_code(code: int) -> str:
+    """The signal an exit code names, '' for a code that names none of the signals above or SIGTERM (`timeout`'s own,
+    143, for which the shell prints no words): 128 + n as a shell reports it, -n as Python's subprocess does, and a
+    wait status as os.system returns it through a shell (the code in its high byte)."""
+    import signal as _signal                             # noqa: PLC0415
+    if code >= 256 and code % 256 == 0:
+        code //= 256
+    n = -code if code < 0 else code - 128
+    return next((name for name in [s[0] for s in _SIGNAL_WORDS] + ["SIGTERM"] if int(getattr(_signal, name)) == n), "")
+
+
+def _ends_named(text: str, command: str = "") -> list:
+    """What the output names as the end of a program, in the output's order, each once: a signal's name, read from
+    the shell's own report, from the words before '(core dumped)' and from an exit code; 'timeout' for exit code 124
+    where the command runs under `timeout` (_UNDER_TIMEOUT), and 'exit 124', the number it is, where it does not.
+    Where none of these names one, SIGSEGV for its own words anywhere (Python's faulthandler prints 'Segmentation
+    fault' with no shell beside it). [] where the output names none: a 'dumped core' alone, `timeout`'s line behind a
+    pipe. (Measured: "Segmentation fault (core dumped)" and "exit code 124" of `python3 run.py`, no `timeout` in it,
+    were told both that a crash ended the program and that `timeout` did, "no crash of its own".)"""
+    found = [(m.start(), _WORD_SIGNAL[m.group(1)]) for rx in (_SHELL_REPORT, _CORE_WORDS) for m in rx.finditer(text)]
+    for m in _EXIT_CODE.finditer(text):
+        code = int(m.group(1))
+        name = ((("timeout" if _UNDER_TIMEOUT.search(command or "") else f"exit {code}") if code == _TIMEOUT_EXIT
+                 else _signal_of_code(code)))
+        if name:
+            found.append((m.start(), name))
+    if not found and _SEGV_WORDS.search(text):
+        return ["SIGSEGV"]
+    return list(dict.fromkeys(name for _pos, name in sorted(found)))
+
+
+def killed_commands(text: str) -> list:
+    """The commands the shell reports as ended by a signal, as it prints them (each with its redirects)."""
+    return [m.group(2).strip() for m in _SHELL_REPORT.finditer(text or "") if m.group(2).strip()]
+
+
+# A PROGRAM'S OWN LAST WORD BEFORE IT ENDS ITSELF, in the forms the runtimes on this install print it: the C++
+# runtime's "terminate called after throwing an instance of '<type>'" with "what():  <message>" (measured in recorded
+# runs: Kratos, a deal.II program and 4C, whose message stands on the line after "PROC 0 ERROR in <file>, line <n>:"),
+# the C library's heap check and assert (_HEAP_DAMAGE; "free(): invalid next size (normal)" under dolfinx), Python's
+# "<Type>Error: <message>", and the check of a deal.II DEBUG build, "The violated condition was:" with the condition
+# on the line below.
+_ASSERT_LINE = re.compile(r"Assertion [`'][^\n]*failed|stack smashing detected")
+
+
+def _own_last_error(text: str) -> str:
+    """The last line of a console in which a program says why it ends, '' where there is none. A "what():" or a
+    violated condition whose message stands below it (the line ends with ':') is quoted with the next line that is no
+    ruler."""
+    lines = (text or "").splitlines()
+    for i in range(len(lines) - 1, -1, -1):
+        ln = " ".join(lines[i].split())
+        if ln.startswith(("what():", "The violated condition was:")):
+            if ln.endswith(":"):
+                below = next((" ".join(x.split()) for x in lines[i + 1:i + 8] if x.strip() and not set(x.strip()) <= set("-=*")), "")
+                ln = (ln + " " + below).strip()
+        elif not (_HEAP_DAMAGE.search(ln) or _ASSERT_LINE.search(ln) or _ERROR_LINE.match(lines[i])):
+            continue
+        # SETTING (a display cap): a quoted line of at most 240 characters
+        return ln if len(ln) <= 240 else ln[:237] + "..."
+    return ""
+
+
+def _signal_sentence(name: str, own: str) -> str:
+    """What a signal other than SIGSEGV says of the program it ended (`own`: the clause on its own last error line).
+    It says what is measured, the signal and the program's own last error line, and no more: "not an install fault"
+    is not said of SIGABRT, SIGFPE, SIGBUS or SIGILL, since an install can end a program so too (a library that does
+    not match the program aborts it; a binary built for another processor stops on an illegal instruction). An exit
+    code 124 of a command that runs no `timeout` is said as the number it is ('exit 124', _ends_named)."""
+    if name == "timeout":
+        return ("the command's `timeout` ended the program when its time was up (exit 124), and it dumped core on the "
+                "way out: no crash of its own. Run it again without a timeout shorter than the run needs. Measured on "
+                "this install.")
+    if name.startswith("exit "):
+        return (f"the output gives {name.replace('exit', 'exit code')}, which is no signal's (the shell gives a "
+                f"signal's as 128 + its number) and, with no `timeout` in the command, not `timeout`'s either{own}.")
+    import signal as _signal                             # noqa: PLC0415
+    word = next((ws[0] for n, *ws in _SIGNAL_WORDS if n == name), "")
+    head = (f"the program was KILLED BY {name} (exit {128 + int(getattr(_signal, name))}"
+            + (f", '{word}'" if word else "") + "): ")
+    if name == "SIGABRT":
+        return (head + "it ended itself with abort() -- an uncaught C++ exception, a failed assertion or the C "
+                f"library's heap check does that{own}. `python -X faulthandler <script>` "
+                "prints the Python line it ended on. Measured on this install.")
+    if name in ("SIGFPE", "SIGBUS", "SIGILL"):
+        return (head + f"a fault inside compiled code{own}. `python -X faulthandler <script>` "
+                "prints the Python line it died on. Measured on this install.")
+    return (head + "a signal sent to the program from outside (the kernel when memory runs out, a `kill`, a "
+            "`timeout`), not a crash inside it and not an install fault. Measured on this install.")
 _OTHER_CODE = re.compile(r"envs/dune[-\w]*/bin/python|/dune/|dolfinx|ngsolve|netgen|skfem|\bdune\.")
 # A FEBio CRASH WHILE IT READS ITS DECK. Measured on a coupled elasticity round: every FEBio run of one cell
 # over 13 minutes ended in a segmentation fault right after "Reading file <deck> ...", and the answer it
@@ -1522,14 +1923,115 @@ def _petsc_signal_finding(text: str, command: str = "") -> str:
                          "Run it again without a timeout shorter than the run needs.")
 
 
-def findings_from_output(output: str, command: str = "") -> list:
+_SEGV_HEADS = ("the program was KILLED BY SIGSEGV (exit 139, 'dumped core'): ", "the program was KILLED BY SIGSEGV: ")
+_NO_SIGNAL = ("the program dumped core, and the output names neither its signal nor its exit code (139 is SIGSEGV, 134 "
+              "SIGABRT). If the signal was SIGSEGV: ")
+_REDIRECT = re.compile(r"(?:&>>?|(?<![\d&])[12]?>>?)[ \t]*([^\s;&|<>()]+)")
+
+
+def _stderr_to_a_file(command: str) -> bool:
+    """Whether a command, as the shell prints it, sends its stderr to a file (/dev/null included): `2> f`, `&> f`,
+    `>& f`, or `2>&1` after its stdout went to a file (`> f 2>&1`). Its own last error line is then not in the output."""
+    if (re.search(r"(?:^|[\s;&|(])(?:2>>?|&>>?)[ \t]*(?!&)[^\s;&|<>()]", command)
+            or re.search(r"(?<![\d&])>&[ \t]*[^\s\d;&|<>()]", command)):
+        return True
+    head = command.split("2>&1", 1)[0] if "2>&1" in command else ""
+    return bool(re.search(r"(?<![\d&<])1?>>?[ \t]*(?!&)[^\s;&|<>()]", head))
+
+
+def _segv_sentence(text: str, command: str, codes: set, dealii: bool) -> str:
+    """What this install measured of a SIGSEGV, for the code the output or the command names; '' where it names
+    another code than the ones measured."""
+    if dealii:
+        # THE BUILD THE WRAPPER NAMES DECIDES THE ADVICE. Measured: a cell whose DEBUG line was already
+        # on was told again to turn it on, after deal.II had printed its assertion.
+        # DEBUG REACHES DEAL.II'S HEADERS, NOT ITS LIBRARY. Measured on this install: a SparseMatrix
+        # copy-constructed from a filled one is left empty, and the library call that uses it crashes
+        # with no message with DEBUG on (the copy constructor's check is compiled into libdeal_II). The
+        # old text told one cell 8 times that deal.II had "checked its own assertions" there.
+        if "This build has DEBUG on" in text and "An error occurred in line" in text:
+            return ("the program was KILLED BY SIGSEGV: a crash inside it, not an install fault. DEBUG is on "
+                    "in this build, which turns on the checks in deal.II's headers, and the one that failed "
+                    "printed 'An error occurred in line' on the stderr above. Measured on this install.")
+        if "This build has DEBUG on" in text:
+            return ("the program was KILLED BY SIGSEGV: a crash inside it, not an install fault. DEBUG is on "
+                    "in this build and no deal.II check printed: DEBUG turns on the checks in deal.II's headers, "
+                    "not the ones compiled into its library, and these crash with no message either way -- a "
+                    "SparseMatrix copy-constructed from a filled one (SparseMatrix<double> A(system_matrix) "
+                    "leaves A empty), copy_from into a SparseMatrix never built on a pattern, and an index "
+                    "vector handed unsized to get_dof_indices. A copy is built on the pattern, "
+                    "SparseMatrix<double> A(sparsity), then filled with A.copy_from(system_matrix). Measured "
+                    "on this install.")
+        return ("the program was KILLED BY SIGSEGV: a crash inside it, not an install fault. A Release "
+                "deal.II asserts nothing -- an FEValues accessor whose update flag was not requested, an "
+                "index vector handed unsized to get_dof_indices, or a SparseMatrix copy-constructed from a "
+                "filled one (it is left empty) crashes with no message; "
+                "target_compile_definitions(<target> PRIVATE DEBUG) after deal_ii_setup_target turns on "
+                "deal.II's header checks, which name a missing flag but not the empty matrix or the "
+                "unsized vector. Measured on this install.")
+    # A KRATOS CRASH, OR ONE WHOSE CODE THE OUTPUT DOES NOT NAME, IS ANSWERED TOO (see _KRATOS_CRASH).
+    _seen = text + "\n" + (command if isinstance(command, str) else "")
+    if _FEBIO_READ_CRASH.search(text) and re.search(r"febio|\.feb\b", _seen, re.I):
+        return _FEBIO_CRASH
+    if "kratos" in codes or re.search(r"KratosMultiphysics|\bKRATOS\b", _seen):
+        return _KRATOS_CRASH
+    if not codes and not _OTHER_CODE.search(_seen):
+        return _UNNAMED_CRASH
+    return ""
+
+
+def _crash_findings(text: str, command: str, codes: set, dealii: bool, logs) -> list:
+    """One sentence per signal the output names as the end of a program (_ends_named). SIGSEGV says what this install
+    measured of one (_segv_sentence); another signal says what it is (_signal_sentence), not what crashes with
+    SIGSEGV. A 'dumped core' with no signal and no exit code beside it says so, and what holds of a SIGSEGV.
+
+    The program's own last error line is quoted where the output holds one, or a log the command wrote (`logs`): in
+    place of 'the output names no code' of a SIGSEGV, and with every other signal. A program whose stderr the command
+    sent to a file (_stderr_to_a_file) printed its words there, and a line of the output is another command's
+    (`<step> ; <program> > run.log 2>&1`): its line is read from the file alone. With several programs ended in one
+    output no line is one program's for certain, and none is quoted."""
+    ends = _ends_named(text, command if isinstance(command, str) else "")
+    own = ""
+    if len(ends) <= 1:
+        killed = killed_commands(text)
+        line = "" if killed and all(_stderr_to_a_file(c) for c in killed) else _own_last_error(text)
+        where = ""
+        for name, body in (logs or ()) if not line else ():
+            line, where = _own_last_error(body), f" (in {name})"
+            if line:
+                break
+        if line:
+            own = f"; its own last error line is `{line}`{where}"
+        elif logs:
+            own = f"; its console, {', '.join(name for name, _body in logs)}, holds no error line of its own"
+        else:
+            to = [x for c in killed_commands(text) for x in _REDIRECT.findall(c) if not x.startswith(("&", "/dev/"))]
+            own = f"; its console went to {to[0]}, not into this output" if to else ""
+    out = []
+    for end in ends or [""]:
+        if end not in ("SIGSEGV", ""):
+            out.append(_signal_sentence(end, own))
+            continue
+        said = _segv_sentence(text, command, codes, dealii)
+        if said and own.startswith("; its own last error line"):
+            said = said.replace(_NO_CODE, own)
+        if said and not end:                             # 'dumped core' alone: `timeout`'s line behind a pipe
+            said = _NO_SIGNAL + next((said[len(h):] for h in _SEGV_HEADS if said.startswith(h)), said)
+        if said:
+            out.append(said)
+    return out
+
+
+def findings_from_output(output: str, command: str = "", logs=None) -> list:
     """What a run already told you, with the call that works.
 
     A failed run has bought the diagnosis; spending a second run to learn it is the loop that ate
     round 49. Names at most three, because an agent acts on the first. Only the fixes of the code
     that failed are named when the traceback shows it; a needle inside one already named (the 'y'
     entry and the general 'not found in w' one) is not named twice. `command` is the command that
-    ran, read only to tell which code crashed when the output cannot."""
+    ran, read only to tell which code crashed when the output cannot. `logs`: [(name, text)] of the
+    consoles the command sent to a file, where the caller can read them; read only for the last error
+    line of a program a signal ended."""
     if not isinstance(output, str) or not output.strip():
         return []
     codes = _failing_codes(output)
@@ -1545,45 +2047,10 @@ def findings_from_output(output: str, command: str = "") -> list:
     _ended = _petsc_signal_finding(text, command)
     if _ended:
         out.append(_ended)
-    # A PROGRAM KILLED BY SIGSEGV IS NAMED AS A CRASH, not an install fault (measured: a cell
-    # gave up 0.4 minutes after a bare failure, blaming the install).
-    elif _CRASH.search(text) and (_dealii_build or re.search(r"deal\.?ii", text, re.I)):
-        # THE BUILD THE WRAPPER NAMES DECIDES THE ADVICE. Measured: a cell whose DEBUG line was already
-        # on was told again to turn it on, after deal.II had printed its assertion.
-        # DEBUG REACHES DEAL.II'S HEADERS, NOT ITS LIBRARY. Measured on this install: a SparseMatrix
-        # copy-constructed from a filled one is left empty, and the library call that uses it crashes
-        # with no message with DEBUG on (the copy constructor's check is compiled into libdeal_II). The
-        # old text told one cell 8 times that deal.II had "checked its own assertions" there.
-        if "This build has DEBUG on" in text and "An error occurred in line" in text:
-            out.append("the program was KILLED BY SIGSEGV: a crash inside it, not an install fault. DEBUG is on "
-                       "in this build, which turns on the checks in deal.II's headers, and the one that failed "
-                       "printed 'An error occurred in line' on the stderr above. Measured on this install.")
-        elif "This build has DEBUG on" in text:
-            out.append("the program was KILLED BY SIGSEGV: a crash inside it, not an install fault. DEBUG is on "
-                       "in this build and no deal.II check printed: DEBUG turns on the checks in deal.II's headers, "
-                       "not the ones compiled into its library, and these crash with no message either way -- a "
-                       "SparseMatrix copy-constructed from a filled one (SparseMatrix<double> A(system_matrix) "
-                       "leaves A empty), copy_from into a SparseMatrix never built on a pattern, and an index "
-                       "vector handed unsized to get_dof_indices. A copy is built on the pattern, "
-                       "SparseMatrix<double> A(sparsity), then filled with A.copy_from(system_matrix). Measured "
-                       "on this install.")
-        else:
-            out.append("the program was KILLED BY SIGSEGV: a crash inside it, not an install fault. A Release "
-                       "deal.II asserts nothing -- an FEValues accessor whose update flag was not requested, an "
-                       "index vector handed unsized to get_dof_indices, or a SparseMatrix copy-constructed from a "
-                       "filled one (it is left empty) crashes with no message; "
-                       "target_compile_definitions(<target> PRIVATE DEBUG) after deal_ii_setup_target turns on "
-                       "deal.II's header checks, which name a missing flag but not the empty matrix or the "
-                       "unsized vector. Measured on this install.")
-    # A KRATOS CRASH, OR ONE WHOSE CODE THE OUTPUT DOES NOT NAME, IS ANSWERED TOO (see _KRATOS_CRASH).
+    # A PROGRAM A SIGNAL ENDED IS NAMED BY ITS SIGNAL, as a crash and not an install fault (measured: a cell
+    # gave up 0.4 minutes after a bare failure, blaming the install): _crash_findings.
     elif _CRASH.search(text):
-        _seen = text + "\n" + (command if isinstance(command, str) else "")
-        if _FEBIO_READ_CRASH.search(text) and re.search(r"febio|\.feb\b", _seen, re.I):
-            out.append(_FEBIO_CRASH)
-        elif "kratos" in codes or re.search(r"KratosMultiphysics|\bKRATOS\b", _seen):
-            out.append(_KRATOS_CRASH)
-        elif not codes and not _OTHER_CODE.search(_seen):
-            out.append(_UNNAMED_CRASH)
+        out += _crash_findings(text, command, codes, _dealii_build or bool(re.search(r"deal\.?ii", text, re.I)), logs)
     # A DAMAGED HEAP IS NAMED AS A WRITE PAST AN ARRAY, and DEBUG as the way to find it. Measured on a
     # coupled elasticity round: three runs of one cell died on "malloc(): corrupted top size" and the like
     # and nothing answered; the cell gave up on it. Measured here: an 8 x 8 FullMatrix written at column
@@ -1940,8 +2407,10 @@ def cxx_findings(text: str, name: str = "") -> list:
     # distribute() HANDED A SparseMatrix compiles and fails only at the LINK (measured: the last error
     # before two cells gave up).
     _matrices = set(re.findall(r"\bSparseMatrix\s*<[^;>]*>\s+(\w+)\s*[;(]", body))
+    _to_matrix = False                                 # this finding already tells the matrix to condense
     for m in re.finditer(r"\.distribute\s*\(\s*(\w+)\s*[,)]", body):
         if m.group(1) in _matrices:
+            _to_matrix = True
             out.append(f"`.distribute({m.group(1)}` hands a SparseMatrix to AffineConstraints::distribute, which "
                        f"takes the solution vector after the solve: this compiles and fails to link with "
                        f"'undefined reference to ... distribute<dealii::SparseMatrix<double> >' (measured). "
@@ -1951,6 +2420,9 @@ def cxx_findings(text: str, name: str = "") -> list:
     _copy = _sparse_matrix_copy_finding(body)
     if _copy:
         out.append(_copy)
+    _unreached = "" if _to_matrix else _constraints_unreached_finding(body)
+    if _unreached:
+        out.append(_unreached)
     flag_vars = {m.group(1): set(re.findall(r"update_\w+", m.group(2)))
                  for m in re.finditer(r"UpdateFlags\s+(\w+)\s*=\s*([^;]+);", body)}
     for m in re.finditer(r"FE(?:Face|Subface)?Values\s*<[^>]*>\s+(\w+)\s*\((.*?)\)\s*;", body, re.S):
@@ -1977,6 +2449,87 @@ def cxx_findings(text: str, name: str = "") -> list:
                        f"sizing it: SIGSEGV, in Release and in Debug alike (measured). Declare it "
                        f"std::vector<types::global_dof_index> {v}(fe.n_dofs_per_cell()).")
     return out
+
+
+def _call_args(body: str, start: int) -> str:
+    """The text of a call's argument list whose opening parenthesis is at `start` (balanced parentheses); '' when it
+    does not close."""
+    depth = 0
+    for i in range(start, len(body)):
+        ch = body[i]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return body[start + 1:i]
+    return ""
+
+
+def _constraints_unreached_finding(body: str) -> str:
+    """DIRICHLET DATA THAT NEVER REACH THE SOLVED MATRIX (B3, development round 2, 17 Nov 2026), read when the program
+    is written: an AffineConstraints (or ConstraintMatrix) the program fills (add_line, add_lines,
+    interpolate_boundary_values, make_zero_boundary_constraints, make_hanging_node_constraints), or a boundary-value
+    map it fills with interpolate_boundary_values, while no call that takes constraints into a matrix touches the
+    matrix it solves with: condense(matrix ...), distribute_local_to_global(... matrix ...) or
+    MatrixTools::apply_boundary_values(..., matrix, ...). The system solved is then the one without them (for
+    elasticity the traction-free stiffness, singular), and distribute(solution) after the solve only overwrites the
+    held values. Measured on a round: a program built its constraints on every boundary id, added each cell matrix
+    with matrix.add, condensed only the right-hand side, and handed in a rigid motion; with condense(matrix, rhs)
+    before the solve it gave the right field. The solved matrix is the first argument of a solve(A, x, b, ...) call,
+    or the matrix a direct solver is initialized or factorized with. LIMIT, said in the finding: a program that
+    eliminates the held rows by its own code (setting rows and columns itself) is not recognised."""
+    holders = set(re.findall(r"\b(?:AffineConstraints\s*<[^;>]*>|ConstraintMatrix)\s+(\w+)\s*[;({]", body))
+    maps = set(re.findall(r"std::map\s*<\s*(?:dealii::)?(?:types::global_dof_index|unsigned\s+int)\s*,\s*double\s*>"
+                          r"\s+(\w+)\s*[;({]", body))
+    if not holders and not maps:
+        return ""
+    filled = []
+    for c in sorted(holders):
+        if re.search(rf"\b{re.escape(c)}\s*\.\s*add_lines?\s*\(", body):
+            filled.append(c)
+            continue
+        for fn in ("interpolate_boundary_values", "make_zero_boundary_constraints", "make_hanging_node_constraints"):
+            for m in re.finditer(rf"\b{fn}\s*(?:<[^>]*>)?\s*\(", body):
+                if re.search(rf"\b{re.escape(c)}\b", _call_args(body, m.end() - 1)):
+                    filled.append(c)
+                    break
+            if c in filled:
+                break
+    for mp in sorted(maps):
+        for m in re.finditer(r"\binterpolate_boundary_values\s*(?:<[^>]*>)?\s*\(", body):
+            if re.search(rf"\b{re.escape(mp)}\b", _call_args(body, m.end() - 1)):
+                filled.append(mp)
+                break
+    if not filled:
+        return ""
+    solved = set()
+    for m in re.finditer(r"\.\s*solve\s*\(", body):
+        args = _call_args(body, m.end() - 1)
+        parts = [a.strip() for a in args.split(",")]
+        if len(parts) >= 3 and re.fullmatch(r"\w+", parts[0] or ""):
+            solved.add(parts[0])
+    for m in re.finditer(r"\.\s*(?:initialize|factorize)\s*\(\s*(\w+)\s*[,)]", body):
+        solved.add(m.group(1))
+    _matrices = set(re.findall(r"\b(?:\w+::)?(?:SparseMatrix|BlockSparseMatrix)\s*<[^;>]*>\s+(\w+)\s*[;(]", body))
+    solved &= _matrices
+    if not solved:
+        return ""                                      # the solved matrix cannot be read here: nothing is judged
+    reached = set()
+    for m in re.finditer(r"\b(?:condense|distribute_local_to_global|apply_boundary_values)\s*(?:<[^>]*>)?\s*\(", body):
+        args = _call_args(body, m.end() - 1)
+        reached |= {s for s in solved if re.search(rf"\b{re.escape(s)}\b", args)}
+    if reached:
+        return ""
+    mats = ", ".join(sorted(solved))
+    return (f"the constraints this program fills ({', '.join(dict.fromkeys(filled))}) never reach the matrix it solves "
+            f"with ({mats}): no condense({mats.split(', ')[0]}, ...), distribute_local_to_global(..., "
+            f"{mats.split(', ')[0]}, ...) or MatrixTools::apply_boundary_values(..., {mats.split(', ')[0]}, ...) "
+            f"touches it, so the system solved is the one without its Dirichlet data (for elasticity the traction-free "
+            f"stiffness, which is singular), and distribute(solution) after the solve only overwrites the held values "
+            f"(measured: such a program handed in a rigid motion; with constraints.condense(matrix, rhs) before the "
+            f"solve, or the cell matrices added through constraints.distribute_local_to_global, it gave the right "
+            f"field). A program that eliminates the held rows by its own code is not recognised by this reading.")
 
 
 # A SparseMatrix THAT IS NOT A COPY. Measured on this install (deal.II 9.8.0-pre, its library built
@@ -2185,27 +2738,41 @@ def _contract_bind_kinds(template: str) -> dict:
     return {k: frozenset(v) for k, v in out.items()}
 
 
+# RECOGNISING A SERVED CONTRACT IN A FILE. SETTINGS (each decides which write-check finding or next-step advisory
+# names a file's served contract, never a verification label; chosen, not derived):
+#   _SERVED_LINE_CHARS  a line counts as a contract's own "served line" at this many characters or more (a shorter
+#                       line is typed alike by chance);
+#   _SERVED_LINES_MIN   a contract with fewer served lines than this is no reference;
+#   _SERVED_SHARE       a file is written from (or still is) a contract, a branch is kept, a role is judged, when it
+#                       carries at least this share of the served lines or blocks (measured: copies carry 0.9 or more,
+#                       hand-written imitations 0.11 or less).
+_SERVED_LINE_CHARS = 40
+_SERVED_LINES_MIN = 20
+_SERVED_SHARE = 0.5
+
+
 @functools.lru_cache(maxsize=1)
 def _template_line_sets() -> tuple:
-    """(contract text, its served lines of 40 characters or more, holes cut) per shipped contract."""
+    """(contract text, its served lines of _SERVED_LINE_CHARS characters or more, holes cut) per shipped contract."""
     out = []
     for tpl in _served_templates():
-        lines = frozenset(ln.strip() for ln in _HOLE_RE.sub("", tpl).splitlines() if len(ln.strip()) >= 40)
-        if len(lines) >= 20:
+        lines = frozenset(ln.strip() for ln in _HOLE_RE.sub("", tpl).splitlines()
+                          if len(ln.strip()) >= _SERVED_LINE_CHARS)
+        if len(lines) >= _SERVED_LINES_MIN:
             out.append((tpl, lines))
     return tuple(out)
 
 
 def _contract_of(text: str):
     """The shipped contract (holes filled) this file was served from: the one whose served lines
-    it carries most, if it carries at least half of them; None otherwise."""
+    it carries most, if it carries at least _SERVED_SHARE of them; None otherwise."""
     have = {ln.strip() for ln in text.splitlines()}
     best, share = None, 0.0
     for tpl, lines in _template_line_sets():
         s = len(lines & have) / len(lines)
         if s > share:
             best, share = tpl, s
-    return best if share >= 0.5 else None
+    return best if share >= _SERVED_SHARE else None
 
 
 def _rebound_hole_names(text: str, hole: set) -> list:
@@ -2318,6 +2885,8 @@ def participant_findings(text: str) -> list:
     # name is judged as ever.
     out, seen = _module_findings(body, text), set()
     out += _hole_name_findings(text)
+    if "ngsolve" in codes:
+        out += coordinate_rebinding_findings(text)          # L1: a coordinate the star import binds, rebound
     for backend, pattern, error, fix in _TRAPS:
         if backend not in codes or (backend, pattern) in seen:
             continue
@@ -2397,6 +2966,8 @@ def _can_import(interpreter: str, module: str) -> bool:
     ok = True
     try:
         import subprocess                                        # noqa: PLC0415
+        # SETTING (a timeout; decides only that a slow probe says nothing): an import probe over 60 s reads as
+        # importable (the except below)
         r = subprocess.run([interpreter, "-c", f"import {module}"],
                            capture_output=True, timeout=60,
                            stdin=subprocess.DEVNULL)
@@ -2407,11 +2978,56 @@ def _can_import(interpreter: str, module: str) -> bool:
     return ok
 
 
+# AN ACTIVATION EARLIER IN THE SAME COMMAND DECIDES WHICH INTERPRETER A BARE NAME RUNS: `source <env>/bin/activate` (or
+# `. <env>/bin/activate`) puts <env>/bin first on PATH, so a bare `python` after it is <env>/bin/python, not the one this
+# process's PATH finds. Measured (development round 22, KR2 122B seed 3, entries 55 to 217): every one of 18 commands
+# `cd <work> && source <venv>/bin/activate && ... python <script>` was told its python could not import the solver's
+# module and would stop with ModuleNotFoundError, while each run's own output showed the solver running. An activation
+# whose interpreter the command does not show (one by name, one given arguments, one whose <env>/bin holds no such
+# interpreter) leaves the check silent, as it is silent wherever it cannot tell.
+_SHELL_LIST = __import__("re").compile(r"&&|\|\||[;|&\n]")
+
+
+def _activated_interpreter(before: str, interp: str, workdir=None) -> tuple:
+    """(activated, interpreter) for the bare name `interp` run after the command text `before`: (False, "") where no
+    activation precedes it in the same command; (True, "<env>/bin/<interp>") where the last one is `source` or `.` of an
+    <env>/bin/activate file given no argument and that interpreter is there (the path as the activation puts it first on
+    PATH, never resolved: a venv's python is a link whose environment is the folder it lies in); (True, "") after any
+    other activation, whose interpreter is not told. A `deactivate` after an activation ends it."""
+    import os                                                    # noqa: PLC0415
+    import shlex                                                 # noqa: PLC0415
+    from pathlib import Path                                     # noqa: PLC0415
+    state = (False, "")
+    for seg in _SHELL_LIST.split(before or ""):
+        try:
+            words = shlex.split(seg)
+        except ValueError:
+            words = seg.split()
+        words = [w.strip("\"'()") for w in words]
+        if "deactivate" in words:
+            state = (False, "")
+            continue
+        for i, w in enumerate(words):
+            if w in ("source", ".") and i + 1 < len(words) and Path(words[i + 1]).name == "activate":
+                env_bin = Path(os.path.expandvars(os.path.expanduser(words[i + 1]))).parent
+                if not env_bin.is_absolute() and workdir:
+                    env_bin = Path(workdir) / env_bin
+                cand = env_bin / interp
+                state = (True, str(cand) if (len(words) == i + 2 and cand.is_file()
+                                             and os.access(cand, os.X_OK)) else "")
+                break
+        else:
+            if "activate" in words:
+                state = (True, "")                               # an activation by name: its interpreter is not shown
+    return state
+
+
 def wrong_interpreter_in_command(command: str, workdir=None) -> list[str]:
     """`python3 <script>.py` where THAT python cannot import the script's solver.
 
     Silent unless the import genuinely fails, so a default python that does
-    carry a solver is never second-guessed.
+    carry a solver is never second-guessed. A bare name after an activation in
+    the same command is that environment's interpreter (_activated_interpreter).
     """
     import re as _re                                             # noqa: PLC0415
     import shutil                                                # noqa: PLC0415
@@ -2424,7 +3040,10 @@ def wrong_interpreter_in_command(command: str, workdir=None) -> list[str]:
         interp, script = m.group(1), m.group(2)
         if "/" in interp:            # an explicit path is the correct form
             continue
-        resolved = shutil.which(interp)
+        activated, env_interp = _activated_interpreter(command[:m.start(1)], interp, workdir)
+        if activated and not env_interp:
+            continue                 # the environment the command activated does not show its interpreter
+        resolved = env_interp or shutil.which(interp)
         if not resolved:
             continue
         p = Path(script)
@@ -2466,8 +3085,9 @@ def wrong_interpreter_in_command(command: str, workdir=None) -> list[str]:
 # copy it, and nothing said so until the export was already worthless.
 #
 # The three exports it stops all look fine: a non-finite field; a Neumann side
-# whose imported load never entered the assembled system, which returns the
-# no-load answer and a flux of ~0 against a nonzero partner; and a flux that is
+# whose field solves for the volume load alone although a load was imported (a
+# recovered flux of ~0 against a nonzero partner: what the check measures; why
+# the load is missing from the field it does not establish); and a flux that is
 # the partner's array negated instead of a recovery from this side's own
 # system. Each produces a converging iteration and a wrong answer.
 
@@ -2494,8 +3114,11 @@ _EXPORTS_WRITE = __import__("re").compile(
 _SERVED_CHECKS = (
     ("export self-check", re.compile(r"EXPORT SELF-CHECK:"), re.compile(r"EXPORT SELF-CHECK")),
     ("held-edge check", re.compile(r"OUTER BOUNDARY:"), re.compile(r"OUTER BOUNDARY")),
-    ("interface list against the mesh", re.compile(r"INTERFACE (?:DOFS|VERTICES):"),
-     re.compile(r"INTERFACE (?:DOFS|VERTICES)")),
+    # the served interface list: the contracts read it from the mesh by the library's interface_nodes (its INTERFACE
+    # NODES stop is the library's), so the served call is what a contract carries and what a file shows; until the
+    # lists were served this entry read the INTERFACE DOFS / INTERFACE VERTICES stops of the lists the holes built,
+    # labels no served contract carries any more (a hand-written side was then no longer told it lacks the list)
+    ("interface list from the mesh", re.compile(r"\binterface_nodes\("), re.compile(r"\binterface_nodes\(")),
     ("solve self-check", re.compile(r"SOLVE SELF-CHECK:"), re.compile(r"SOLVE SELF-CHECK")),
     # a file name carrying the level, written per level; a file shows it by any such name or write
     ("per-level dump", re.compile(r"""f["'][^"'\n]*level[^"'\n]*\{"""),
@@ -2510,7 +3133,8 @@ _DUMP_NAMED_FOR = frozenset({"fourc"})
 _FOURC_SIDE = re.compile(r"PROBLEMTYPE|fourc_bin|FOURC_BIN|\.4C\.ya?ml|SCALAR TRANSPORT DYNAMIC")
 _DOOR_ROLES = ("", "elastic", "thermoelastic", "transient", "3d", "neumann")
 # the partner's role -> the roles this side can have in the same coupling
-_PARTNER_ROLES = {"base": ("base", "neumann"), "neumann": ("base", "neumann"),
+_PARTNER_ROLES = {"base": ("base", "neumann", "shipped"), "neumann": ("base", "neumann", "shipped"),
+                  "shipped": ("base", "neumann", "shipped"),
                   "tsi_mech": ("tsi_thermal",), "tsi_thermal": ("tsi_mech",),
                   "fsi_fluid": ("fsi_solid",), "fsi_solid": ("fsi_fluid",)}
 # A side that states it is the Neumann (or Dirichlet) side: `SIDE = "neumann"`, or the first line
@@ -2563,12 +3187,23 @@ def _contracts_by_role() -> dict:
                 continue
             if text and not err:
                 texts[(key, role or "base")] = text
+        # THE SHIPPED FILE OF A BASE CONTRACT THE DOORS SERVE AS A SCAFFOLD (4C, DUNE-fem: contract_integrity.
+        # _shipped): its served form is a contract text of its own, role "shipped", so a side carrying it is read as
+        # that text, never as the nearest other variant of its code (measured, batch 10R item 8: the unchanged DUNE-fem
+        # heat file was read as the elastic contract and told it lost that contract's served functions)
+        try:
+            _path, _lbl, _err = ck.resolve_participant(key, "")
+            _sh = ck._serve_participant(_path) if (_path is not None and not _err) else ""
+        except Exception:                                     # noqa: BLE001
+            _sh = ""
+        if _sh and texts.get((key, "base")) and _sh != texts[(key, "base")]:
+            texts[(key, "shipped")] = _sh
         for q in sorted(_PARTICIPANT_DIR.glob(f"participant_[tf]si_*_{key}.py")):
             try:
                 texts[(key, "_".join(q.stem.split("_")[1:3]))] = ck._serve_participant(q)
             except Exception:                                     # noqa: BLE001
                 continue
-    lines = {kr: frozenset(ln.strip() for ln in t.splitlines() if len(ln.strip()) >= 40)
+    lines = {kr: frozenset(ln.strip() for ln in t.splitlines() if len(ln.strip()) >= _SERVED_LINE_CHARS)
              for kr, t in texts.items()}
     out = {}
     for (key, role), t in texts.items():
@@ -2589,6 +3224,15 @@ def _contracts_by_role() -> dict:
 
 
 _HOLE_BANNER = "THE SOLVE ITSELF IS YOURS AND IS NOT SERVED HERE"
+# SETTINGS (decide which side-role a file is read as, and so which served checks and blocks its write checks name;
+# never a verification label; chosen, not derived):
+#   _BRANCH_LINE_CHARS  a code line of a served branch counts at this many characters or more;
+#   _ROLE_SHARE_MIN, _ROLE_MARGIN  a side's role is the contract whose own lines it carries most, when it carries at
+#                       least _ROLE_SHARE_MIN of them and _ROLE_MARGIN times the next role's share (calibrated over
+#                       376 recorded hand-written sides: the best role held 5 %, the next at most 3 %, see _side_roles).
+_BRANCH_LINE_CHARS = 12
+_ROLE_SHARE_MIN = 0.05
+_ROLE_MARGIN = 3
 # The roles whose contract exchanges one scalar (a temperature and its flux), and the words of a side
 # that exchanges a traction or a displacement instead.
 _SCALAR_ROLES = frozenset({"base", "neumann", "transient", "3d"})
@@ -2614,21 +3258,36 @@ def _served_branches(text: str) -> tuple:
         return ()
     rows = text.splitlines()
     out = []
-    for node in tree.body:
-        if not isinstance(node, ast.If):
-            continue
+
+    def conditionals(stmts):
+        # EVERY CONDITIONAL, AT ANY DEPTH (7 Nov 2026): a branch served under a guard of its own (`if COUPLED:`, the
+        # n = 1 case's) is a served branch as one at the module's level is
+        for st in stmts:
+            if isinstance(st, ast.If):
+                yield st
+                yield from conditionals(st.body)
+                yield from conditionals(st.orelse)
+    for node in conditionals(tree.body):
         side, plain = _side_test(node.test)
         if not side:
             continue
         branches = [(side, node.body)]
         if plain and node.orelse and not (len(node.orelse) == 1 and isinstance(node.orelse[0], ast.If)):
             branches.append((_OTHER_SIDE[side], node.orelse))
+        elif not plain and len(node.orelse) == 1 and isinstance(node.orelse[0], ast.If):
+            # `if A and SIDE == "x": ... elif A: ...` is `if SIDE == "x": ... else: ...` within A's branch: the elif
+            # body is the other side's (the n = 1 case's guard A = COUPLED, measured on the FEBio elastic contract)
+            rest = [v for v in node.test.values if _side_test(v)[0] == ""]
+            guard = rest[0] if len(rest) == 1 else (ast.BoolOp(op=ast.And(), values=rest) if rest else None)
+            el = node.orelse[0]
+            if guard is not None and ast.dump(el.test) == ast.dump(guard):
+                branches.append((_OTHER_SIDE[side], el.body))
         for s, body in branches:
             if not any(isinstance(n, ast.Name) and n.id == "imp" for st in body for n in ast.walk(st)):
                 continue
             lines = [code for st in body if not isinstance(st, ast.Raise)
                      for r in range(st.lineno - 1, getattr(st, "end_lineno", None) or st.lineno)
-                     if len(code := rows[r].split("#", 1)[0].strip()) >= 12]
+                     if len(code := rows[r].split("#", 1)[0].strip()) >= _BRANCH_LINE_CHARS]
             if lines:
                 label = f"`{lines[0][:60]}`" + (f" ... `{lines[-1][:70]}`" if len(lines) > 1 else "")
                 out.append((s, label, frozenset(_squash(l) for l in lines)))
@@ -2652,7 +3311,7 @@ def _side_roles(content: str, partner_text=None) -> list:
     if partner_text:
         have = {ln.strip() for ln in partner_text.splitlines()}
         best = max(((len(v[0] & have) / len(v[0]), kr) for kr, v in table.items() if v[0]), default=None)
-        if best and best[0] >= 0.5:
+        if best and best[0] >= _SERVED_SHARE:
             want = _PARTNER_ROLES.get(best[1][1], (best[1][1],))
             cands = [kr for kr in cands if kr[1] in want]    # none: its code serves no such contract
     side = _stated_side(content)
@@ -2664,9 +3323,12 @@ def _side_roles(content: str, partner_text=None) -> list:
     have = {ln.strip() for ln in content.splitlines()}
     scores = sorted(((len(table[kr][1] & have) / len(table[kr][1]), kr) for kr in cands if table[kr][1]),
                     reverse=True)
-    if scores and scores[0][0] >= 0.05 and (len(scores) == 1 or 3 * scores[1][0] <= scores[0][0]):
+    if scores and scores[0][0] >= _ROLE_SHARE_MIN and (len(scores) == 1
+                                                       or _ROLE_MARGIN * scores[1][0] <= scores[0][0]):
         return [scores[0][1]]
-    return cands
+    # a shipped file (role "shipped") is the side's contract only where the side's own lines say so (above): a side
+    # they do not tell apart is read as the contracts the doors serve
+    return [kr for kr in cands if kr[1] != "shipped"] or cands
 
 
 def _served_checks_lacking(content: str, partner_text=None) -> list:
@@ -2721,8 +3383,8 @@ def missing_export_selfcheck(content: str) -> str:
         "this script writes exports.json but carries no EXPORT SELF-CHECK. The "
         "served contract has one, and it is the block that stops the three "
         "exports that look fine and are worthless: a non-finite field; a "
-        "Neumann side whose imported load never entered the assembled system "
-        "(it returns the no-load answer and a flux of ~0 against a nonzero "
+        "Neumann side whose field solves for the volume load alone although a "
+        "load was imported (a recovered flux of ~0 against a nonzero "
         "partner); and a flux that is the partner's array negated rather than "
         "recovered from this side's own system. Each of those converges "
         "beautifully to a wrong answer. Copy the block back from the served "
@@ -2906,6 +3568,7 @@ def _is_mask(expr: str, body: str, upto: int, depth: int = 0) -> bool:
         arg = g.group(1).strip()
         return bool(_REGION.search(arg)) or (bool(re.fullmatch(r"\w+", arg)) and bool(
             _REGION.search(_last_definition(body, arg, upto))))
+    # SETTING (an analysis bound; decides only how far a name is followed): two aliases deep
     if re.fullmatch(r"\w+", e) and depth < 2:
         d = _last_definition(body, e, upto)
         return bool(d) and _is_mask(d, body, upto, depth + 1)
@@ -3136,7 +3799,9 @@ def imported_values_not_held(content: str, near=None) -> str:
         """What the solve is applied to: 'residual' (f - A u, the lifting present),
         'load' (a linear form's vector alone), or 'unknown' -- and only 'load' is
         a finding: a vector whose definition the script does not show is not
-        called wrong."""
+        called wrong. SETTING (an analysis bound; decides only how far a name is
+        followed): definitions are followed three deep (depth 0 to 2), past that
+        'unknown'."""
         expr = expr.strip()
         base = re.sub(r"\.data\s*$", "", expr)
         if base in mult_src and depth <= 2:            # a temporary a Mult wrote into
@@ -3556,6 +4221,9 @@ def _written_splits(content: str, own: set) -> list:
         tets.append(labels)
         offs.update({lb: c[2] for lb, c in zip(labels, cs)})
         first = first or (line, cs[0][0])
+    # SETTING (decides only whether the split is recognised and then judged by _split_defects, never a verdict): 5 or
+    # 6 tetrahedra (a hexahedron's splits) that name 7 or more of its 8 corners; chosen, not derived (one corner
+    # missing is still read as a split, and judged)
     if 5 <= len(tets) <= 6 and len(set(offs.values())) >= 7:
         out.append(("the tetrahedra named by their corners", first[0], tets, offs,
                     _axes_of(tree, first[1])))
@@ -4032,11 +4700,12 @@ _HOLE_RE = re.compile(r"# ── SOLVE ─ [^\n]*?DOES NOT SERVE THIS ─ begin.
 
 @functools.lru_cache(maxsize=1)
 def _served_line_sets() -> tuple:
-    """Per shipped contract, its served lines of 40 characters or more, holes cut."""
+    """Per shipped contract, its served lines of _SERVED_LINE_CHARS characters or more, holes cut."""
     out = []
     for text in _served_templates():
-        lines = frozenset(ln.strip() for ln in _HOLE_RE.sub("", text).splitlines() if len(ln.strip()) >= 40)
-        if len(lines) >= 20:
+        lines = frozenset(ln.strip() for ln in _HOLE_RE.sub("", text).splitlines()
+                          if len(ln.strip()) >= _SERVED_LINE_CHARS)
+        if len(lines) >= _SERVED_LINES_MIN:
             out.append(lines)
     return tuple(out)
 
@@ -4077,7 +4746,7 @@ def _is_served_contract(text: str) -> bool:
     if not sets:
         return True                      # nothing to compare against: the sign decides
     have = {ln.strip() for ln in text.splitlines()}
-    return max(len(ls & have) / len(ls) for ls in sets) >= 0.5
+    return max(len(ls & have) / len(ls) for ls in sets) >= _SERVED_SHARE
 
 
 def hand_written_beside_a_served_side(content: str, near=None) -> str:
@@ -4274,6 +4943,433 @@ def skfem_form_mixes_elements(content: str) -> str:
             f"arrays instead, element by element, e.g. np.where(w.x[0] < X_SPLIT, K_LEFT, K_RIGHT).")
 
 
+
+def whole_vector_stop_test(content: str) -> str:
+    """'' unless a script stops an iteration on the residual's norm over EVERY dof of a system that holds Dirichlet
+    dofs (F-NGSTOP, development round 4, 20 Nov 2026; read in both directions and in scikit-fem's forms since 14C-B,
+    the math referee's review of batch 14). One rule: a stop test reads the unknowns it solves for, the free dofs. At a
+    Dirichlet dof the residual of the assembled system, A u - f, is the boundary reaction, which in general does not
+    vanish at the solution, so a test on the whole vector does not fall however well the iteration converges.
+    MEASURED (round 4): two steady Navier-Stokes runs with NGSolve converged on the free dofs to round-off (Picard at
+    2e-16 by its fourth iteration; Newton 5.6e-4, 1.6e-10, 2.9e-16) while their whole-vector tests stayed at 1.2989 and
+    0.1411, and both handed in a Stokes field in its place; a third ran 200 iterations a level until the clock ran out.
+    scikit-fem holds its Dirichlet dofs the same way: after a condensed solve K u - f is 9.9e-2 over every dof and
+    1.4e-15 over the free ones (scikit-fem 12.0.1, measured).
+    What is read: in a script of NGSolve whose space declares dirichlet=, or of scikit-fem that imposes Dirichlet dofs
+    through condense or enforce, a loop's way out on a comparison -- an `if` whose body breaks or returns, taken when
+    the norm is below its bound (norm < tol, tol > norm), or a while loop's own test, which runs while it is above
+    (norm > tol, tol < norm); `not` turns the direction, and a test the other way (a guard against divergence) is no
+    stop test -- whose residual, either side of the comparison, its numerator where it is a quotient, followed through
+    the names it is assigned from, is a norm (NGSolve's Norm(x), x.Norm() or InnerProduct(x, x); a norm function, as
+    numpy's linalg.norm, of the numbers) of an assembled system's vector over every dof: NGSolve's LinearForm .vec, a
+    vector a form's Apply fills, or a vector assigned a .mat product or a form's .vec; scikit-fem's vector assembled by
+    asm() or a form's .assemble(), or a product (@, .dot) of an assembled matrix, an enforced or condensed one not
+    counted -- with nothing in its own making that restricts it to the free dofs: X.FreeDofs() or
+    basis.complement_dofs() (or a mask kept from them) named, entries set by subscript (through the vector's NumPy
+    view, x.FV().NumPy(), or a name bound to it, too), entries chosen by subscript or np.delete, a product of a
+    free-dof inverse or a condensed solve (zero at every Dirichlet dof). Not named: an increment of the solution (a
+    difference of fields' vectors is the change of a held value at a Dirichlet dof), ngsolve.solvers.Newton (it
+    measures its own way). The limit: it reads these two codes' APIs (another code's whole-vector residual is not read
+    here), a test through a flag or a function the script defines is not followed, nor a norm the script computes
+    itself (a sum of squares, a dot product)."""
+    import ast
+    if not isinstance(content, str):
+        return ""
+    codes = [b for b in backends_in(content) if b in ("ngsolve", "skfem")]
+    if not codes:
+        return ""
+    try:
+        tree = ast.parse(content)
+    except SyntaxError:
+        return ""
+
+    def call_name(c):
+        return c.func.id if isinstance(c.func, ast.Name) else c.func.attr if isinstance(c.func, ast.Attribute) else ""
+    calls = [c for c in ast.walk(tree) if isinstance(c, ast.Call)]
+    # the Dirichlet dofs, in each code's terms: NGSolve's space declares them, scikit-fem's condense or enforce imposes
+    code = ("ngsolve" if "ngsolve" in codes and any(isinstance(n, ast.keyword) and n.arg == "dirichlet"
+                                                    for n in ast.walk(tree))
+            else "skfem" if "skfem" in codes and any(call_name(c) in ("condense", "enforce") for c in calls) else None)
+    if code is None:
+        return ""
+    lines = content.splitlines()
+    # NGSolve: the names a form constructor binds, and the vectors a form's Apply fills (a.Apply(u.vec, r): r is its
+    # residual)
+    forms = {t.id for n in ast.walk(tree) if isinstance(n, ast.Assign) and isinstance(n.value, ast.Call)
+             and call_name(n.value) in ("LinearForm", "BilinearForm") for t in n.targets if isinstance(t, ast.Name)}
+    applied = {c.args[1].id for c in calls if call_name(c) == "Apply"
+               and len(c.args) == 2 and isinstance(c.args[1], ast.Name)}
+
+    def view_base(e):
+        """x for x.FV() and x.FV().NumPy(), NGSolve's views of a vector's numbers; None otherwise."""
+        if isinstance(e, ast.Call) and isinstance(e.func, ast.Attribute) and e.func.attr == "NumPy" and not e.args:
+            e = e.func.value
+        if isinstance(e, ast.Call) and isinstance(e.func, ast.Attribute) and e.func.attr == "FV" and not e.args:
+            return e.func.value
+        return None
+
+    def assigns(scope):
+        """name -> [(target, value)] for every assignment in a scope: attribute and subscript targets under their base
+        name (`r.data = ...`, `r[i] = ...`, through a view `r.FV().NumPy()[i] = ...`), each name of a tuple target
+        with the whole value."""
+        out = {}
+        for n in ast.walk(scope):
+            tgts, val = ([n.targets, n.value] if isinstance(n, ast.Assign) else
+                         [[n.target], n.value] if isinstance(n, (ast.AugAssign, ast.AnnAssign)) else [[], None])
+            for tg in (tgts if val is not None else []):
+                for one in (tg.elts if isinstance(tg, (ast.Tuple, ast.List)) else [tg]):
+                    one = one.value if isinstance(one, ast.Starred) else one
+                    base = one
+                    while True:
+                        if isinstance(base, (ast.Attribute, ast.Subscript)):
+                            base = base.value
+                        elif view_base(base) is not None:
+                            base = view_base(base)
+                        else:
+                            break
+                    if isinstance(base, ast.Name):
+                        out.setdefault(base.id, []).append((one, val))
+        return out
+
+    def says_free(node):
+        t = ast.unparse(node).lower().replace("_", "")
+        return "freedofs" in t or "complementdofs" in t
+    # the names a free-dof mask is kept under (fd = X.FreeDofs(), I = basis.complement_dofs(D)): reading one
+    # restricts to the free dofs too
+    masks = {t.id for n in ast.walk(tree) if isinstance(n, ast.Assign) and says_free(n.value)
+             and not (isinstance(n.value, ast.Call) and call_name(n.value) == "Inverse")
+             for t in n.targets if isinstance(t, ast.Name)}
+
+    def names_free(node):
+        return says_free(node) or any(isinstance(c, ast.Name) and c.id in masks for c in ast.walk(node))
+
+    def free_inverse(node, A):
+        if isinstance(node, ast.Call) and call_name(node) == "Inverse":
+            return names_free(node)
+        return isinstance(node, ast.Name) and any(free_inverse(v, A) for _t, v in A.get(node.id, []))
+
+    def restricts(val, A):
+        """A value that holds only free entries by its own making: one that names the free dofs, entries chosen by
+        subscript or removed by np.delete, a product of a free-dof inverse, or a condensed or enforced system."""
+        return (names_free(val) or isinstance(val, ast.Subscript)
+                or (isinstance(val, ast.BinOp) and isinstance(val.op, ast.Mult) and free_inverse(val.left, A))
+                or any(isinstance(c, ast.Call) and call_name(c) in ("delete", "condense", "enforce")
+                       for c in ast.walk(val)))
+
+    def free_only(name, A):
+        """The vector is made free-dof only by its own assignments, or entries set by subscript through a name bound
+        to its NumPy view (reading a field a free-dof solve produced does not restrict a residual formed from it)."""
+        views = [v for v, pairs in A.items() if any(isinstance(view_base(w), ast.Name) and view_base(w).id == name
+                                                    for _t, w in pairs)]
+        return any(isinstance(tg, ast.Subscript) or restricts(val, A) for tg, val in A.get(name, [])) or any(
+            isinstance(tg, ast.Subscript) for v in views for tg, _w in A.get(v, []))
+
+    # scikit-fem: the names an assembly binds (asm(form, basis), form.assemble(basis)); one an enforce or a condense
+    # rebinds holds the system with its Dirichlet rows replaced or removed, not the whole one
+    def rebound(name, A):
+        return any(isinstance(c, ast.Call) and call_name(c) in ("enforce", "condense")
+                   for _t, v in A.get(name, []) for c in ast.walk(v))
+
+    def assembled(A):
+        return {k for k, pairs in A.items()
+                if any(isinstance(v, ast.Call) and call_name(v) in ("asm", "assemble") for _t, v in pairs)
+                and not rebound(k, A)}
+
+    def carries_form(val, A):
+        if code == "ngsolve":
+            return any(isinstance(c, ast.Attribute) and (c.attr == "mat" or (
+                c.attr == "vec" and isinstance(c.value, ast.Name) and c.value.id in forms)) for c in ast.walk(val))
+        sys_ = assembled(A)
+        return (isinstance(val, ast.Call) and call_name(val) in ("asm", "assemble")) or any(
+            (isinstance(c, ast.BinOp) and isinstance(c.op, ast.MatMult) and isinstance(c.left, ast.Name)
+             and c.left.id in sys_) or (isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute)
+                                        and c.func.attr == "dot" and isinstance(c.func.value, ast.Name)
+                                        and c.func.value.id in sys_) for c in ast.walk(val))
+
+    # the names a GridFunction binds: a field's vector, and a difference of two (an increment), is no residual
+    fields = {t.id for n in ast.walk(tree) if isinstance(n, ast.Assign) and isinstance(n.value, ast.Call)
+              and call_name(n.value) == "GridFunction" for t in n.targets if isinstance(t, ast.Name)}
+
+    def residual(expr, A):
+        """A form's .vec, a vector a form's Apply fills, or a name assigned a value that carries an assembled system
+        (NGSolve: a .mat or a form's .vec; scikit-fem: an assembly, or a product of an assembled matrix), directly or
+        through one name assigned such a value (a matrix product kept in its own vector); a field's name, and a name
+        an enforce or a condense rebinds, is not followed. An expression written in the norm's call is read as it
+        stands."""
+        if isinstance(expr, ast.Attribute) and expr.attr == "vec":
+            return isinstance(expr.value, ast.Name) and expr.value.id in forms
+        if not isinstance(expr, ast.Name):
+            return isinstance(expr, (ast.BinOp, ast.Call)) and carries_form(expr, A)
+        if expr.id in applied:
+            return True
+        vals = [v for _t, v in A.get(expr.id, [])]
+        return any(carries_form(v, A) for v in vals) or any(
+            carries_form(w, A) for v in vals for c in ast.walk(v) if isinstance(c, ast.Name) and c.id != expr.id
+            and c.id not in fields and not rebound(c.id, A) for _t, w in A.get(c.id, []))
+
+    def numerator(e):
+        while True:
+            if isinstance(e, ast.BinOp) and isinstance(e.op, (ast.Div, ast.Pow)):
+                e = e.left
+            elif isinstance(e, ast.IfExp):
+                e = e.body
+            elif isinstance(e, ast.Call) and call_name(e) in ("abs", "float", "sqrt") and e.args:
+                e = e.args[0]
+            else:
+                return e
+
+    def stop_sides(node, below):
+        """The side of each comparison that a stop test bounds: below=True for an `if` that breaks (norm < tol, tol >
+        norm), False for a while loop's own test (norm > tol, tol < norm); `not` turns it."""
+        if isinstance(node, ast.BoolOp):
+            for v in node.values:
+                yield from stop_sides(v, below)
+        elif isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+            yield from stop_sides(node.operand, not below)
+        elif isinstance(node, ast.Compare):
+            terms = [node.left] + list(node.comparators)
+            for a, op, b in zip(terms, node.ops, terms[1:]):
+                if isinstance(op, (ast.Lt, ast.LtE)):
+                    yield a if below else b
+                elif isinstance(op, (ast.Gt, ast.GtE)):
+                    yield b if below else a
+
+    # the names the script binds itself (a function it defines, a name it assigns): a bare norm(...) of the script's own
+    # is no norm function of a library and is not followed (the math referee on 721a7446: a correct script that
+    # defines its own norm over the free dofs was named as a whole-vector test)
+    own_names = ({n.name for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+                 | {t.id for n in ast.walk(tree) if isinstance(n, ast.Assign) for t in n.targets
+                    if isinstance(t, ast.Name)})
+
+    def norm_of(e):
+        """The vector a norm call reads: NGSolve's x.Norm(), Norm(x), InnerProduct(x, x), x.InnerProduct(x); a norm
+        function (numpy's linalg.norm, a bare norm the script does not bind itself) of the numbers. None for anything
+        else."""
+        if not isinstance(e, ast.Call):
+            return None
+        f = e.func
+        if isinstance(f, ast.Attribute) and f.attr == "Norm" and not e.args:
+            return f.value
+        if isinstance(f, ast.Name) and f.id == "Norm" and len(e.args) == 1:
+            return e.args[0]
+        if call_name(e) == "InnerProduct":
+            a, b = (e.args + [None, None])[:2] if isinstance(f, ast.Name) else (f.value, e.args[0] if e.args else None)
+            return a if a is not None and b is not None and ast.unparse(a) == ast.unparse(b) else None
+        if (ast.unparse(f).endswith("linalg.norm") or (isinstance(f, ast.Name) and f.id == "norm"
+                                                       and "norm" not in own_names)) and e.args:
+            return e.args[0]
+        return None
+
+    def normed(test, A, below):
+        """The vectors whose norm a stop test's residual is, followed through the names it is assigned from."""
+        found, todo, seen = [], list(stop_sides(test, below)), set()
+        while todo:
+            e = numerator(todo.pop())
+            x = norm_of(e)
+            while isinstance(x, ast.Call) and call_name(x) in ("array", "asarray") and x.args:     # norm(np.array(r))
+                x = x.args[0]
+            if x is not None:
+                if names_free(x) or isinstance(x, ast.Subscript) or (
+                        isinstance(x, ast.Name) and any(restricts(v, A) for _t, v in A.get(x.id, []))):
+                    continue
+                base = x
+                while view_base(base) is not None:                                   # r.FV().NumPy()
+                    base = view_base(base)
+                if isinstance(base, ast.Name) and not residual(base, A):         # a NumPy copy of a vector
+                    base = next((c for _t, v in A.get(base.id, []) for c in ast.walk(v)
+                                 if isinstance(c, ast.Name) and residual(c, A)), base)
+                found.append(base)
+            elif isinstance(e, ast.Name) and e.id not in seen:
+                seen.add(e.id)
+                todo += [v for _t, v in A.get(e.id, [])]
+        return found
+
+    funcs = [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+    in_func = {id(n) for f in funcs for n in ast.walk(f)}
+    said, out = set(), []
+    for scope in [tree] + funcs:
+        A = assigns(scope)
+        for loop in (n for n in ast.walk(scope) if isinstance(n, (ast.For, ast.While))
+                     and (scope is not tree or id(n) not in in_func)):
+            tests = [(loop.lineno, loop.test, False)] if isinstance(loop, ast.While) else []
+            tests += [(n.lineno, n.test, True) for n in ast.walk(loop) if isinstance(n, ast.If)
+                      and any(isinstance(st, (ast.Break, ast.Return)) for st in n.body)]
+            for line, test, below in tests:
+                if line in said or not any(isinstance(c, ast.Compare) for c in ast.walk(test)):
+                    continue
+                for vec in normed(test, A, below):
+                    if not residual(vec, A) or names_free(vec) or (
+                            isinstance(vec, ast.Name) and free_only(vec.id, A)):
+                        continue
+                    said.add(line)
+                    code_line = lines[line - 1].strip()[:90] if 0 < line <= len(lines) else ""
+                    out.append(f"line {line} (`{code_line}`) stops the iteration on the norm of `{ast.unparse(vec)}`, "
+                               f"the residual over every dof of "
+                               + ("a space that declares dirichlet=" if code == "ngsolve" else
+                                  "a system whose Dirichlet dofs condense or enforce imposes"))
+                    break
+    if not out:
+        return ""
+    if code == "ngsolve":
+        return ("; ".join(out) + ". At a Dirichlet dof the residual of the assembled form is the boundary reaction, "
+                "which in general does not vanish at the solution, so a test on the whole vector does not fall however "
+                "well the iteration converges (measured: a Newton iteration at 2.9e-16 on the free dofs while its "
+                "whole-vector test stayed at 0.141; ngsolve.solvers.Newton measures its own way). A stop test reads "
+                "the unknowns it solves for: the residual's entries at the free dofs, X.FreeDofs() (NGSolve fact 8).")
+    return ("; ".join(out) + ". At a Dirichlet dof the residual of the assembled system, K @ u - f, is the boundary "
+            "reaction, which in general does not vanish at the solution, so a test on the whole vector does not fall "
+            "however well the iteration converges (measured on this install: 9.9e-2 over every dof against 1.4e-15 "
+            "over the free ones after a condensed solve). A stop test reads the unknowns it solves for: the "
+            "residual's entries at the free dofs, basis.complement_dofs(D), or the condensed system's (scikit-fem "
+            "fact 6).")
+
+
+# THE DEGREE OF AN EXPRESSION IN THE TRIAL FUNCTION (nonlinear_matrix_form), by what each call of NGSolve's makes of the
+# degrees of its arguments
+_NG_DEGREE = {
+    **dict.fromkeys(("grad", "Grad", "div", "curl", "Sym", "Skew", "Trace", "CF", "CoefficientFunction", "SymbolicBFI",
+                     "Deriv", "Other", "Operator"), lambda d: max(d, default=0)),
+    **dict.fromkeys(("InnerProduct", "OuterProduct", "Cross"), sum),
+    **dict.fromkeys(("exp", "log", "sqrt", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sinh", "cosh", "tanh",
+                     "erf", "pow", "Norm", "Det", "Inv", "Cof"), lambda d: float("inf") if any(d) else 0)}
+
+
+def nonlinear_matrix_form(content: str) -> str:
+    """'' unless an NGSolve script takes the matrix of a BilinearForm that holds a term not linear in the trial function
+    (development round 14). MEASURED on this install: BilinearForm.Assemble() says nothing of such a term, and a product
+    of the trial function with its own gradient (Grad(u) * u, div(u) * u) adds nothing to the matrix. Two recorded runs
+    of a steady Navier-Stokes problem wrote its convection so, took a.mat * gfu.vec for the residual and a.mat for the
+    Jacobian, and handed in a Stokes flow; the hand-in audit can name it afterwards, and nothing said it when the script
+    was written.
+    What is read: the expressions a script adds to a BilinearForm, through the names it assigns, in their degree in the
+    trial function (what TrialFunction() gives, or the first half of TnT()); a call that is not known is not judged. Not
+    named: a form whose linearization or value about an iterate is taken (AssembleLinearization, Apply, Energy), one
+    handed to a Newton solver or to a function of the script, one whose .mat is not read, and a term that holds a
+    GridFunction in the place of one trial function."""
+    import ast
+    if not isinstance(content, str) or "BilinearForm" not in content or "ngsolve" not in backends_in(content):
+        return ""
+    try:
+        tree = ast.parse(content)
+    except SyntaxError:
+        return ""
+    funcs = [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+    own_calls = {f.name for f in funcs}
+
+    def call_name(c):
+        f = getattr(c, "func", None)
+        return f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else ""
+
+    def nodes_of(scope):
+        """The nodes of a scope, those of the functions defined in it left out."""
+        todo, got = list(ast.iter_child_nodes(scope)), []
+        while todo:
+            n = todo.pop()
+            got.append(n)
+            if not isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                todo += ast.iter_child_nodes(n)
+        return got
+
+    def where(n):
+        """A statement's place: its line, then its column, for statements that share one line (a = BilinearForm(X);
+        a += term; a.Assemble()), which nodes_of yields in reverse order."""
+        return n.lineno, n.col_offset
+
+    def bindings(scope):
+        """{name: [(place, the expression it is bound to, "trial", or None where that is not read)]}, in order of
+        place."""
+        got: dict = {}
+
+        def bind(t, v, at):
+            if isinstance(t, ast.Name):
+                got.setdefault(t.id, []).append((at, v))
+            elif isinstance(t, (ast.Tuple, ast.List)):
+                same = isinstance(v, (ast.Tuple, ast.List)) and len(v.elts) == len(t.elts)
+                for i, a in enumerate(t.elts):
+                    bind(a, v.elts[i] if same else v if v == "trial" else None, at)
+        for n in (n for n in nodes_of(scope) if isinstance(n, ast.Assign)):
+            for t in n.targets:
+                if call_name(n.value) == "TnT" and isinstance(t, (ast.Tuple, ast.List)) and len(t.elts) == 2:
+                    bind(t.elts[0], "trial", where(n))                       # (u, p), (v, q) = X.TnT()
+                    bind(t.elts[1], None, where(n))
+                else:
+                    bind(t, "trial" if call_name(n.value) == "TrialFunction" else n.value, where(n))
+        return {k: sorted(v, key=lambda b: b[0]) for k, v in got.items()}
+
+    def read(e, at, place):
+        """(the degree of an expression in the trial function, None where it is not read; the smallest part of it that
+        is not linear in it, or None), its names read in the bindings `at` as a statement at `place` finds them."""
+        def of(parts, degree):
+            got = [read(x, at, place) for x in parts]
+            d = None if any(g[0] is None for g in got) else degree([g[0] for g in got])
+            return d, next((bad for _d, bad in got if bad is not None), e if d is not None and d > 1 else None)
+        if isinstance(e, ast.Name):
+            ln, v = next(((ln, v) for ln, v in reversed(at.get(e.id, [])) if ln < place), ((0, 0), None))
+            return (1, None) if v == "trial" else (0, None) if v is None else read(v, at, ln)
+        if isinstance(e, ast.BinOp):
+            if isinstance(e.op, (ast.Add, ast.Sub)):
+                d, bad = of([e.left, e.right], max)
+                return d, None if bad is e else bad                          # a sum is named by its term
+            if isinstance(e.op, (ast.Mult, ast.MatMult)):
+                return of([e.left, e.right], sum)
+            if isinstance(e.op, ast.Div):
+                return of([e.left, e.right], lambda d: float("inf") if d[1] else d[0])
+            if isinstance(e.op, ast.Pow):
+                n = e.right.value if isinstance(e.right, ast.Constant) and isinstance(e.right.value, int) else 0
+                return of([e.left], lambda d: 0 if not d[0] else d[0] * n if n > 0 else float("inf"))
+        if isinstance(e, ast.UnaryOp):
+            return read(e.operand, at, place)
+        if isinstance(e, (ast.Subscript, ast.Attribute)):
+            return read(e.value, at, place)
+        if isinstance(e, (ast.Tuple, ast.List)):
+            return of(e.elts, lambda d: max(d, default=0))
+        if isinstance(e, ast.Call) and call_name(e) != "TrialFunction":
+            known = None if call_name(e) in own_calls else _NG_DEGREE.get(call_name(e))
+            d, bad = of([*e.args, *([e.func.value] if isinstance(e.func, ast.Attribute) else [])],       # u.Trace()
+                        known or (lambda d: None if any(d) else 0))
+            return d, bad if known else None
+        return (1, None) if isinstance(e, ast.Call) else (0, None) if isinstance(e, ast.Constant) else (None, None)
+    out = []
+    for scope in [tree, *funcs]:
+        at = {**bindings(tree), **(bindings(scope) if scope is not tree else {})}
+        forms, made = {}, {}              # the BilinearForms bound here -> [(what is added, its place)]; -> Assemble()
+        sets = [n for n in nodes_of(scope) if isinstance(n, (ast.Assign, ast.AugAssign))]
+        for n in sorted(sets, key=where):
+            t, c = (n.targets[0] if isinstance(n, ast.Assign) else n.target), n.value
+            if not isinstance(t, ast.Name):
+                continue
+            of = getattr(getattr(c, "func", None), "value", None)
+            if call_name(c) == "Assemble" and call_name(of) == "BilinearForm":
+                c, made[t.id] = of, n.lineno                                 # a = BilinearForm(...).Assemble()
+            if isinstance(n, ast.Assign) and call_name(c) == "BilinearForm":
+                forms.setdefault(t.id, []).extend((x, where(n)) for x in c.args)
+            elif isinstance(n, ast.AugAssign) and t.id in forms:
+                forms[t.id].append((c, where(n)))
+        for form, added in forms.items():
+            read_of = [n for n in ast.walk(scope) if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name)
+                       and n.value.id == form]
+            uses = {n.attr: n.lineno for n in sorted(read_of, key=lambda n: -n.lineno)}          # each one's first line
+            made.setdefault(form, uses.get("Assemble"))
+            handed = {call_name(c) for c in ast.walk(scope) if isinstance(c, ast.Call) and any(
+                isinstance(x, ast.Name) and x.id == form for x in [*c.args, *(k.value for k in c.keywords)])}
+            if not made[form] or "mat" not in uses or {"AssembleLinearization", "Apply", "Energy"} & set(uses):
+                continue
+            if handed & own_calls or any("newton" in h.lower() for h in handed):
+                continue
+            for bad in (read(x, at, place)[1] for x, place in added):
+                if bad is not None:
+                    out.append(f"the BilinearForm {form} holds `{ast.unparse(bad)}` (line {bad.lineno}), which is not "
+                               f"linear in the trial function, and {form}.Assemble() (line {made[form]}) makes a "
+                               f"matrix of it")
+    if not out:
+        return ""
+    return ("; ".join(dict.fromkeys(out)) + ". A matrix is linear in the trial function, so it is not that term's, and "
+            "NGSolve says nothing (measured on this install: a product of the trial function with its own gradient, "
+            "Grad(u) * u, adds nothing to the matrix). Such a term is linearized about the current iterate: "
+            "a.AssembleLinearization(gfu.vec), with the residual of a.Apply(gfu.vec, r), or ngsolve.solvers.Newton; or "
+            "the iterate, a GridFunction, stands in the place of one of its trial functions.")
+
+
 # A statement that cannot stop the run: pass, continue, break, a print, or an assignment with no call.
 _CANNOT_STOP = re.compile(r"pass|continue|break|print\(.*\)|[\w.\[\]\s,:\-+*/'\"]+[+\-*/]?=[^()\n]*")
 
@@ -4284,6 +5380,8 @@ def _template_of(content: str):
     if not isinstance(content, str) or not _is_served_contract(content):
         return None
     first = content.lstrip().split("\n", 1)[0].strip()
+    # SETTING (decides only whether a template is matched by its first line, never a verdict): a first docstring
+    # line of 20 characters or more; chosen, not derived (a shorter one could open several contracts alike)
     if not first.startswith('"""') or len(first) < 20:
         return None
     for text in _served_templates():
@@ -4325,10 +5423,19 @@ def _enclosing_side(rows: list, i: int) -> str:
     return ""
 
 
+# SETTINGS (decide which served stops are matched in a file, and so the SERVED GUARD REMOVED / LOST SERVED BLOCKS
+# findings, never a verification label; chosen, not derived): a stop's message is matched by its head, its first
+# 30 characters, and labelled by its first 50; a head of fewer than _STOP_HEAD_CHARS characters names no stop of its
+# own (it would match unrelated text); a matched head is a kept stop when `raise SystemExit` or `sys.exit` stands in
+# the 40 characters before it.
+_STOP_HEAD_CHARS = 12
+
+
 def _guards_of(template: str, inside=()) -> list:
     """The served refusals of a contract text, (condition or None, message head, label, the side it
     serves or '') each, in the served lines only (a hole's own stops are never served). A stop on a
-    row inside one of the (first row, last row) spans of `inside` is left out."""
+    row inside one of the (first row, last row) spans of `inside` is left out. A stop's condition is
+    the `if ...:` header that is the nearest code line above it (blank and comment lines skipped)."""
     # THE HOLE'S OWN LINES ARE NEVER SERVED: the contract reaches the agent
     # with every hole elided, so a refusal inside a hole (the "hole is not
     # filled" stop) is not a guard the agent received. Measured: the pristine
@@ -4361,14 +5468,14 @@ def _guards_of(template: str, inside=()) -> list:
         if "not filled" in full or "DOES NOT SERVE" in full:
             continue
         cond = None
-        for j in range(i - 1, max(-1, i - 4), -1):
+        for j in range(i - 1, -1, -1):
             prev = hole_lines[j].strip()
             if not prev or prev.startswith("#"):
                 continue
             if prev.startswith("if ") and prev.endswith(":"):
                 cond = _squash(prev)
             break
-        if (cond, head, full[:50]) not in [g[:3] for g in guards] and (cond or len(head) >= 12):
+        if (cond, head, full[:50]) not in [g[:3] for g in guards] and (cond or len(head) >= _STOP_HEAD_CHARS):
             guards.append((cond, head, full[:50], _enclosing_side(hole_lines, i)))
     return guards
 
@@ -4411,7 +5518,7 @@ def _guard_state(content: str, cond, head: str, body_lines=None, norm_body=None)
                 state = "edited"
             else:
                 state = state or "changed"
-    if len(head) >= 12:
+    if len(head) >= _STOP_HEAD_CHARS:
         for mm in re.finditer(re.escape(head), content):
             before = content[max(0, mm.start() - 40):mm.start()]
             if "raise SystemExit" in before or "sys.exit" in before:
@@ -4473,7 +5580,7 @@ def _stop_tests(text: str) -> dict:
         if name not in ("SystemExit", "exit"):
             continue
         h = head(call.args[0])
-        if len(h) < 12:
+        if len(h) < _STOP_HEAD_CHARS:
             continue
         cur, test = node, None
         while cur in parent:
@@ -4559,14 +5666,23 @@ def _stop_reads(text: str, head: str, served: bool = False):
     if found is None:
         return None
     cur, test = found, None
+    # THE STATEMENTS ABOVE THE STOP IN EVERY BLOCK THAT ENCLOSES IT (7 Nov 2026): a stop served under a guard of its
+    # own (`if COUPLED:`, the n = 1 case's) reads lines in that block too; outermost first, so that the walk below
+    # follows the nearest first
+    blocks: list = []
     while cur in parent and not isinstance(parent[cur], ast.Module):
         up = parent[cur]
         if test is None and isinstance(up, ast.If) and cur in up.body:
             test = up.test
+        for field in ("body", "orelse", "finalbody"):
+            seq = getattr(up, field, None)
+            if isinstance(seq, list) and cur in seq:
+                blocks.append(seq[:seq.index(cur)])
+                break
         cur = up
     if cur not in tree.body:
         return None
-    above = tree.body[:tree.body.index(cur)]
+    above = tree.body[:tree.body.index(cur)] + [st for seq in reversed(blocks) for st in seq]
     if served:
         edit = _edit_rows(text)
         above = [st for st in above if not any(a <= st.lineno <= b for a, b in edit)]
@@ -4652,11 +5768,11 @@ def _condition_changed(content: str, template: str, head: str):
 
 
 def _unset_guard_now_unreachable(cond, content: str) -> bool:
-    """True for a served stop on an unset placeholder (`if NAME is None:`) whose placeholder the
-    file now sets to something else: the stop can no longer fire, and dropping it loses nothing.
-    Measured: a fill that set FULL_OUTER_DIRICHLET = True and dropped the "is unset" stop drew
-    SERVED GUARD REMOVED three times."""
-    m = re.fullmatch(r"if(\w+)isNone:", cond or "")
+    """True for a served stop on an unset placeholder (`if NAME is None:`, or `if A and NAME is None:`, the same stop
+    within A's branch) whose placeholder the file now sets to something else: the stop can no longer fire, and
+    dropping it loses nothing. Measured: a fill that set FULL_OUTER_DIRICHLET = True and dropped the "is unset" stop
+    drew SERVED GUARD REMOVED three times."""
+    m = re.fullmatch(r"if(?:[A-Za-z_]\w*?and)?([A-Za-z_]\w*)isNone:", cond or "")
     return bool(m) and bool(re.search(rf"^{m.group(1)}\s*=\s*(?!None\b)\S", content, re.M))
 
 
@@ -4693,6 +5809,7 @@ def served_guard_removed(content: str, near=None) -> str:
         gone.append(_lost_label(label or head or (cond or "")[:40], state))
     if not gone:
         return ""
+    # SETTING (a display cap): the finding names at most 4 of the lost stops
     return (f"SERVED GUARD REMOVED: {len(gone)} of the {len(guards)} refusals this contract came with "
             f"are gone, demoted to a print, narrowed, edited so that they no longer stop the run, or "
             f"no longer test what the served ones test: "
@@ -4754,7 +5871,7 @@ def served_blocks_lost(content: str, near=None) -> str:
         return ""
     table = _contracts_by_role()
     roles = _side_roles(content)
-    if len(roles) != 1 or len(table.get(roles[0], ())) < 5:
+    if len(roles) != 1 or roles[0] not in table:
         return ""
     code, role = roles[0]
     # A SIDE THAT EXCHANGES A TRACTION OR A DISPLACEMENT IS NOT JUDGED AGAINST A HEAT CONTRACT.
@@ -4776,10 +5893,10 @@ def served_blocks_lost(content: str, near=None) -> str:
     # from (the retired DUNE-fem heat file as the elastic role) 0.11 or less.
     have = set(norm_body)
     stripped = {ln.strip() for ln in body_lines}
-    for s, label, lines in branches if 2 * len(_own & stripped) >= len(_own) else ():
+    for s, label, lines in branches if len(_own & stripped) >= _SERVED_SHARE * len(_own) else ():
         if not side or s == side:
             blocks.append((f"the served {s} branch that takes the partner's data in, {label}",
-                           2 * sum(1 for ln in lines if ln in have) >= len(lines)))
+                           sum(1 for ln in lines if ln in have) >= _SERVED_SHARE * len(lines)))
     for name, s in funcs:
         if not side or not s or s == side:
             blocks.append((f"the function {name}()",
@@ -4794,7 +5911,7 @@ def served_blocks_lost(content: str, near=None) -> str:
             blocks.append(("the stop " + _lost_label(label or head or (cond or "")[:40], state),
                            state in ("kept", "changed")))
     kept = sum(1 for _b, k in blocks if k)
-    if not blocks or 2 * kept < len(blocks) or kept == len(blocks):
+    if not blocks or kept < _SERVED_SHARE * len(blocks) or kept == len(blocks):
         return ""                                        # not written from it, or nothing lost
     if hand_written_beside_a_served_side(content, near=near):
         return ""
@@ -4807,6 +5924,7 @@ def served_blocks_lost(content: str, near=None) -> str:
             + (f", variant='{role}'" if role != "base" else "")
             + ", path=<another file>) writes that contract beside this one to copy from."
             if role == "base" or role in _DOOR_ROLES or role.startswith("fsi_") else "")
+    # SETTING (a display cap): the finding names at most 6 of the lost blocks
     return (f"LOST SERVED BLOCKS: this file is written from {where} (it carries {kept} of the "
             f"{len(blocks)} served blocks that contract has for {'the ' + side if side else 'either'} "
             f"side) and no longer carries {len(lost)}: {'; '.join(lost[:6])}"
@@ -4929,10 +6047,20 @@ def served_program_checks_lost(content: str, name: str = "", near=None) -> str:
             + (f"{'; nor' if lost else '; it lacks'} the console line{'s' if len(gone) > 1 else ''} "
                f"{_named(gone)} the wrapper reads" if gone else "")
             + ". They are served code, not part of the five holes: each stops a run whose field would be "
-              "wrong (measured: a program rewritten whole lost every stop, and its next 11 minutes went to "
-              "the defect the lost SOLVE stop names). Copy them back from the served program, which "
+              "wrong (measured: a program rewritten whole lost every stop, and much of its remaining time went to the defect the lost SOLVE stop names). Copy them back from the served program, which "
               f"write_participant_contract(solver='dealii'{var}, path='<a new folder>/participant_copy.py') "
               "writes into that folder, and keep your own code in its holes.")
+
+
+class _AskedSet(set):
+    """The codes asked about, each under its key: knowledge(solver='4C') asks about 'fourc'."""
+
+    def add(self, name):
+        try:
+            from tools.coupling_knowledge import _ALIAS_CANON   # noqa: PLC0415
+        except Exception:                                      # noqa: BLE001
+            _ALIAS_CANON = {}
+        super().add(_ALIAS_CANON.get(name, name))
 
 
 def _solvers_asked_about(near=None):
@@ -4952,6 +6080,7 @@ def _solvers_asked_about(near=None):
         evs = getattr(get_journal(), "events", None) or []
     except Exception:                                          # noqa: BLE001
         evs = []
+    out = _AskedSet()
     for e in evs:
         seen = True
         if getattr(e, "event_type", "") == "knowledge_lookup":
@@ -5010,8 +6139,6 @@ def contract_never_fetched(content: str, near=None) -> str:
         f"asked what {c}'s contract looks like. There is one, it is served, and "
         f"it carries this code's interface handshake, its sign convention, its "
         f"consistent flux recovery and the API calls that stop its runs: "
-        f"knowledge(topic='coupling', solver='{c}'). MEASURED, and it is where "
-        f"coupled runs die: of the recorded runs that got one side exporting "
-        f"and never the other, 17 of 22 had never fetched the silent side's "
-        f"contract, and they averaged 26 write-run-error calls on it afterwards "
-        f"with about 20 still in hand. Asking first costs one call.")
+        f"knowledge(topic='coupling', solver='{c}'). Measured: most runs that "
+        f"got one side exporting and never the other had never fetched the "
+        f"silent side's contract. Asking first costs one call.")

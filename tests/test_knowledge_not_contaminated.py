@@ -60,7 +60,9 @@ REPO = Path(__file__).resolve().parents[1]
 
 # Where knowledge an agent can reach actually lives.
 KNOWLEDGE_ROOTS = [REPO / "src" / "backends", REPO / "src" / "tools",
-                   REPO / "data"]
+                   REPO / "data",
+                   # modules a coupling participant imports; their messages reach the agent
+                   REPO / "src" / "participant_lib"]
 
 # Identifiers of our own evaluation. None of these may appear in knowledge.
 CAMPAIGN_TOKENS = [
@@ -687,52 +689,83 @@ def test_the_expected_result_guard_can_actually_fail():
     assert not _ASSERTED_VALUE.search(legitimate)
 
 
-# AN EXAMPLE SOURCE TERM THAT IS A PIECE OF A DEVELOPMENT PROBLEM'S SOURCE TERM.
+# ── EVALUATION PROBLEM IDS, RUN NAMES AND THE GRADER'S REASON CODES ────────
 #
-# A task states its source term as a polynomial with numeric coefficients, and
-# the easiest example to paste into a docstring, a contract or a rule is the one
-# on the screen. An audit found three, each built from the leading terms of a
-# development problem's source term: an argument example of the weak-form check,
-# the config example of a coupling contract, and the example of the rule that a
-# solver's input language is not Python. An example only has to show the
-# notation, and an expression that no task would use does that without
-# resembling an answer: 2*pi**2*sin(pi*x)*sin(pi*y).
+# 2026-10-07. A design note for two new tools cited the evaluation in the
+# shapes CAMPAIGN_TOKENS did not know: an E-prefixed problem id, a run
+# directory name, a five-digit evaluation seed and the grader's own reason
+# codes. A "why" comment in a new module is where such a phrase lands next,
+# so the shapes are guarded before the code exists.
 #
-# Two adjacent monomials with numeric coefficients, at least one with a power,
-# is the shape. A linear field such as 3*x + 2*y has no power and stays allowed:
-# it is the identity-map check this corpus teaches.
-_MONOMIAL = r"\d+(?:\.\d+)?\*[xyz](?:\*\*\d+)?(?:\*[xyz](?:\*\*\d+)?)*(?:/\d+)?"
-# Every adjacent pair, overlapping ones included: in `3*x + 2*y - 7*x**2*y` the
-# linear pair must not consume the `2*y` that starts the pair with the power. A
-# pair starts at a monomial, never inside a number or a product.
-_POLYNOMIAL_EXAMPLE = re.compile(rf"(?<![\w.*/])(?=({_MONOMIAL}\s*[-+]\s*{_MONOMIAL}))")
+# Scope: the knowledge roots (src/backends, src/tools, data) and src/core, which
+# holds the instructions and the driver's served messages. The shipped
+# src/blind_eval files are the evaluation layer and speak their own verdicts by
+# design; their comments citing runs are a separate hygiene question.
+# Case-sensitive where the shape is an upper-case code, so prose such as "real
+# and refined" stays legal. A five-digit seed is matched with at most one space
+# before it: SPARTA's own `seed` command in its deck templates is padded with a
+# run of spaces and stays legal (write a placeholder `seed <n>` in prose).
+EVALUATION_SHAPES = [
+    re.compile(r"\bE(?:C|DL|DU|FB|FC|FE|KR|NG|SK)\d{1,2}\b"),
+    re.compile(r"\bseeds?\s?\d{4,5}\b", re.I),
+    re.compile(r"_(?:BARE|MCP)_seed\d{1,5}\b", re.I),
+    re.compile(
+        r"\b(?:FLUX_NOT_FROM_SUBMITTED_FIELD|CONSERVATION_IDENTITY_VIOLATED"
+        r"|IFACE_JUMP_(?:CEILING|DECAY|TOL)|IMPLAUSIBLE_(?:MAGNITUDE_COARSE|MAGNITUDE_FINEST|RATE)"
+        r"|INTERFACE_NO_TWO_SIDED_EVIDENCE|INTERFACE_FLUX_ALL_ZERO|MALFORMED_SUBMISSION"
+        r"|INVALID_SUBMISSION|NO_SOLUTION_FILES|NO_HAND_IN|NO_FIELD_FILES|NO_PER_CODE_EXECUTION_EVIDENCE"
+        r"|NO_EXECUTION_EVIDENCE|QOI_(?:LINE_MISSING|OUTSIDE_BAND|OUTSIDE_REFERENCE_TOLERANCE)"
+        r"|RESULT_LINES_MISSING|RUN_LOG_CONTRACT_UNMET|SYNTHETIC_RESIDUAL_HISTORY"
+        r"|UNASSIGNED_SUBDOMAIN_FILES|CORRECT_SUPERCONVERGENT|COULD_NOT_COMPLETE"
+        r"|EVIDENCE_NOT_PROVEN|EVIDENCE_CONTRADICTED|INTERFACE_NOT_SATISFIED"
+        r"|MESH_SEQUENCE_NOT_PRESCRIBED|DECAY_NOT_CLEAN|ORDER_NOT_FITTABLE|FINEST_ERROR_NOT_BELOW_TAU_E"
+        r"|REAL_BUT_NOT_REFINED|REAL_AND_REFINED)\b"),
+]
 
 
-def _polynomial_examples(text: str) -> list:
-    """(start, end, pair) of every adjacent monomial pair with a power in it."""
-    return [(m.start(1), m.end(1), m.group(1)) for m in _POLYNOMIAL_EXAMPLE.finditer(text)
-            if "**" in m.group(1)]
-
-
-def test_no_polynomial_source_term_as_an_example():
-    hits = []
+def _evaluation_shape_files():
     for p in _knowledge_files():
-        text = _served(p.read_text(errors="ignore"), p.suffix)
-        for start, end, _pair in _polynomial_examples(text):
-            line = text[:start].count("\n") + 1
-            hits.append(f"{p.relative_to(REPO)}:~{line}: …{text[max(0, start - 50):end + 20]!r}…")
+        if p not in SHIPPED_BLIND_EVAL:
+            yield p
+    for p in sorted((REPO / "src" / "core").rglob("*")):
+        if p.is_file() and p.suffix in ALLOWED_SUFFIXES and "__pycache__" not in p.parts:
+            yield p
+
+
+def _knowledge_root_hits(rx) -> list[str]:
+    found = []
+    for p in _evaluation_shape_files():
+        try:
+            text = _served(p.read_text(errors="ignore"), p.suffix)
+        except OSError:
+            continue
+        for m in rx.finditer(text):
+            line = text[:m.start()].count("\n") + 1
+            snippet = text[max(0, m.start() - 60):m.end() + 60].replace("\n", " ")
+            found.append(f"{p.relative_to(REPO)}:~{line}: …{snippet.strip()}…")
+    return found
+
+
+@pytest.mark.parametrize("rx", EVALUATION_SHAPES, ids=lambda r: r.pattern[:40])
+def test_no_evaluation_problem_run_or_grader_code_in_knowledge(rx):
+    hits = _knowledge_root_hits(rx)
     assert not hits, (
-        "A polynomial with numeric coefficients is used as an example in agent-reachable text. That is "
-        "the form a manufactured problem's source term takes, and the example at hand is usually a "
-        "development problem's. Show the notation with an expression no task uses, e.g. "
-        "2*pi**2*sin(pi*x)*sin(pi*y).\n  " + "\n  ".join(hits[:8]))
+        "an evaluation problem id, run name, seed or grader reason code in "
+        "product text. Keep the lesson, drop the run.\n  " + "\n  ".join(hits[:8]))
 
 
-def test_the_polynomial_example_guard_can_actually_fail():
-    """Planted: both shapes the audit found, and the shapes that must pass."""
-    assert _polynomial_examples('notation, e.g. "7*x**3*y - 5*x**2*y**2 + ...".')
-    assert _polynomial_examples("e.g. '-4*x**2*y**3/9 + 11*x*y/7 - 3'")
-    # a linear pair in front must not hide the pair with the power behind it
-    assert _polynomial_examples("f = 3*x + 2*y - 7*x**2*y")
-    assert not _polynomial_examples("u = 3*x + 2*y, sampled at the probe points")
-    assert not _polynomial_examples('e.g. "2*pi**2*sin(pi*x)*sin(pi*y)"')
+def test_the_evaluation_shapes_can_fire_and_spare_ordinary_text():
+    # synthetic ids, run names and seeds of the shapes that leaked; none is a real run
+    planted = ["where EC99 decks broke", "EC98 s9", "EFB97", "seed 99999", "seeds 98765", "seeds 9876",
+               "runs/EZZ_1b_MCP_seed99999/work", "FLUX_NOT_FROM_SUBMITTED_FIELD",
+               "filed COULD_NOT_COMPLETE"]
+    for s in planted:
+        assert any(rx.search(s) for rx in EVALUATION_SHAPES), s
+    ordinary = ["seed             12345", "spec2 and EC", "real and refined",
+                "a mesh level that is not refined", "ELEMENTS: 4", "seed <n>"]
+    for s in ordinary:
+        assert not any(rx.search(s) for rx in EVALUATION_SHAPES), s
+
+
+# Four-digit development seeds are matched by the seed shape above since 2026-10-07, when the one
+# known comment (a result_audit.py note citing two development runs) was reworded.

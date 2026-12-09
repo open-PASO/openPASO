@@ -175,7 +175,7 @@ class FSIGenerator(BaseGenerator):
             "dof index 3 as pressure; a 2-D fluid node has three dofs (ux, uy, p). Do not request PRESSURE "
             "in 2-D -- none of 4C's own 2-D FSI test decks do -- and read the pressure as the third "
             "component of the 'velocity' array, or output it through the legacy IO result writer. "
-            "Measured on 4C 2026-09-23; an upstream defect, not a deck error.",
+            "Measured on 4C; an upstream defect, not a deck error.",
                 # Every Signal: below was produced by running
                 #   LD_LIBRARY_PATH=/opt/4C-dependencies/lib stdbuf -oL -eL \
                 #     {FOURC_BINARY} <deck>.yaml <out>
@@ -207,7 +207,7 @@ class FSIGenerator(BaseGenerator):
                     "different stages. Start from a working tutorial deck and "
                     "mutate it; do not assemble an FSI input from the grammar "
                     "and expect the errors to guide you. "
-                    "(Verified by execution 2026-08-09.)"
+                    "(Verified by execution.)"
                 ),
                 (
                     "[Input] FSI fluid elements MUST carry NA: ALE, never NA: "
@@ -223,27 +223,23 @@ class FSIGenerator(BaseGenerator):
                     "and 0 is the empty ALE discretisation. Nothing in the "
                     "message mentions NA, Euler, or elements — it reads like a "
                     "mesh-pairing problem. Grep 'but 0 slave nodes'. "
-                    "(Verified by execution 2026-08-09.)"
+                    "(Verified by execution.)"
                 ),
                 (
                     "[Input] ALE Dirichlet BCs pin the mesh on every outer fluid "
                     "boundary that is not the FSI interface. Omitting them is a "
-                    "quiet accuracy bug, NOT a divergence: an earlier version of "
-                    "this entry claimed the mesh 'distorts freely and the "
-                    "simulation diverges', and execution does not support that. "
+                    "quiet accuracy bug, NOT a divergence: executed, the mesh does not distort freely and the simulation does not diverge. "
                     "Signal: deleting the whole DESIGN LINE ALE DIRICH "
                     "CONDITIONS block from the 2D deck still completes all 10 "
                     "steps at exit 0 with no det(J), inverted-element or ALE "
                     "warning anywhere in the log. What moves is the answer: with "
-                    "the same RESULT DESCRIPTION probes, fluid pressure at node "
-                    "34 goes from -3.93255047510823741e-02 to "
-                    "-3.73966417858043604e-02 (-4.9%) and fluid velx at node 12 "
-                    "from 1.99424892254557146e-01 to 1.98440962728185039e-01, "
-                    "while structural dispx at node 7 barely moves "
-                    "(6.53965141370764086e-02 -> 6.53963740970964907e-02). Only "
+                    "the same RESULT DESCRIPTION probes, the fluid pressure at a "
+                    "probe node changes by a few per cent and the fluid velx by "
+                    "about one per cent, while the structural dispx barely moves "
+                    "(in its sixth digit). Only "
                     "the FLUID quantities tell you. Result-test a fluid pressure "
                     "or interface value; exit status will never flag this. "
-                    "(Verified by execution 2026-08-09.)"
+                    "(Verified by execution.)"
                 ),
                 (
                     "[Mesh] With conforming (non-mortar) FSI coupling the two "
@@ -265,7 +261,7 @@ class FSIGenerator(BaseGenerator):
                     "tutorial deck runs one), but that this equal-count check is "
                     "skipped under mortar was NOT tested here — treat it as the "
                     "alternative to try, not as an established fact. "
-                    "(Signal verified by execution 2026-08-09.)"
+                    "(Signal verified by execution.)"
                 ),
                 (
                     "[Input] CLONING MATERIAL MAP is required in every FSI deck: "
@@ -283,15 +279,12 @@ class FSIGenerator(BaseGenerator):
                     "YAML. TSI, SSI and every other cloned-field problem emit the "
                     "identical sentence — read the backtrace (AleCloneStrategy "
                     "here) to learn which clone failed. "
-                    "(Verified by execution 2026-08-09.)"
+                    "(Verified by execution.)"
                 ),
                 (
                     "[Numerical] SHAPEDERIVATIVES in FSI DYNAMIC/MONOLITHIC "
                     "SOLVER adds d(fluid residual)/d(ALE displacement) to the "
-                    "monolithic Jacobian. It is a Newton-cost knob, NOT a "
-                    "requirement — an earlier version of this entry said it "
-                    "'must be true for monolithic schemes', and execution "
-                    "refutes that. Signal: flipping it from true to false on the "
+                    "monolithic Jacobian. It is a Newton-cost knob, NOT a requirement — executed, it need not be true for monolithic schemes. Signal: flipping it from true to false on the "
                     "3D mortar-monolithic tutorial changes nothing about success "
                     "and nothing about the answer: the run still converges every "
                     "step at exit 0, and the initial residual of time step 2 is "
@@ -305,7 +298,7 @@ class FSIGenerator(BaseGenerator):
                     "only touches the Jacobian, it cannot alter the converged "
                     "solution; treat it as a knob to try when Newton is slow, "
                     "and note it is meaningless for partitioned COUPALGOs. "
-                    "(Verified by execution 2026-08-09.)"
+                    "(Verified by execution.)"
                 ),
                 (
                     "[Numerical] SECONDORDER in FSI DYNAMIC raises the interface "
@@ -323,7 +316,7 @@ class FSIGenerator(BaseGenerator):
                     "'-- Nonlinear Solver Step N -- ' banners instead of 7. "
                     "Diff the '||F|| =' column between two "
                     "runs — that is how you confirm a coupling switch did "
-                    "anything at all. (Verified by execution 2026-08-09.)"
+                    "anything at all. (Verified by execution.)"
                 ),
                 (
                     "[Input] Each field's DYNAMIC section carries its own "
@@ -342,7 +335,7 @@ class FSIGenerator(BaseGenerator):
                     "number was wrong. The field is identifiable solely from the "
                     "backtrace frame (Adapter::AleBaseAlgorithm::setup_ale here). "
                     "Grep for 'does not exist' and 'ROOT->SOLVER'. "
-                    "(Verified by execution 2026-08-09.)"
+                    "(Verified by execution.)"
                 ),
                 (
                     "[Input] The FSI coupling condition is conventionally a LINE "
@@ -361,7 +354,7 @@ class FSIGenerator(BaseGenerator):
                     "— zero entities of that kind were read. So the real rule is: "
                     "the condition kind must match the *-NODE TOPOLOGY sections "
                     "you wrote (DLINE-NODE TOPOLOGY -> LINE conditions). "
-                    "(Verified by execution 2026-08-09.)"
+                    "(Verified by execution.)"
                 ),
                 (
                     "[Input] Per-field NUMDOF in an FSI deck: structure = dim "
@@ -387,7 +380,7 @@ class FSIGenerator(BaseGenerator):
                     "'Line Dirichlet boundary condition' in "
                     "core/legacy_enum_definitions/"
                     "4C_legacy_enum_definitions_conditions.cpp:22. "
-                    "(Verified by execution 2026-08-09.)"
+                    "(Verified by execution.)"
                 ),
                 # Shared-node NUMDOF conflict (applies to ALL multi-physics)
                 (
@@ -417,7 +410,7 @@ class FSIGenerator(BaseGenerator):
                     "mesh so no node is shared, (b) mortar coupling with "
                     "non-conforming meshes, (c) drop the structural Dirichlet and "
                     "let the FSI constraint carry it. "
-                    "(Verified by execution 2026-08-09.)"
+                    "(Verified by execution.)"
                 ),
                 # Invalid section names
                 (
@@ -434,7 +427,7 @@ class FSIGenerator(BaseGenerator):
                     "'LIFTDRAG' condition that FLD::Utils::lift_drag() fetches, so "
                     "the flag alone parses, converges and computes nothing. "
                     "Integrate the traction yourself in 2D. "
-                    "(Verified by execution 2026-08-09.)"
+                    "(Verified by execution.)"
                 ),
                 # IO section
                 (
@@ -449,7 +442,7 @@ class FSIGenerator(BaseGenerator):
                     "so read the echoed block, not the sentence. Per-field output "
                     "frequency is RESULTSEVERY in STRUCTURAL DYNAMIC, FLUID "
                     "DYNAMIC and ALE DYNAMIC. "
-                    "(Verified by execution 2026-08-09.)"
+                    "(Verified by execution.)"
                 ),
             ],
             "ale_boundary_conditions": {
@@ -472,19 +465,15 @@ class FSIGenerator(BaseGenerator):
             },
             "valid_2d_elements": {
                 "FLUID": ["QUAD4", "QUAD8", "QUAD9", "TRI3", "TRI6"],
-                "WALL (2-D structure, 4C before 2026.2.0)": ["QUAD4", "QUAD8", "QUAD9", "TRI3", "TRI6"],
-                "SOLID (2-D structure, 4C 2026.2.0 and later)": ["QUAD4", "QUAD8", "QUAD9", "TRI3", "TRI6"],
+                "WALL (2-D structure)": ["QUAD4", "QUAD8", "QUAD9", "TRI3", "TRI6"],
                 "notes": (
-                    "Which element owns 2-D structure depends on the build. "
-                    "Before 4C 2026.2.0: WALL, and SOLID is 3-D only (HEX8/HEX18/HEX20/"
-                    "HEX27, TET4/TET10, WEDGE6, PYRAMID5, NURBS27), so 'SOLID "
-                    "QUAD4' is rejected; a WALL QUAD4 element needs all six "
-                    "of MAT, KINEM, EAS, THICK, STRESS_STRAIN and GP -- the "
-                    "token is THICK, not THICKNESS, and GP is a 2-vector such "
-                    "as [2, 2].  4C 2026.2.0 and later have no WALL: the same element is "
-                    "'SOLID QUAD4 <nodes> MAT m KINEM k THICKNESS t "
-                    "PLANE_ASSUMPTION plane_strain' (EAS none and GP 2 2 are "
-                    "its defaults).  "
+                    "The 2-D structural element type is WALL, NOT SOLID.  "
+                    "SOLID is 3-D only (HEX8/HEX18/HEX20/HEX27, TET4/TET10, "
+                    "WEDGE6, PYRAMID5, NURBS27); asking for 'SOLID: QUAD4' "
+                    "is rejected with 'Could not match this input'.  A WALL "
+                    "QUAD4 element block requires all six of MAT, KINEM, EAS, "
+                    "THICK, STRESS_STRAIN and GP -- the token is THICK, not "
+                    "THICKNESS, and GP is a 2-vector such as [2, 2].  "
                     "QUAD4 is most commonly used and best validated for FSI.  "
                     "TRI3 works but is less accurate for pressure.  "
                     "For 3-D FSI: FLUID HEX8/TET4, SOLID HEX8/TET4 (SOLID "
@@ -536,9 +525,6 @@ class FSIGenerator(BaseGenerator):
     def _template_fsi_2d() -> str:
         return textwrap.dedent("""\
             # FORMAT TEMPLATE — all numerical values are placeholders.
-            # Written in the input grammar of 4C before 2026.2.0 (the WALL element);
-            # from 4C 2026.2.0 on a 2-D solid is SOLID with THICKNESS and PLANE_ASSUMPTION. The decks openPASO runs are served in the grammar of the
-            # 4C it finds.
             # ---------------------------------------------------------------
             # 2-D Monolithic FSI -- Channel with Deformable Wall
             #
@@ -565,6 +551,8 @@ class FSIGenerator(BaseGenerator):
 
             # == Structure =================================================
             STRUCTURAL DYNAMIC:
+              INITIALDISP: "displacement_by_function"
+              STARTFUNCNO: <initial_structure_displacement_function_id>
               INT_STRATEGY: "Standard"
               LINEAR_SOLVER: 3
               PREDICT: "ConstDisVelAcc"
@@ -583,6 +571,8 @@ class FSIGenerator(BaseGenerator):
             FLUID DYNAMIC:
               LINEAR_SOLVER: 2
               TIMEINTEGR: "Np_Gen_Alpha"
+              INITIALFIELD: "field_by_function"
+              STARTFUNCNO: <fluid_initial_function_id>
               GRIDVEL: BDF2
               ADAPTCONV: true
               ITEMAX: <fluid_max_iterations>
@@ -654,14 +644,18 @@ class FSIGenerator(BaseGenerator):
 
             # == Geometry ==================================================
             # ELEMENT_BLOCKS entries are ID -> <ELEMENT_TYPE> -> <CELL_TYPE> ->
-            # tokens, and the element type must match the dimension.  Before 4C
-            # 2026.2.0 SOLID is 3-D ONLY: its legal cell types are HEX8/HEX18/
-            # HEX20/HEX27/TET4/TET10/WEDGE6/PYRAMID5/NURBS27, so 'SOLID: QUAD4:'
-            # is rejected with "Could not match this input".  The 2-D
-            # structural element type there is WALL, and its QUAD4 block
-            # requires ALL SIX of MAT, KINEM, EAS, THICK, STRESS_STRAIN and GP
-            # (THICK, not THICKNESS).  4C 2026.2.0 and later have no WALL: their
-            # SOLID takes QUAD4 with THICKNESS and PLANE_ASSUMPTION.
+            # tokens, and the element type must match the dimension.  SOLID is
+            # 3-D ONLY: its legal cell types are HEX8/HEX18/HEX20/HEX27/TET4/
+            # TET10/WEDGE6/PYRAMID5/NURBS27, so 'SOLID: QUAD4:' is rejected
+            # with "Could not match this input".  The 2-D structural element
+            # type is WALL, and its QUAD4 block requires ALL SIX of MAT, KINEM,
+            # EAS, THICK, STRESS_STRAIN and GP.  Note THICK, not THICKNESS --
+            # THICKNESS is not an element token anywhere in 4C.
+            # the structure's initial velocity (its FUNCT holds it, a value) on the set of every structure node
+            DESIGN SURF INITIAL FIELD CONDITIONS:
+              - E: <structure_surface_id>
+                FIELD: "Velocity"
+                FUNCT: <initial_structure_velocity_function_id>
             STRUCTURE GEOMETRY:
               FILE: "fsi_2d.e"
               ELEMENT_BLOCKS:
@@ -686,58 +680,58 @@ class FSIGenerator(BaseGenerator):
 
             # == Boundary Conditions =======================================
 
-            # Structure: fixed supports
+            # Structure: supports (their displacement prescribed)
             DESIGN POINT DIRICH CONDITIONS:
               - E: 1
                 ENTITY_TYPE: node_set_id
                 NUMDOF: 2
                 ONOFF: [1, 1]
-                VAL: [0.0, 0.0]
+                VAL: [<fixed_point1_displacement_x>, <fixed_point1_displacement_y>]
                 FUNCT: [0, 0]
               - E: 3
                 ENTITY_TYPE: node_set_id
                 NUMDOF: 2
                 ONOFF: [1, 1]
-                VAL: [0.0, 0.0]
+                VAL: [<fixed_point3_displacement_x>, <fixed_point3_displacement_y>]
                 FUNCT: [0, 0]
 
-            # Fluid: inlet parabolic, walls no-slip
+            # Fluid: inlet parabolic, walls with prescribed velocity
             DESIGN LINE DIRICH CONDITIONS:
-              # Structure fixed edge (line)
+              # Structure held edge (line; its displacement prescribed)
               - E: 1
                 ENTITY_TYPE: node_set_id
                 NUMDOF: 2
                 ONOFF: [1, 1]
-                VAL: [0.0, 0.0]
+                VAL: [<fixed_edge_displacement_x>, <fixed_edge_displacement_y>]
                 FUNCT: [0, 0]
               # Fluid inlet (parabolic ramp-up)
               - E: 5
                 ENTITY_TYPE: node_set_id
                 NUMDOF: 3
                 ONOFF: [1, 1, 0]
-                VAL: [<inlet_velocity>, 0.0, 0.0]
+                VAL: [<inlet_velocity_x>, <inlet_velocity_y>, 0.0]
                 FUNCT: [1, 0, 0]
-              # Fluid bottom wall (no-slip)
+              # Fluid bottom wall (its velocity prescribed)
               - E: 6
                 ENTITY_TYPE: node_set_id
                 NUMDOF: 3
                 ONOFF: [1, 1, 0]
-                VAL: [0.0, 0.0, 0.0]
+                VAL: [<bottom_wall_velocity_x>, <bottom_wall_velocity_y>, 0.0]
                 FUNCT: [0, 0, 0]
 
-            # ALE: fix outer fluid boundaries
+            # ALE: outer fluid boundaries (their mesh displacement prescribed)
             DESIGN LINE ALE DIRICH CONDITIONS:
               - E: 6
                 ENTITY_TYPE: node_set_id
                 NUMDOF: 2
                 ONOFF: [1, 1]
-                VAL: [0.0, 0.0]
+                VAL: [<ale_line6_displacement_x>, <ale_line6_displacement_y>]
                 FUNCT: [0, 0]
               - E: 8
                 ENTITY_TYPE: node_set_id
                 NUMDOF: 2
                 ONOFF: [1, 1]
-                VAL: [0.0, 0.0]
+                VAL: [<ale_line8_displacement_x>, <ale_line8_displacement_y>]
                 FUNCT: [0, 0]
 
             # FSI coupling interface
@@ -762,8 +756,8 @@ class FSIGenerator(BaseGenerator):
             #       NAME: "a"
             #       TYPE: "multifunction"
             #       NUMPOINTS: 3
-            #       TIMES: [0, 2, 10000]
-            #       DESCRIPTION: ["0.5*(1-cos(pi*t/2))", "1.0"]
+            #       TIMES: [0, T_ramp, T_large]
+            #       DESCRIPTION: ["0.5*(1-cos(pi*t/T_ramp))", "1.0"]   (T_ramp, T_large: numbers you set)
             #
             # Simpler alternative (no VARIABLE needed, bake time into expression):
             #   FUNCT1:
@@ -783,8 +777,8 @@ class FSIGenerator(BaseGenerator):
               OUTPUT_FLUID: true
               VELOCITY: true
               # PRESSURE is deliberately NOT requested for this 2-D ALE fluid: with it, 4C wrote NaN
-              # at every node and every step while velocity and displacement stayed finite (measured
-              # 2026-09-23). The runtime-VTK pressure writer sizes its dof context for 3-D (ux, uy,
+              # at every node and every step while velocity and displacement stayed finite
+              # (measured). The runtime-VTK pressure writer sizes its dof context for 3-D (ux, uy,
               # uz, p) and labels dof index 3 as pressure; a 2-D node has three dofs (ux, uy, p).
               # None of 4C's own 2-D FSI test decks request it. The 2-D pressure is the third
               # component of the "velocity" array; or output it through the legacy IO writer.
@@ -792,106 +786,3 @@ class FSIGenerator(BaseGenerator):
 
     # ── Validation ────────────────────────────────────────────────────
 
-    def validate_parameters(self, params: dict[str, Any]) -> list[str]:
-        """Validate FSI-specific parameters.
-
-        Checks that all required sections are present, fluid uses ALE,
-        and CLONING MATERIAL MAP exists.
-        """
-        issues: list[str] = []
-
-        # Check required sections if a full input dict is provided
-        sections = params.get("sections") or params.get("input_sections")
-        if sections is not None:
-            if isinstance(sections, (list, set)):
-                section_set = set(s.upper() if isinstance(s, str) else s for s in sections)
-            elif isinstance(sections, dict):
-                section_set = set(
-                    k.upper() if isinstance(k, str) else k for k in sections.keys()
-                )
-            else:
-                section_set = set()
-
-            required = {
-                "PROBLEM TYPE",
-                "STRUCTURAL DYNAMIC",
-                "FLUID DYNAMIC",
-                "ALE DYNAMIC",
-                "FSI DYNAMIC",
-                "MATERIALS",
-                "STRUCTURE GEOMETRY",
-                "FLUID GEOMETRY",
-                "CLONING MATERIAL MAP",
-            }
-            missing = required - section_set
-            if missing:
-                issues.append(
-                    f"Missing required FSI sections: {sorted(missing)}"
-                )
-
-        # Check fluid NA mode
-        fluid_na = params.get("fluid_NA") or params.get("NA")
-        if fluid_na is not None:
-            if str(fluid_na).upper() != "ALE":
-                issues.append(
-                    f"Fluid elements MUST use NA: ALE for FSI, got {fluid_na!r}.  "
-                    f"Euler grid does not support mesh motion."
-                )
-
-        # Check SHAPEDERIVATIVES
-        shape_deriv = params.get("SHAPEDERIVATIVES")
-        if shape_deriv is not None and not shape_deriv:
-            issues.append(
-                "SHAPEDERIVATIVES must be true in FSI DYNAMIC/MONOLITHIC SOLVER "
-                "for monolithic coupling schemes."
-            )
-
-        # Validate materials
-        viscosity = params.get("viscosity") or params.get("DYNVISCOSITY")
-        if viscosity is not None:
-            try:
-                mu = float(viscosity)
-                if mu <= 0:
-                    issues.append(f"Fluid DYNVISCOSITY must be > 0, got {mu}.")
-            except (TypeError, ValueError):
-                issues.append(f"Fluid DYNVISCOSITY must be numeric, got {viscosity!r}.")
-
-        density = params.get("fluid_density") or params.get("DENSITY")
-        if density is not None:
-            try:
-                rho = float(density)
-                if rho <= 0:
-                    issues.append(f"Fluid DENSITY must be > 0, got {rho}.")
-            except (TypeError, ValueError):
-                issues.append(f"Fluid DENSITY must be numeric, got {density!r}.")
-
-        young = params.get("YOUNG") or params.get("young")
-        if young is not None:
-            try:
-                E = float(young)
-                if E <= 0:
-                    issues.append(f"Structure YOUNG must be > 0, got {E}.")
-            except (TypeError, ValueError):
-                issues.append(f"Structure YOUNG must be numeric, got {young!r}.")
-
-        poisson = params.get("NUE") or params.get("poisson_ratio")
-        if poisson is not None:
-            try:
-                nu = float(poisson)
-                if nu < 0 or nu >= 0.5:
-                    issues.append(
-                        f"Poisson's ratio must be in [0, 0.5), got {nu}.  "
-                        f"nu=0.5 is incompressible (not supported for solid)."
-                    )
-            except (TypeError, ValueError):
-                issues.append(f"Poisson's ratio must be numeric, got {poisson!r}.")
-
-        # Check CLONING MATERIAL MAP presence
-        has_cloning = params.get("has_cloning_material_map")
-        if has_cloning is not None and not has_cloning:
-            issues.append(
-                "CLONING MATERIAL MAP is required for FSI.  It maps the fluid "
-                "material to the ALE pseudo-material."
-            )
-
-        return issues

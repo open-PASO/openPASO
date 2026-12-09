@@ -29,38 +29,33 @@ KNOWLEDGE = {
         "matching basix.ufl.element('Lagrange', 1) on both velocity "
         "and pressure yields a checkerboard pressure pattern; the "
         "XDMFFile output shows oscillations between adjacent DOFs with "
-        "amplitude ~ 100% of mean. (Audit 2026-06-02.)",
+        "amplitude ~ 100% of mean. (Audited.)",
         "[Input] Pressure needs pinning (dirichletbc at one point) "
         "for enclosed flows — pressure is determined only up to a "
         "constant. Signal: the dolfinx NewtonSolver on a closed-domain "
         "NS problem without pressure pinning either reports "
         "DIVERGED_BREAKDOWN from KSPSolve or returns a Function with a "
         "huge additive offset (the pressure component drifts by O(1e6) "
-        "between solver runs). (Audit 2026-06-02.)",
+        "between solver runs). (Audited.)",
         "[Numerical] High Re requires stabilization (SUPG) or a "
         "finer mesh — the Galerkin form is unstable for "
         "convection-dominated NS. Signal: a Taylor-Hood mixed-element "
         "solve at Re > 500 with no SUPG produces visible wiggles in "
         "the velocity Function near the inflow / obstacle; the "
         "XDMFFile output shows oscillations growing with each Newton "
-        "iteration. (Audit 2026-06-02.)",
+        "iteration. (Audited.)",
         "[Numerical] Newton may not converge for Re > 500 without "
         "load-step continuation (ramp Re from 1 to target). Signal: "
-        "fem.petsc.NonlinearProblem.solve() returns without raising, "
-        "with problem.solver.getConvergedReason() < 0 (e.g. -5, "
-        "DIVERGED_MAX_IT) — the deprecated "
-        "dolfinx.nls.petsc.NewtonSolver instead raises RuntimeError "
-        "'Newton solver did not converge because maximum number of "
-        "iterations reached' — or the residual "
+        "the dolfinx NewtonSolver raises NoConvergence or the residual "
         "ratio oscillates between two values; ramping nu via "
         "fem.Constant(domain, nu_initial) then updating in a loop "
-        "produces monotonic convergence. (Audit 2026-06-02.)",
+        "produces monotonic convergence. (Audited.)",
         "[API] Use basix.ufl.element() and basix.ufl.mixed_element() "
         "in modern dolfinx — the old VectorElement/MixedElement from "
         "ufl alone is deprecated. Signal: passing ufl.MixedElement to "
         "fem.functionspace raises DeprecationWarning or "
         "AttributeError; the correct pattern is "
-        "basix.ufl.mixed_element([P2_vec, P1]). (Audit 2026-06-02.)",
+        "basix.ufl.mixed_element([P2_vec, P1]). (Audited.)",
     ],
     "materials": {
         "Re": {"range": [1, 10000], "unit": "dimensionless (Reynolds number)"},
@@ -69,6 +64,9 @@ KNOWLEDGE = {
 }
 
 VARIANTS = ["2d", "3d", "channel_cylinder", "channel_cylinder_transient"]
+
+
+from ..._placeholders import as_float, is_placeholder, setting, value as _v
 
 
 def generate(variant: str, params: dict) -> str:
@@ -91,9 +89,14 @@ def _navier_stokes_2d(params: dict) -> str:
     All parameter defaults are placeholders. The user/agent must set values
     appropriate to the specific problem being solved.
     """
-    Re = params.get("Re", 100)
-    nx = params.get("nx", 32)
-    ny = params.get("ny", 32)
+    Re = _v(params, "Re")
+    nx = _v(params, "nx")
+    ny = _v(params, "ny")
+    degree_u, degree_p = _v(params, "degree_u"), _v(params, "degree_p")   # velocity and pressure degrees
+    fx, fy = _v(params, "fx"), _v(params, "fy")          # the body force
+    u_lid_x, u_lid_y = _v(params, "u_lid_x"), _v(params, "u_lid_y")   # the lid velocity (x along the lid)
+    u_wall_x, u_wall_y = _v(params, "u_wall_x"), _v(params, "u_wall_y")   # the wall velocity
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # the rectangle [0, lx] x [0, ly]
     return f'''\
 """Incompressible Navier-Stokes — FEniCSx/dolfinx
 Taylor-Hood P2/P1 elements, Newton iteration.
@@ -107,12 +110,12 @@ from basix.ufl import element, mixed_element
 from petsc4py import PETSc
 
 # Mesh
-domain = mesh.create_unit_square(MPI.COMM_WORLD, {nx}, {ny}, mesh.CellType.triangle)
+domain = mesh.create_rectangle(MPI.COMM_WORLD, [[0.0, 0.0], [{lx}, {ly}]], [{nx}, {ny}], mesh.CellType.triangle)
 gdim = domain.geometry.dim
 
 # Taylor-Hood elements: P2 velocity + P1 pressure
-P2 = element("Lagrange", domain.topology.cell_name(), 2, shape=(gdim,))
-P1 = element("Lagrange", domain.topology.cell_name(), 1)
+P2 = element("Lagrange", domain.topology.cell_name(), {degree_u}, shape=(gdim,))
+P1 = element("Lagrange", domain.topology.cell_name(), {degree_p})
 TH = mixed_element([P2, P1])
 W = fem.functionspace(domain, TH)
 
@@ -123,29 +126,30 @@ domain.topology.create_connectivity(fdim, tdim)
 
 # No-slip on all walls
 def walls(x):
-    return np.isclose(x[0], 0.0) | np.isclose(x[0], 1.0) | np.isclose(x[1], 0.0)
+    return np.isclose(x[0], 0.0) | np.isclose(x[0], {as_float(lx)}) | np.isclose(x[1], 0.0)
 
 def lid(x):
-    return np.isclose(x[1], 1.0)
+    return np.isclose(x[1], {as_float(ly)})
 
 # Velocity sub-space (must collapse for BC application)
 V, V_map = W.sub(0).collapse()
 
-# No-slip walls: use Function (not constant) for sub-space BC
-noslip = fem.Function(V)
-noslip.x.array[:] = 0.0
+# Wall velocity: use Function (not constant) for sub-space BC
+wall_vel = fem.Function(V)
+wall_vel.interpolate(lambda x: (np.full_like(x[0], {u_wall_x}), np.full_like(x[0], {u_wall_y})))
 wall_facets = mesh.locate_entities_boundary(domain, fdim, walls)
 wall_dofs = fem.locate_dofs_topological((W.sub(0), V), fdim, wall_facets)
-bc_walls = fem.dirichletbc(noslip, wall_dofs, W.sub(0))
+bc_walls = fem.dirichletbc(wall_vel, wall_dofs, W.sub(0))
 
-# Lid velocity u=(1,0)
+# Lid velocity u = ({u_lid_x}, {u_lid_y})
 lid_velocity = fem.Function(V)
-lid_velocity.interpolate(lambda x: (np.ones_like(x[0]), np.zeros_like(x[0])))
+lid_velocity.interpolate(lambda x: (np.full_like(x[0], {u_lid_x}), np.full_like(x[0], {u_lid_y})))
 lid_facets = mesh.locate_entities_boundary(domain, fdim, lid)
 lid_dofs = fem.locate_dofs_topological((W.sub(0), V), fdim, lid_facets)
 bc_lid = fem.dirichletbc(lid_velocity, lid_dofs, W.sub(0))
 
-# Pressure pin (single point)
+# A gauge, not a datum: the pressure of this enclosed flow is fixed only up to a constant; pinning its level
+# at one point changes no velocity
 Q, Q_map = W.sub(1).collapse()
 zero_p = fem.Function(Q)
 zero_p.x.array[:] = 0.0
@@ -159,8 +163,8 @@ w = fem.Function(W)
 (u, p) = ufl.split(w)
 (v, q) = ufl.TestFunctions(W)
 
-nu = fem.Constant(domain, default_scalar_type(1.0 / {Re}))
-f = fem.Constant(domain, default_scalar_type((0.0, 0.0)))
+nu = fem.Constant(domain, default_scalar_type({u_lid_x} * {lx} / {Re}))   # Re = U L / nu: the lid speed and the cavity width
+f = fem.Constant(domain, default_scalar_type(({fx}, {fy})))
 
 F = (
     nu * ufl.inner(ufl.grad(u), ufl.grad(v)) * ufl.dx
@@ -215,8 +219,13 @@ def _navier_stokes_cavity_3d(params: dict) -> str:
     All parameter defaults are placeholders. The user/agent must set values
     appropriate to the specific problem being solved.
     """
-    Re = params.get("Re", 100)
-    n = params.get("n", 12)
+    Re = _v(params, "Re")
+    n = _v(params, "n")
+    degree_u, degree_p = _v(params, "degree_u"), _v(params, "degree_p")   # velocity and pressure degrees
+    fx, fy, fz = _v(params, "fx"), _v(params, "fy"), _v(params, "fz")   # the body force
+    u_lid_x, u_lid_y, u_lid_z = _v(params, "u_lid_x"), _v(params, "u_lid_y"), _v(params, "u_lid_z")   # the lid velocity
+    u_wall_x, u_wall_y, u_wall_z = _v(params, "u_wall_x"), _v(params, "u_wall_y"), _v(params, "u_wall_z")   # the wall velocity
+    lx, ly, lz = _v(params, "lx"), _v(params, "ly"), _v(params, "lz")   # the box [0, lx] x [0, ly] x [0, lz]
     return f'''\
 """3D Lid-driven cavity — incompressible Navier-Stokes"""
 from mpi4py import MPI
@@ -227,11 +236,11 @@ import numpy as np
 from basix.ufl import element, mixed_element
 from petsc4py import PETSc
 
-domain = mesh.create_unit_cube(MPI.COMM_WORLD, {n}, {n}, {n}, mesh.CellType.tetrahedron)
+domain = mesh.create_box(MPI.COMM_WORLD, [[0.0, 0.0, 0.0], [{lx}, {ly}, {lz}]], [{n}, {n}, {n}], mesh.CellType.tetrahedron)
 gdim = 3
 
-P2 = element("Lagrange", domain.topology.cell_name(), 2, shape=(gdim,))
-P1 = element("Lagrange", domain.topology.cell_name(), 1)
+P2 = element("Lagrange", domain.topology.cell_name(), {degree_u}, shape=(gdim,))
+P1 = element("Lagrange", domain.topology.cell_name(), {degree_p})
 TH = mixed_element([P2, P1])
 W = fem.functionspace(domain, TH)
 
@@ -240,27 +249,29 @@ fdim = tdim - 1
 domain.topology.create_connectivity(fdim, tdim)
 
 def walls(x):
-    return (np.isclose(x[0], 0) | np.isclose(x[0], 1) |
+    return (np.isclose(x[0], 0) | np.isclose(x[0], {lx}) |
             np.isclose(x[1], 0) |
-            np.isclose(x[2], 0) | np.isclose(x[2], 1))
+            np.isclose(x[2], 0) | np.isclose(x[2], {lz}))
 
 def lid(x):
-    return np.isclose(x[1], 1.0)
+    return np.isclose(x[1], {as_float(ly)})
 
 V, _ = W.sub(0).collapse()
-noslip = fem.Function(V)
-noslip.x.array[:] = 0.0
+wall_vel = fem.Function(V)
+wall_vel.interpolate(lambda x: (np.full_like(x[0], {u_wall_x}), np.full_like(x[0], {u_wall_y}), np.full_like(x[0], {u_wall_z})))
 wall_facets = mesh.locate_entities_boundary(domain, fdim, walls)
 wall_dofs = fem.locate_dofs_topological((W.sub(0), V), fdim, wall_facets)
-bc_walls = fem.dirichletbc(noslip, wall_dofs, W.sub(0))
+bc_walls = fem.dirichletbc(wall_vel, wall_dofs, W.sub(0))
 
 lid_vel = fem.Function(V)
-lid_vel.interpolate(lambda x: (np.ones_like(x[0]), np.zeros_like(x[0]), np.zeros_like(x[0])))
+lid_vel.interpolate(lambda x: (np.full_like(x[0], {u_lid_x}), np.full_like(x[0], {u_lid_y}), np.full_like(x[0], {u_lid_z})))
 lid_facets = mesh.locate_entities_boundary(domain, fdim, lid)
 lid_dofs = fem.locate_dofs_topological((W.sub(0), V), fdim, lid_facets)
 bc_lid = fem.dirichletbc(lid_vel, lid_dofs, W.sub(0))
 
 Q, _ = W.sub(1).collapse()
+# A gauge, not a datum: the pressure of this enclosed flow is fixed only up to a constant; pinning its level
+# at one point changes no velocity
 zero_p = fem.Function(Q)
 zero_p.x.array[:] = 0.0
 p_dofs = fem.locate_dofs_geometrical((W.sub(1), Q), lambda x: np.isclose(x[0], 0) & np.isclose(x[1], 0) & np.isclose(x[2], 0))
@@ -270,8 +281,8 @@ bcs = [bc_walls, bc_lid, bc_p]
 w = fem.Function(W)
 (u, p) = ufl.split(w)
 (v, q) = ufl.TestFunctions(W)
-nu = fem.Constant(domain, default_scalar_type(1.0 / {Re}))
-f = fem.Constant(domain, default_scalar_type((0.0, 0.0, 0.0)))
+nu = fem.Constant(domain, default_scalar_type({u_lid_x} * {lx} / {Re}))   # Re = U L / nu: the lid speed and the cavity width
+f = fem.Constant(domain, default_scalar_type(({fx}, {fy}, {fz})))
 
 F = (nu * ufl.inner(ufl.grad(u), ufl.grad(v)) * ufl.dx
      + ufl.inner(ufl.grad(u) * u, v) * ufl.dx
@@ -328,25 +339,34 @@ def _navier_stokes_channel_cylinder(params: dict) -> str:
     the mean, and the script prints both speeds and the realised Re so the
     reader can see which convention was used.
     """
-    Re = params.get("Re", 20)
-    L = params.get("length", 2.2)
-    H = params.get("height", 0.41)
-    cx = params.get("cyl_x", 0.2)
-    cy = params.get("cyl_y", 0.2)
-    radius = params.get("cyl_radius", 0.05)
-    u_peak = params.get("u_peak", 0.3)
-    # RELATIVE TO THE CYLINDER, NOT ABSOLUTE. A characteristic length of
-    # 0.02 means "resolve the boundary layer" only on a 0.41-high channel
-    # with a 0.1 cylinder; scale the geometry and the same number silently
-    # becomes either a wasteful mesh or an unresolved one. Expressed as a
-    # fraction of the cylinder DIAMETER it keeps its meaning at any size.
-    # An explicit mesh_size still wins, for anyone who wants an absolute one.
-    # 5 per diameter reproduces the previous absolute default of 0.02 on the
-    # standard 0.1 cylinder EXACTLY, so making this relative changes no
-    # existing run's cost. A ratio chosen for elegance rather than continuity
-    # would have silently halved the mesh size and doubled every run.
-    cells_per_diameter = params.get("cells_per_diameter", 5.0)
-    mesh_size = params.get("mesh_size", 2.0 * radius / cells_per_diameter)
+    Re = _v(params, "Re")
+    L = _v(params, "length")
+    H = _v(params, "height")
+    cx = _v(params, "cyl_x")
+    cy = _v(params, "cyl_y")
+    radius = _v(params, "cyl_radius")
+    u_peak = _v(params, "u_peak")
+    u_inlet_y = _v(params, "u_inlet_y")                  # the inflow's y velocity
+    u_wall_x, u_wall_y = _v(params, "u_wall_x"), _v(params, "u_wall_y")   # the channel walls' velocity
+    u_cylinder_x, u_cylinder_y = _v(params, "u_cylinder_x"), _v(params, "u_cylinder_y")   # the obstacle surface's velocity
+    p_outlet = _v(params, "p_outlet")                    # the pressure at the outlet's bottom corner
+    degree_u, degree_p = _v(params, "degree_u"), _v(params, "degree_p")   # velocity and pressure degrees
+    fx, fy = _v(params, "fx"), _v(params, "fy")          # the body force
+    min_mesh_factor = _v(params, "min_mesh_factor")      # smallest element size / mesh_size
+    # Settings in the text below (not problem values; they decide a display or a probe, never a verdict): the
+    # 2001-point trapezoid check of the inlet mean speed and its 1e-6 relative bound, which only prints OK or
+    # MISMATCH beside the two numbers; the 1.5 r band and the atol 0.05 that find the cylinder and the outlet
+    # corner nodes.
+    # RELATIVE TO THE CYLINDER, NOT ABSOLUTE. An absolute characteristic
+    # length resolves the boundary layer only for the one channel and
+    # cylinder it was chosen on; scale the geometry and the same number
+    # silently becomes either a wasteful mesh or an unresolved one. Expressed
+    # as a fraction of the cylinder DIAMETER it keeps its meaning at any size.
+    # A mesh_size the params give wins; otherwise it is derived from cells_per_diameter, itself a problem
+    # value (its placeholder renders when neither is given).
+    cells_per_diameter = _v(params, "cells_per_diameter")
+    mesh_size = params.get("mesh_size") if params.get("mesh_size") is not None else \
+        2.0 * radius / cells_per_diameter
     return f'''\
 """Navier-Stokes: channel flow around cylinder — FEniCSx + Gmsh
 Parabolic inlet, no-slip walls, cylinder obstacle.
@@ -375,7 +395,7 @@ curves = gmsh.model.getEntities(1)
 for i, c in enumerate(curves):
     gmsh.model.addPhysicalGroup(1, [c[1]], tag=i+1)
 gmsh.option.setNumber("Mesh.CharacteristicLengthMax", {mesh_size})
-gmsh.option.setNumber("Mesh.CharacteristicLengthMin", {mesh_size} * 0.15)
+gmsh.option.setNumber("Mesh.CharacteristicLengthMin", {mesh_size} * {min_mesh_factor})
 gmsh.model.mesh.generate(2)
 gmsh.write("channel_cyl.msh")
 gmsh.finalize()
@@ -386,8 +406,8 @@ domain = mesh_data.mesh
 gdim = domain.geometry.dim
 
 # Taylor-Hood P2/P1
-P2 = element("Lagrange", domain.topology.cell_name(), 2, shape=(gdim,))
-P1 = element("Lagrange", domain.topology.cell_name(), 1)
+P2 = element("Lagrange", domain.topology.cell_name(), {degree_u}, shape=(gdim,))
+P1 = element("Lagrange", domain.topology.cell_name(), {degree_p})
 TH = mixed_element([P2, P1])
 W = fem.functionspace(domain, TH)
 
@@ -409,33 +429,35 @@ def cylinder_surf(x):
 def inlet(x):
     return np.isclose(x[0], 0.0)
 
-noslip = fem.Function(V)
-noslip.x.array[:] = 0.0
+wall_vel = fem.Function(V)
+wall_vel.interpolate(lambda x: (np.full_like(x[0], {u_wall_x}), np.full_like(x[0], {u_wall_y})))
+cyl_vel = fem.Function(V)
+cyl_vel.interpolate(lambda x: (np.full_like(x[0], {u_cylinder_x}), np.full_like(x[0], {u_cylinder_y})))
 
 wall_facets = mesh.locate_entities_boundary(domain, fdim, walls)
 wall_dofs = fem.locate_dofs_topological((W.sub(0), V), fdim, wall_facets)
-bc_walls = fem.dirichletbc(noslip, wall_dofs, W.sub(0))
+bc_walls = fem.dirichletbc(wall_vel, wall_dofs, W.sub(0))
 
 cyl_facets = mesh.locate_entities_boundary(domain, fdim, cylinder_surf)
 cyl_dofs = fem.locate_dofs_topological((W.sub(0), V), fdim, cyl_facets)
-bc_cyl = fem.dirichletbc(noslip, cyl_dofs, W.sub(0))
+bc_cyl = fem.dirichletbc(cyl_vel, cyl_dofs, W.sub(0))
 
-# Parabolic inlet: u_x = 4*U_m*y*(H-y)/H^2, u_y = 0
+# Parabolic inlet: u_x = 4*U_m*y*(H-y)/H^2, u_y = {u_inlet_y}
 # U_m is the PEAK speed (the profile's maximum, at mid-height).
 U_m = {u_peak}
 inlet_vel = fem.Function(V)
-inlet_vel.interpolate(lambda x: (4 * U_m * x[1] * (H - x[1]) / H**2, np.zeros_like(x[0])))
+inlet_vel.interpolate(lambda x: (4 * U_m * x[1] * (H - x[1]) / H**2, np.full_like(x[0], {u_inlet_y})))
 inlet_facets = mesh.locate_entities_boundary(domain, fdim, inlet)
 inlet_dofs = fem.locate_dofs_topological((W.sub(0), V), fdim, inlet_facets)
 bc_inlet = fem.dirichletbc(inlet_vel, inlet_dofs, W.sub(0))
 
-# Pressure pin at outlet
+# The outlet pressure, prescribed at the outlet's bottom corner (a datum of this open channel, not a gauge)
 def outlet_corner(x):
     return np.isclose(x[0], L) & np.isclose(x[1], 0.0, atol=0.05)
-zero_p = fem.Function(Q)
-zero_p.x.array[:] = 0.0
+p_out = fem.Function(Q)
+p_out.x.array[:] = {p_outlet}
 p_dofs = fem.locate_dofs_geometrical((W.sub(1), Q), outlet_corner)
-bc_p = fem.dirichletbc(zero_p, p_dofs, W.sub(1))
+bc_p = fem.dirichletbc(p_out, p_dofs, W.sub(1))
 
 bcs = [bc_walls, bc_cyl, bc_inlet, bc_p]
 
@@ -452,9 +474,7 @@ D = 2 * r                        # cylinder diameter
 nu_value = U_bar * D / {Re}
 nu = fem.Constant(domain, default_scalar_type(nu_value))
 # THE CHECK THAT CAN ACTUALLY FAIL. Recomputing Re from a viscosity that was
-# DEFINED as U_bar*D/Re returns the requested Re whatever happens -- that is
-# arithmetic, not verification, and an earlier version of this template
-# printed exactly that. What can genuinely disagree is the ANALYTIC mean
+# DEFINED as U_bar*D/Re returns the requested Re whatever happens -- that is arithmetic, not verification. What can genuinely disagree is the ANALYTIC mean
 # above versus the mean of the profile this script actually imposes, so
 # integrate the imposed profile numerically and compare the two.
 _ys = np.linspace(0.0, H, 2001)
@@ -471,7 +491,7 @@ if domain.comm.rank == 0:
           f"({{'OK' if _rel < 1e-6 else 'MISMATCH — the profile and the '
               'non-dimensionalisation disagree, so Re is not what you asked for'}})")
     print(f"requested Re = {Re}")
-f = fem.Constant(domain, default_scalar_type((0.0, 0.0)))
+f = fem.Constant(domain, default_scalar_type(({fx}, {fy})))
 F = (nu * ufl.inner(ufl.grad(u), ufl.grad(v)) * ufl.dx
      + ufl.inner(ufl.grad(u) * u, v) * ufl.dx
      - p * ufl.div(v) * ufl.dx - q * ufl.div(u) * ufl.dx
@@ -520,9 +540,13 @@ def _navier_stokes_channel_cylinder_transient(params: dict) -> str:
     is unfilled. tests/test_the_cylinder_wake_contract_leaves_the_solve_out.py fills it with a
     validation fill (never served) and runs it.
 
-    No problem data is written in: every SETTING is None until the model sets it from its
-    problem, and the served code refuses to start while one is. Optional params fill them:
-    mesh_file, obstacle, u_ref, d_ref, rho, t_end, analysis_from, frame_every.
+    No problem data is written in: every problem value among the SETTINGS (MESH_FILE, U_REF,
+    D_REF, RHO, T_END, ANALYSIS_FROM) is None until the model sets it from its problem, and the
+    served code refuses to start while one is. Optional params fill them: mesh_file, obstacle,
+    u_ref, d_ref, rho, t_end, analysis_from, frame_every (FRAME_EVERY is an output setting: it
+    decides which recorded steps keep a frame). The 1e-9 relative slack in the contract compares
+    times only (when a frame or note is due, and whether the last recorded step reached T_END for
+    a printed warning); it decides no verdict.
     """
     def _setting(key, default=None):
         return repr(params.get(key, default))
@@ -532,7 +556,7 @@ def _navier_stokes_channel_cylinder_transient(params: dict) -> str:
         f"OBSTACLE = {_setting('obstacle', 'cylinder')}     # the named boundary the forces act on\n"
         f"U_REF = {_setting('u_ref')}          # the reference speed your problem defines the force coefficients with\n"
         f"D_REF = {_setting('d_ref')}          # the reference length (for a cylinder, its diameter)\n"
-        f"RHO = {_setting('rho', 1.0)}             # the density your stress is scaled by: 1 when you solve with p/rho and nu\n"
+        f"RHO = {_setting('rho')}             # the density your stress is scaled by: 1 when you solve with p/rho and nu\n"
         f"T_END = {_setting('t_end')}          # the end time your time loop reaches\n"
         f"ANALYSIS_FROM = {_setting('analysis_from')}  # the forces and the shedding are read from this time on, after the start-up\n"
         f"FRAME_EVERY = {_setting('frame_every', 10)}       # keep a field frame (files, pictures) every this many recorded steps\n")
@@ -560,7 +584,7 @@ from dolfinx.io import XDMFFile
 from dolfinx.io import gmsh as gmshio
 
 comm = MPI.COMM_WORLD
-_unset = [k for k in ("MESH_FILE", "U_REF", "D_REF", "T_END", "ANALYSIS_FROM") if globals()[k] is None]
+_unset = [k for k in ("MESH_FILE", "U_REF", "D_REF", "RHO", "T_END", "ANALYSIS_FROM") if globals()[k] is None]
 if _unset:
     raise SystemExit("set these in SETTINGS first, from your problem: " + ", ".join(_unset))
 

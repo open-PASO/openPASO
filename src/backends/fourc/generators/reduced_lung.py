@@ -52,7 +52,7 @@ class ReducedLungGenerator(BaseGenerator):
                     "zero bifurcations runs to completion with no warning and "
                     "simply returns a different total resistance and inlet "
                     "flow. Read that banner and check it against the lung you "
-                    "meant. (Audit 2026-08-06, verified by execution.)"
+                    "meant. (Audited, verified by execution.)"
                 ),
                 (
                     "[Input] Alveolar compliance varies with DISEASE STATE. In "
@@ -64,7 +64,7 @@ class ReducedLungGenerator(BaseGenerator):
                     "uniform value is accepted silently, yet two acini with the "
                     "same MEAN stiffness but different individual values split "
                     "the flow completely differently and change the total. "
-                    "(Audit 2026-08-06, verified by execution.)"
+                    "(Audited, verified by execution.)"
                 ),
                 (
                     "[Numerical] Coupling between 1D airways and 0D acini via "
@@ -75,7 +75,7 @@ class ReducedLungGenerator(BaseGenerator):
                     "with no distortion. Signal: none - nothing at the "
                     "interface checks units, the run exits 0 and the answer "
                     "looks perfectly well behaved. Fix the units before you "
-                    "trust the tidal volume. (Audit 2026-08-06, verified by "
+                    "trust the tidal volume. (Audited, verified by "
                     "execution.)"
                 ),
             ],
@@ -113,13 +113,13 @@ class ReducedLungGenerator(BaseGenerator):
             "  - \"4C reduced-lung-tree reference stub\"\n"
             "PROBLEM TYPE:\n"
             "  PROBLEMTYPE: \"ReducedDimensionalAirWays\"\n"
+            "# 4C starts the airways at zero pressure and the acini at their relaxed volume (a value):\n"
+            "# it reads no initial field for them.\n"
             "REDUCED DIMENSIONAL AIRWAYS DYNAMIC:\n"
             "  DYNAMICTYPE: \"OneStepTheta\"\n"
-            "  TIMESTEP: 0.01\n"
-            "  NUMSTEP: 100\n"
+            "  TIMESTEP: <timestep>\n"
+            "  NUMSTEP: <number_of_steps>\n"
             "# Concrete airway-tree NODE COORDS / ARTERY ELEMENTS\n"
             "# / boundary BCs must be supplied per patient case.\n"
         )
 
-    def validate_parameters(self, params: dict[str, Any]) -> list[str]:
-        return []

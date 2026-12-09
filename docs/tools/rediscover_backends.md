@@ -19,10 +19,10 @@ The text below is the tool's own description, exactly as the AI model receives i
     ```text
     Probe the system for solver backends and report findings.
     
-    Searches pip packages, conda environments, common build directories,
-    and source roots. In developer mode, reports git branch and status.
+            Searches pip packages, conda environments, common build directories,
+            and source roots. In developer mode, reports git branch and status.
     
-    Args:
-        confirm: If True, save the discovered config for future sessions.
-                 If False (default), just report what was found.
+            Args:
+                confirm: If True, save the discovered config for future sessions.
+                         If False (default), just report what was found.
     ```

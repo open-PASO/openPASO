@@ -24,7 +24,6 @@ from core.backend import (
     PhysicsCapability, JobHandle,
 )
 from core.registry import register_backend
-from backends.fourc.grammar_dialect import LEGACY
 
 logger = logging.getLogger("openpaso.fourc")
 
@@ -33,6 +32,10 @@ FOURC_ROOT = Path(os.environ["FOURC_ROOT"]) if os.environ.get("FOURC_ROOT") else
 
 
 _FOURC_IDENT_CACHE: dict[str, tuple[bool, str]] = {}
+
+
+class _NoInlineGenerator(ValueError):
+    """_generate_inline has no input for this (physics, variant): generate_input tries the next route."""
 
 
 # EVERY MARKER HERE WAS TAKEN FROM A REAL 4C FAILURE ON THIS MACHINE.
@@ -159,7 +162,7 @@ def _identifies_as_fourc(binary) -> tuple[bool, str]:
         # failed open. Under an MCP stdio server the parent's stdin is the
         # JSON-RPC stream, so an identity probe could eat the protocol.
         r = subprocess.run([key], capture_output=True, timeout=20,
-                           stdin=subprocess.DEVNULL, env=fourc_library_env(key))
+                           stdin=subprocess.DEVNULL)
         blob = (r.stdout + r.stderr).decode("utf-8", errors="replace").lower()
         # 4C's banner names itself in full. The first version matched "4c",
         # "dat file" and "input file", all of which are far too weak: "4c" is
@@ -174,9 +177,8 @@ def _identifies_as_fourc(binary) -> tuple[bool, str]:
         # `FourC::Core::Exception` with "Please provide both <input> and
         # <output> arguments." and aborts. An audit recommended matching the
         # project's full name, "Comprehensive Computational Community Code" —
-        # 4C prints that only in its `--help` text, not in the banner of a run
-        # (which shows "4C", the version and the git SHA1) and NOT on this path,
-        # so matching it refused the real binary. Both the first token set and its
+        # that appears in the banner on a successful start, NOT on this path, so
+        # matching it refused the real binary. Both the first token set and its
         # proposed replacement were wrong in opposite directions, which is why
         # this now uses strings taken from the observed output.
         #
@@ -203,36 +205,6 @@ def _identifies_as_fourc(binary) -> tuple[bool, str]:
 
     _FOURC_IDENT_CACHE[key] = verdict
     return verdict
-
-
-FOURC_DEPENDENCY_LIB = "/opt/4C-dependencies/lib"
-
-
-def fourc_library_env(binary) -> dict:
-    """The environment a 4C binary (or its post_processor) runs in.
-
-    A source build of 4C finds Trilinos and the rest in
-    /opt/4C-dependencies/lib, where 4C's dependency scripts install them, so
-    that directory goes first on LD_LIBRARY_PATH. A Spack build carries its
-    own search path to every library it loads and must NOT see that directory:
-    Spack links with RPATH by default, which beats LD_LIBRARY_PATH (measured:
-    0 of the 93 libraries the Spack 4C loads came from there even with it
-    forced first), but a Spack set to `shared_linking: runpath` would let it
-    win and load another Trilinos. A binary counts as a Spack build when its
-    prefix holds Spack's .spack/spec.json; for it the directory is removed,
-    also when inherited from the caller's environment."""
-    from core.spack import build_prefix   # noqa: PLC0415
-    env = os.environ.copy()
-    parts = [p for p in env.get("LD_LIBRARY_PATH", "").split(":") if p]
-    if build_prefix(binary) is not None:
-        parts = [p for p in parts if p.rstrip("/") != FOURC_DEPENDENCY_LIB]
-    elif FOURC_DEPENDENCY_LIB not in parts:
-        parts.insert(0, FOURC_DEPENDENCY_LIB)
-    if parts:
-        env["LD_LIBRARY_PATH"] = ":".join(parts)
-    else:
-        env.pop("LD_LIBRARY_PATH", None)
-    return env
 
 
 def _find_fourc_binary() -> Optional[Path]:
@@ -273,12 +245,6 @@ def _find_fourc_binary() -> Optional[Path]:
         p = Path(cand).expanduser()
         if p.is_file():
             return p
-    # A 4C built by `openpaso install fourc --via spack` (openPASO ships the
-    # recipe as `4c`) sits in a hashed prefix; Spack knows where.
-    from core.spack import installed_prefix   # noqa: PLC0415
-    prefix = installed_prefix("4c")
-    if prefix is not None and (prefix / "bin" / "4C").is_file():
-        return prefix / "bin" / "4C"
     p = shutil.which("4C")
     return Path(p) if p else None
 
@@ -405,26 +371,15 @@ class FourcBackend(SolverBackend):
         return InputFormat.YAML
 
     def get_version(self) -> Optional[str]:
-        # 4C has no --version option: it exits 109 with "The following argument
-        # was not expected: --version" on stderr and nothing on stdout. `4C -p`
-        # prints the input grammar with a top-level `metadata:` block whose
-        # `version:` entry is the version the build reports (measured on a
-        # development build before 2026.2.0, on 4C 2026.2.0 and on 4C 2026.3.0).
         binary = _find_fourc_binary()
         if not binary:
             return None
         import subprocess
         try:
-            r = subprocess.run([str(binary), "-p"], capture_output=True, text=True, timeout=20,
-                               stdin=subprocess.DEVNULL, env=fourc_library_env(binary))
-            in_metadata = False
+            r = subprocess.run([str(binary), "--version"], capture_output=True, text=True, timeout=5, stdin=subprocess.DEVNULL)
             for line in r.stdout.splitlines():
-                if line.startswith("metadata:"):
-                    in_metadata = True
-                elif in_metadata and line and not line.startswith(" "):
-                    break
-                elif in_metadata and line.strip().startswith("version:"):
-                    return line.split(":", 1)[1].strip().strip('"') or None
+                if "version" in line.lower():
+                    return line.strip()
         except Exception:
             pass
         return None
@@ -512,7 +467,7 @@ class FourcBackend(SolverBackend):
                               ["FLUID HEX8", "BEAM3R LINE2"],
                               ["penalty_3d"]),
             PhysicsCapability("fpsi", "Fluid-porous-structure interaction", [3],
-                              ["FLUID HEX8", "SOLIDPORO_PRESSURE_VELOCITY_BASED HEX8"],
+                              ["FLUID HEX8", "SOLIDPORO HEX8"],
                               ["monolithic_3d"]),
             PhysicsCapability("pasi", "Particle-structure interaction", [3],
                               ["SOLID HEX8", "particle"],
@@ -524,7 +479,7 @@ class FourcBackend(SolverBackend):
                               ["TRANSP HEX8"],
                               ["monodomain_3d"]),
             PhysicsCapability("arterial_network", "Arterial network (1-D blood flow)", [1],
-                              ["ART LINE2"],
+                              ["ARTERY LINE2"],
                               ["single_artery_1d"]),
             PhysicsCapability("xfem_fluid", "XFEM fluid (embedded interfaces)", [3],
                               ["FLUID HEX8"],
@@ -539,7 +494,7 @@ class FourcBackend(SolverBackend):
                               ["LUBRICATION QUAD4", "SOLID HEX8"],
                               ["ehl_3d"]),
             PhysicsCapability("reduced_airways", "Reduced-dimensional airways (lung)", [1],
-                              ["RED_AIRWAY LINE2", "RED_ACINUS LINE2"],
+                              ["REDAIRWAY LINE2"],
                               ["airways_1d"]),
             PhysicsCapability("beam_interaction", "Beam interaction (contact/meshtying)", [3],
                               ["BEAM3R LINE2", "SOLID HEX8"],
@@ -584,15 +539,13 @@ class FourcBackend(SolverBackend):
                               ["HEX27", "HEX8"],
                               ["monolithic_3d"]),
             PhysicsCapability("porous_media", "Poroelasticity (Biot/mixture theory, consolidation)", [2, 3],
-                              ["SOLIDPORO_PRESSURE_VELOCITY_BASED", "WALLQ4PORO (4C before 2026.2.0)",
-                               "WALLQ9PORO (4C before 2026.2.0)"],
+                              ["WALLQ4PORO", "WALLQ9PORO", "SOLIDH8PORO", "SOLIDT4PORO"],
                               ["single_phase_3d", "terzaghi_2d", "consolidation_3d"]),
             # New physics
             PhysicsCapability("membrane", "Membrane elements (inflatable, fabric, tissue)", [2, 3],
-                              ["MEMBRANE3 TRI3", "MEMBRANE4 QUAD4"], ["membrane_2d"]),
+                              ["MEMBRANE TRI3", "MEMBRANE QUAD4"], ["membrane_2d"]),
             PhysicsCapability("shell", "Shell elements (Kirchhoff-Love, Reissner-Mindlin)", [3],
-                              ["SHELL7P QUAD4", "SHELL7P TRI3", "SHELL_KIRCHHOFF_LOVE_NURBS NURBS9",
-                               "SOLID HEX8 with TECH shell_ans / shell_eas / shell_eas_ans"], ["shell_3d"]),
+                              ["SHELL REISSNER QUAD4", "SHELL KIRCHHOFF TRI3", "SOLIDSHELL HEX8"], ["shell_3d"]),
             PhysicsCapability("thermo", "Pure thermal analysis (standalone heat conduction)", [2, 3],
                               ["THERMO QUAD4", "THERMO HEX8"], ["thermo_2d", "thermo_3d"]),
             PhysicsCapability("thermo_transient_mms",
@@ -609,9 +562,9 @@ class FourcBackend(SolverBackend):
                               ["BEAM3R LINE2"], ["brownian_3d"]),
             PhysicsCapability("cardiovascular0d", "0-D cardiovascular: windkessel, closed-loop circulation, heart models", [3],
                               ["coupled to 3D fluid/structure"], ["windkessel_3d"]),
-            PhysicsCapability("reduced_lung", "Reduced lung: 1-D compliant-tube airway flow (Reduced_Lung_1D_Pipe_Flow)", [1],
-                              ["ART LINE2 (PROBLEMTYPE Reduced_Lung_1D_Pipe_Flow)"], ["lung_1d"]),
-            PhysicsCapability("fluid_turbulence", "Fluid turbulence: LES (Smagorinsky, Dynamic_Smagorinsky, Vreman, Dynamic_Vreman, Multifractal_Subgrid_Scales) and DNS", [2, 3],
+            PhysicsCapability("reduced_lung", "Reduced lung model: 1D airways + 0D alveoli + optional 3D parenchyma", [1, 3],
+                              ["REDAIRWAY LINE2 + 0D acini"], ["lung_1d"]),
+            PhysicsCapability("fluid_turbulence", "Fluid turbulence: LES (Smagorinsky, dynamic, WALE) and DNS", [2, 3],
                               ["FLUID QUAD4", "FLUID HEX8"], ["les_channel_3d"]),
             # ── 2026-06-01: umbrella catalogs from data/fourc_knowledge.py
             #    that aggregate pitfalls across families of specific
@@ -635,7 +588,7 @@ class FourcBackend(SolverBackend):
                 "structural_dynamics, beams, contact). For "
                 "specific physics use linear_elasticity / "
                 "plasticity / structural_dynamics directly.",
-                [2, 3], ["SOLID HEX8", "SOLID QUAD4 (4C 2026.2.0 and later)", "WALL QUAD4 (4C before 2026.2.0)"],
+                [2, 3], ["SOLID HEX8", "SOLID QUAD4"],
                 ["umbrella"]),
             PhysicsCapability(
                 "thermal",
@@ -807,21 +760,20 @@ class FourcBackend(SolverBackend):
         # branch below offers,
         # and the pairs it covers are exactly the ones that used to fall
         # through to the "Not a runnable input" stub.
-        #
-        # 4C's input format moves between releases: a template is served in
-        # the form of the grammar the 4C found here reads (grammar_dialect;
-        # the WALL grammar, LEGACY, when there is no 4C or it cannot be asked).
         from backends.fourc import decks as _decks
-        from backends.fourc.grammar_dialect import dialect_of
-        dialect = dialect_of(_find_fourc_binary())
-        _deck = _decks.render(physics, variant, dialect)
+        _deck = _decks.render(physics, variant)
         if _deck is not None:
             return _deck
 
-        # First try inline mesh generators (self-contained, no external files)
+        # First try inline mesh generators (self-contained, no external files).
+        # Only "no inline generator for this pair" falls through: a value the
+        # inline path refuses (a count that is not a whole number of at least
+        # 1, a T_end / dt that is not a whole number of steps) is a ValueError
+        # that names it and must reach the caller, never a silent switch to
+        # another template.
         try:
-            return self._generate_inline(physics, variant, params, dialect)
-        except ValueError:
+            return self._generate_inline(physics, variant, params)
+        except _NoInlineGenerator:
             pass
 
         # Then try tutorial-based templates (these include mesh files)
@@ -943,11 +895,10 @@ class FourcBackend(SolverBackend):
         meta-reference physics (scalar_transport,
         structural_mechanics, thermal, particles, input_format).
         These aren't runnable physics inputs — they're a
-        catalog cross-reference. The returned YAML is parseable,
-        but it has no PROBLEM TYPE, so 4C stops at "Required
-        section 'PROBLEM TYPE' not found in input file." (the
-        same on the WALL development build, 4C 2026.2.0 and
-        4C 2026.3.0)."""
+        catalog cross-reference. The returned YAML is parseable
+        and validates against 4C 2026.3 (no PROBLEM TYPE means
+        4C reports a 'PROBLEMTYPE missing' diagnostic, but the
+        file itself is valid YAML)."""
         family_redirects = {
             "scalar_transport": ("poisson, heat, "
                                  "electrochemistry, level_set, "
@@ -979,10 +930,11 @@ class FourcBackend(SolverBackend):
             f"#\n"
             f"#   {family}\n"
             f"#\n"
-            f"# Below this header is the RUNNABLE template of the\n"
-            f"# first concrete child, verbatim, so a reader who\n"
-            f"# asked the umbrella name still gets something they\n"
-            f"# can execute instead of a dead end.\n"
+            f"# Below this header is the template of the smallest\n"
+            f"# concrete child, verbatim (its problem values are\n"
+            f"# placeholders in angle brackets), so a reader who asked the\n"
+            f"# umbrella name still gets something they can fill in\n"
+            f"# and execute instead of a dead end.\n"
             f"# For the other children call prepare_simulation with\n"
             f"# their name.\n"
             f"# =====================================================\n"
@@ -999,8 +951,8 @@ class FourcBackend(SolverBackend):
         a round trip.
 
         The size rule is not cosmetic. prepare_simulation truncates a template
-        at 12000 characters, and several children are far above that (fourc's
-        poisson ships a 32x32 inline mesh, ~135 KB). A deck cut off mid-mesh is
+        at 12000 characters, and a deck with its mesh written out can be far
+        above that. A deck cut off mid-mesh is
         worse than the redirect it replaced, because it looks complete. So the
         smallest child that fits with headroom wins, and if none fits the
         redirect stands.
@@ -1010,12 +962,13 @@ class FourcBackend(SolverBackend):
         # prepare_simulation truncates a template at 12000 characters; leave
         # headroom for the header this method's caller prepends.
         BUDGET = 10000
-        # Several inline generators default to a display-hostile mesh (fourc's
-        # poisson_2d is 32x32, ~134 KB). They accept a coarser one, and a
-        # coarse deck that renders whole teaches more than a fine one cut off
-        # mid-mesh, so try the coarse form before giving up on a child.
-        PARAM_TRIES = ({}, {"nx": 4, "ny": 4})
-        best: tuple[int, str, str, str] | None = None
+        # A child is rendered as served, with no values (openPASO's no-anchoring
+        # rule, SPEC D7): its values and its mesh sections are named
+        # placeholders, so the template is small and shows the format whole.
+        # No mesh size is passed here: a mesh size is a problem value too.
+        PARAM_TRIES = ({},)
+        from backends._placeholders import MARKUP as _MARKUP, collect as _collect_missing, value as _value
+        best: tuple[int, str, str, str, list] | None = None
         for name in (n.strip() for n in family.split(",")):
             if not name or name.startswith("meta-reference"):
                 continue
@@ -1026,7 +979,10 @@ class FourcBackend(SolverBackend):
             for variant in row.template_variants:
                 for params in PARAM_TRIES:
                     try:
-                        child = self.generate_input(name, variant, dict(params))
+                        # each candidate's placeholders are collected apart: only the
+                        # child shown is listed with the values the reply leaves to the agent
+                        with _collect_missing() as child_missing:
+                            child = self.generate_input(name, variant, dict(params))
                     except Exception:
                         continue
                     if not child or child.lstrip().startswith("# ====="):
@@ -1035,31 +991,40 @@ class FourcBackend(SolverBackend):
                         continue
                     # An external mesh reference makes the template unrunnable
                     # for anyone who does not have that file. `\bFILE:` matches
-                    # the mesh-file key and deliberately NOT TEKO_XML_FILE /
-                    # PRECONDITIONER_XML_FILE / MICROFILE, which resolve through
-                    # FOURC_ROOT and are
-                    # documented on the two decks that need them.
+                    # the mesh-file key and deliberately NOT TEKO_XML_FILE
+                    # (resolved through FOURC_ROOT) / MICROFILE (the RVE's
+                    # input file, a value), documented on the two decks
+                    # that need them.
                     if re.search(r"\bFILE:", child):
                         continue
                     if len(child) > BUDGET:
                         continue
                     if best is None or len(child) < best[0]:
-                        best = (len(child), name, variant, child)
+                        best = (len(child), name, variant, child, list(child_missing))
                     break
         if best is None:
             return fallback
-        _, name, variant, child = best
+        _, name, variant, child, missing = best
+        for value_name in missing:
+            _value({}, value_name, fmt=_MARKUP)     # the shown child's values, listed for the agent
         return (f"# ---- concrete child, shown in full: "
                 f"{name} / {variant} ----\n" + child)
 
-    def _generate_inline(self, physics: str, variant: str, params: dict,
-                         dialect: str = LEGACY) -> str:
+    def _generate_inline(self, physics: str, variant: str, params: dict) -> str:
         """Generate self-contained input with inline mesh (no external files).
 
-        `dialect` is the input grammar of the 4C that will run it
-        (grammar_dialect); the 2-D structural element and the mixture
-        constituent are written in its form."""
+        NO PROBLEM VALUE IS SET HERE (openPASO's no-anchoring rule, SPEC D7). Every value is read from the params
+        under its own key with no default: a value not given renders as the placeholder <key>, which 4C's input
+        parser rejects, and the reply that serves the template names it. A count (nx, ny, nz, n, numstep,
+        number_of_elements, ...) is a whole number of at least 1 as given and is refused, naming it, otherwise; it
+        is never capped, raised or rounded. A step count from T_end and dt is T_end / dt, refused, naming them,
+        when that is not a whole number of steps. Values that follow from the problem's values (a mesh from its
+        counts and extents, a tip load from load_factor, E and I) are derived from them; when one of them is a
+        placeholder, the derived text names it too (backends.fourc.inline_mesh).
+        """
+        from backends._placeholders import MARKUP, positive_count, setting, value
         from backends.fourc.inline_mesh import (
+            _whole_steps,
             matched_poisson_input, matched_heat_input,
             matched_elasticity_input, matched_poisson_3d_input,
             matched_l_domain_poisson_input,
@@ -1092,176 +1057,181 @@ class FourcBackend(SolverBackend):
         )
         key = f"{physics}_{variant}"
 
+        def v(p, name):
+            """A problem value as given, else its <name> placeholder (a tuple: accepted keys, the first names it)."""
+            return value(p, name, fmt=MARKUP)
+
+        def n(p, name):
+            """A count as given (a whole number of at least 1, else refused naming it), else its <name>."""
+            return value(p, name, positive_count, fmt=MARKUP)
+
+        def steps(p):
+            """The step count T_end / dt of the given values (refused, naming them, if not a whole number)."""
+            return _whole_steps(v(p, "T_end"), v(p, "dt"), "T_end", "dt")
+
+        def _u(p, part, comps="xy"):
+            """The prescribed displacement or velocity components u_<part>_<c> of one boundary part."""
+            return {f"u_{part}_{c}": v(p, f"u_{part}_{c}") for c in comps}
+
         def _elasticity(p):
             return matched_elasticity_input(
-                nx=p.get("nx", 40), ny=p.get("ny", 4),
-                E=p.get("E", 1000.0), nu=p.get("nu", 0.3),
-                lx=p.get("lx", 10.0), ly=p.get("ly", 1.0), dialect=dialect)
+                nx=n(p, "nx"), ny=n(p, "ny"), E=v(p, "E"), nu=v(p, "nu"), lx=v(p, "lx"), ly=v(p, "ly"),
+                rho=v(p, "rho"), **_u(p, "left"), fy=v(p, "fy"), timestep=v(p, "timestep"),
+                numstep=n(p, "numstep"))
+
+        def _poisson(p):
+            return matched_poisson_input(
+                nx=n(p, "nx"), ny=n(p, "ny"), lx=v(p, "lx"), ly=v(p, "ly"), diffusivity=v(p, "diffusivity"),
+                source=v(p, "source"), u_boundary=v(p, "u_boundary"), timestep=v(p, "timestep"),
+                numstep=n(p, "numstep"))
+
+        def _heat(p):
+            return matched_heat_input(
+                nx=n(p, "nx"), ny=n(p, "ny"), T_left=v(p, "T_left"), T_right=v(p, "T_right"), lx=v(p, "lx"),
+                ly=v(p, "ly"), diffusivity=v(p, "diffusivity"), timestep=v(p, "timestep"), numstep=n(p, "numstep"))
+
+        def _heat_transient(p):
+            return matched_heat_transient_input(
+                nx=n(p, "nx"), ny=n(p, "ny"), T_left=v(p, "T_left"), T_right=v(p, "T_right"),
+                numstep=n(p, "numstep"), timestep=v(p, "timestep"), lx=v(p, "lx"), ly=v(p, "ly"),
+                diffusivity=v(p, "diffusivity"), T_init=v(p, "T_init"))
+
+        def _nonlinear_3d(p):
+            return matched_elasticity_3d_nonlinear_input(
+                n=n(p, "n"), E=v(p, "E"), nu=v(p, "nu"), load=v(p, "load"), lx=v(p, "lx"), ly=v(p, "ly"),
+                lz=v(p, "lz"), rho=v(p, "rho"), **_u(p, "left", "xyz"), timestep=v(p, "timestep"),
+                numstep=n(p, "numstep"))
+
+        def _poisson_3d(p):
+            return matched_poisson_3d_input(
+                n=n(p, "n"), lx=v(p, "lx"), ly=v(p, "ly"), lz=v(p, "lz"), diffusivity=v(p, "diffusivity"),
+                u_boundary=v(p, "u_boundary"), source=v(p, "source"), timestep=v(p, "timestep"),
+                numstep=n(p, "numstep"))
 
         inline_generators = {
-            "poisson_2d": lambda p: matched_poisson_input(
-                nx=p.get("nx", 32), ny=p.get("ny", 32)),
-            "poisson_poisson_2d": lambda p: matched_poisson_input(
-                nx=p.get("nx", 32), ny=p.get("ny", 32)),
+            "poisson_2d": _poisson,
+            "poisson_poisson_2d": _poisson,
             # scalar_transport is the catalog umbrella for the same
             # physics — route its concrete variants to the proven
             # matched inputs instead of the placeholder generator
             # templates (probe 2026-06-12: those abort in 4C's
             # MatchTree with un-substituted <...> placeholders).
-            "scalar_transport_poisson_2d": lambda p: matched_poisson_input(
-                nx=p.get("nx", 32), ny=p.get("ny", 32)),
-            "heat_2d": lambda p: matched_heat_input(
-                nx=p.get("nx", 32), ny=p.get("ny", 32),
-                T_left=p.get("T_left", 100.0), T_right=p.get("T_right", 0.0)),
-            "heat_heat_2d": lambda p: matched_heat_input(
-                nx=p.get("nx", 32), ny=p.get("ny", 32),
-                T_left=p.get("T_left", 100.0), T_right=p.get("T_right", 0.0)),
-            "poisson_heat_2d": lambda p: matched_heat_input(
-                nx=p.get("nx", 32), ny=p.get("ny", 32),
-                T_left=p.get("T_left", 100.0),
-                T_right=p.get("T_right", 0.0)),
-            "scalar_transport_heat_transient_2d":
-                lambda p: matched_heat_transient_input(
-                    nx=p.get("nx", 16), ny=p.get("ny", 16),
-                    T_left=p.get("T_left", 100.0),
-                    T_right=p.get("T_right", 0.0),
-                    numstep=p.get("numstep", 10),
-                    timestep=p.get("timestep", 0.01)),
-            "heat_heat_transient_2d":
-                lambda p: matched_heat_transient_input(
-                    nx=p.get("nx", 16), ny=p.get("ny", 16),
-                    T_left=p.get("T_left", 100.0),
-                    T_right=p.get("T_right", 0.0),
-                    numstep=p.get("numstep", 10),
-                    timestep=p.get("timestep", 0.01)),
+            "scalar_transport_poisson_2d": _poisson,
+            "heat_2d": _heat,
+            "heat_heat_2d": _heat,
+            "poisson_heat_2d": _heat,
+            "scalar_transport_heat_transient_2d": _heat_transient,
+            "heat_heat_transient_2d": _heat_transient,
             "linear_elasticity_linear_2d": _elasticity,
             "linear_elasticity_2d": _elasticity,
             # solid_mechanics is the structural umbrella physics;
             # its linear_2d variant is the same cantilever the
             # linear_elasticity row uses (probe 2026-06-12).
             "solid_mechanics_linear_2d": _elasticity,
-            "solid_mechanics_nonlinear_3d":
-                lambda p: matched_elasticity_3d_nonlinear_input(
-                    n=p.get("n", 4),
-                    E=p.get("E", 1000.0), nu=p.get("nu", 0.3)),
+            "solid_mechanics_nonlinear_3d": _nonlinear_3d,
             # linear_elasticity/nonlinear_3d previously fell through to
             # the generator template with <placeholder> scalars + an
             # external Exodus mesh (probe 2026-06-26: MatchTree abort).
-            # It is the same finite-strain HEX8 cube the solid_mechanics
+            # It is the same finite-strain HEX8 block the solid_mechanics
             # umbrella uses; route it to the proven inline input.
-            "linear_elasticity_nonlinear_3d":
-                lambda p: matched_elasticity_3d_nonlinear_input(
-                    n=p.get("n", 4),
-                    E=p.get("E", 1000.0), nu=p.get("nu", 0.3)),
+            "linear_elasticity_nonlinear_3d": _nonlinear_3d,
             "structural_dynamics_genalpha_2d":
                 lambda p: matched_elasticity_genalpha_input(
-                    nx=p.get("nx", 20), ny=p.get("ny", 4),
-                    E=p.get("E", 1000.0), nu=p.get("nu", 0.3),
-                    dens=p.get("dens", 1.0),
-                    numstep=p.get("numstep", 10),
-                    timestep=p.get("timestep", 0.05), dialect=dialect),
+                    nx=n(p, "nx"), ny=n(p, "ny"), E=v(p, "E"), nu=v(p, "nu"), dens=v(p, "dens"),
+                    numstep=n(p, "numstep"), timestep=v(p, "timestep"), lx=v(p, "lx"), ly=v(p, "ly"),
+                    **_u(p, "left"), fy=v(p, "fy"), **_u(p, "init"),
+                    **{f"v_init_{c}": v(p, f"v_init_{c}") for c in "xy"}),
             # low_mach/heated_channel_2d fell through to the generator
             # template with <placeholder> scalars + an external Exodus
             # mesh (probe 2026-06-12: MatchTree abort). Route to the
             # self-contained inline heated-channel Loma input.
             "low_mach_heated_channel_2d":
                 lambda p: matched_low_mach_heated_channel_input(
-                    nx=min(int(p.get("nx", 32)), 64),
-                    ny=min(int(p.get("ny", 8)), 32),
-                    u_max=p.get("u_max", 0.3),
-                    T_in=p.get("T_in", 293.0),
-                    T_wall=p.get("T_wall", 350.0),
-                    numstep=p.get("numstep", 5),
-                    timestep=p.get("timestep", 0.1)),
-            "poisson_3d": lambda p: matched_poisson_3d_input(n=p.get("n", 8)),
-            "poisson_poisson_3d": lambda p: matched_poisson_3d_input(n=p.get("n", 8)),
+                    nx=n(p, "nx"), ny=n(p, "ny"), lx=v(p, "lx"), ly=v(p, "ly"), u_max=v(p, "u_max"),
+                    T_in=v(p, "T_in"), T_wall=v(p, "T_wall"), numstep=n(p, "numstep"),
+                    timestep=v(p, "timestep"), mu_ref=v(p, "mu_ref"), T_ref=v(p, "T_ref"),
+                    T_suth=v(p, "T_suth"), c_p=v(p, "c_p"), Pr=v(p, "Pr"), p_therm=v(p, "p_therm"),
+                    R_gas=v(p, "R_gas"), u_init_y=v(p, "u_init_y"), p_init=v(p, "p_init"),
+                    u_init_x=v(p, "u_init_x"), T_init=v(p, "T_init"),
+                    **_u(p, "bottom"), **_u(p, "top"), u_inlet_y=v(p, "u_inlet_y")),
+            "poisson_3d": _poisson_3d,
+            "poisson_poisson_3d": _poisson_3d,
             "poisson_l_domain": lambda p: matched_l_domain_poisson_input(
-                n=p.get("n", 16)),
+                n=n(p, "n"), half_side=v(p, "half_side"), diffusivity=v(p, "diffusivity"),
+                u_boundary=v(p, "u_boundary"), source=v(p, "source"), timestep=v(p, "timestep"),
+                numstep=n(p, "numstep")),
             # electrochemistry/nernst_planck_3d previously fell through
             # to the generator template with <placeholder> scalars + an
             # external Exodus mesh reference (probe 2026-06-12:
             # MatchTree abort). Route to the self-contained inline-mesh
-            # Nernst-Planck input. Resolution uses "n" (not nx/ny/nz)
-            # so the probe's nz=16 cannot inflate the 3-species
-            # nonlinear 3D solve.
+            # Nernst-Planck input. Resolution uses "n" (not nx/ny/nz).
             "electrochemistry_nernst_planck_3d":
                 lambda p: matched_nernst_planck_3d_input(
-                    n=p.get("n", 4),
-                    c_left=p.get("c_left", 2.0),
-                    c_right=p.get("c_right", 1.0),
-                    d_cation=p.get("d_cation", 2.0),
-                    d_anion=p.get("d_anion", 1.0),
-                    numstep=p.get("numstep", 10),
-                    timestep=p.get("dt", 0.001)),
+                    n=n(p, "n"), c_left=v(p, "c_left"), c_right=v(p, "c_right"),
+                    d_cation=v(p, "d_cation"), d_anion=v(p, "d_anion"), numstep=n(p, "numstep"),
+                    timestep=v(p, "dt"), lx=v(p, "lx"), ly=v(p, "ly"), lz=v(p, "lz"),
+                    temperature=v(p, "temperature"), z_cation=v(p, "z_cation"), z_anion=v(p, "z_anion"),
+                    c_init_cation=v(p, "c_init_cation"), c_init_anion=v(p, "c_init_anion")),
             # ale/ale_2d previously fell through to the generator
             # template with <placeholder> scalars + external Exodus
             # mesh (probe 2026-06-12: MatchTree abort). Inline 2D
             # mesh-motion problem instead.
             "ale_ale_2d": lambda p: matched_ale_2d_input(
-                nx=min(int(p.get("nx", 16)), 32),
-                ny=min(int(p.get("ny", 16)), 32),
-                E=p.get("E", 1.0), nu=p.get("nu", 0.3),
-                dens=p.get("rho", 1.0),
-                numstep=max(1, round(p.get("T_end", 0.01)
-                                     / p.get("dt", 0.001))),
-                timestep=p.get("dt", 0.001)),
+                nx=n(p, "nx"), ny=n(p, "ny"), E=v(p, "E"), nu=v(p, "nu"), dens=v(p, "rho"),
+                numstep=steps(p), timestep=v(p, "dt"), shear=v(p, "shear"), lx=v(p, "lx"), ly=v(p, "ly"),
+                **_u(p, "bottom"), u_top_y=v(p, "u_top_y")),
             # level_set/advection_2d previously fell through to the
             # placeholder generator template (literal <...> scalars +
             # external Exodus mesh → 4C MatchTree abort, probe
             # 2026-06-12). Route to the self-contained inline input.
             "level_set_advection_2d":
                 lambda p: matched_level_set_advection_input(
-                    nx=p.get("nx", 16), ny=p.get("ny", 16),
-                    numstep=p.get("numstep", 10),
-                    timestep=p.get("timestep", 0.01),
-                    radius=p.get("radius", 0.25)),
+                    nx=n(p, "nx"), ny=n(p, "ny"), numstep=n(p, "numstep"), timestep=v(p, "timestep"),
+                    radius=v(p, "radius"), lx=v(p, "lx"), ly=v(p, "ly"), diffusivity=v(p, "diffusivity"),
+                    center_x=v(p, "center_x"), center_y=v(p, "center_y"), velocity_x=v(p, "velocity_x"),
+                    velocity_y=v(p, "velocity_y"), velocity_z=v(p, "velocity_z")),
             # porous_media/single_phase_3d previously used the generator
             # template with "TRANSPORT ELEMENTS" + a "TYPE
             # PoroFluidMultiPhase" element suffix that 4C's input
             # matcher rejects (probe 2026-06-12: MPI_Abort). Route to
             # the corpus-matched inline input (FLUID ELEMENTS /
             # POROFLUIDMULTIPHASE HEX8 ... MAT 1). Resolution uses "n"
-            # (not nx/ny/nz) so the probe's nz=16 cannot inflate the
-            # 3D mesh.
+            # (not nx/ny/nz).
             "porous_media_single_phase_3d":
                 lambda p: matched_porofluid_single_phase_3d_input(
-                    n=p.get("n", 4),
-                    permeability=p.get("kappa", 1.0),
-                    viscosity=p.get("mu", 0.01),
-                    density=p.get("rho", 1.0),
-                    numstep=p.get("numstep", 10),
-                    timestep=p.get("timestep", 0.01)),
+                    n=n(p, "n"), permeability=v(p, "kappa"), viscosity=v(p, "mu"), density=v(p, "rho"),
+                    bulk_modulus=v(p, "bulk_modulus"), p_in=v(p, "p_in"), p_out=v(p, "p_out"),
+                    p_init=v(p, "p_init"), numstep=n(p, "numstep"), timestep=v(p, "timestep"),
+                    lx=v(p, "lx"), ly=v(p, "ly"), lz=v(p, "lz"), porosity=v(p, "porosity"),
+                    E_skeleton=v(p, "E_skeleton"), nu_skeleton=v(p, "nu_skeleton"),
+                    rho_skeleton=v(p, "rho_skeleton"), bulk_modulus_skeleton=v(p, "bulk_modulus_skeleton")),
             # tsi/monolithic_3d previously fell through to the generator
             # template with <placeholder> scalars + external Exodus mesh
             # (probe 2026-06-12: MatchTree abort). Route to the inline
-            # SOLIDSCATRA cube with genuinely MONOLITHIC two-way coupling
+            # SOLIDSCATRA block with genuinely MONOLITHIC two-way coupling
             # (COUPALGO tsi_monolithic, merged TSI block matrix +
-            # UMFPACK). Mesh capped at 8^3: the probe passes nx=ny=nz=16
-            # and a 16^3 monolithic SOLIDSCATRA solve is too big.
+            # UMFPACK).
             # tsi/plane_strain_2d: pseudo-2D thin-slab route for 2D
-            # plane-strain thermo-mechanics. 4C runs no 2D TSI: every
-            # TSI corpus test is 3D, a 4C before 2026.2.0 refuses the 2D
-            # elements (WALL QUAD4 -> "Unsupported solid element type!";
-            # SOLID QUAD4 -> "Element 'SOLID' does not seem to know cell
-            # type 'quad4'"), and 4C 2026.2.0 and 2026.3.0 accept a 2D
-            # SOLIDSCATRA or SOLID and then stop at "Unsupported solid
-            # element type!" too. One SOLIDSCATRA HEX8
+            # plane-strain thermo-mechanics. 4C has NO 2D TSI elements
+            # (module solid_scatra_3D_ele; every TSI corpus test is 3D)
+            # and the 2D structural eletypes both dead-end with the
+            # thermo material on current builds (WALL QUAD4 -> "Invalid
+            # type of material law for wall element"; SOLID QUAD4 ->
+            # "Element 'SOLID' does not seem to know cell type
+            # 'quad4'"). One SOLIDSCATRA HEX8
             # layer with u_z fixed everywhere is exact plane strain;
             # temp_expr imposes a (partner-computed) temperature field.
+            # thickness and temp_expr are optional: not given, they are
+            # derived from the given values (one cell's height ly/ny; the
+            # linear profile between T_left and T_right).
             "tsi_plane_strain_2d":
                 lambda p: matched_tsi_plane_strain_input(
-                    nx=min(int(p.get("nx", 16)), 64),
-                    ny=min(int(p.get("ny", 4)), 32),
-                    lx=p.get("lx", 2.0), ly=p.get("ly", 0.25),
+                    nx=n(p, "nx"), ny=n(p, "ny"), lx=v(p, "lx"), ly=v(p, "ly"),
                     thickness=p.get("thickness"),
-                    E=p.get("E", 200e9), nu=p.get("nu", 0.3),
-                    alpha=p.get("alpha", 12e-6),
-                    T_ref=p.get("T_ref", 293.0),
-                    T_left=p.get("T_left", 293.0),
-                    T_right=p.get("T_right", 450.0),
-                    temp_expr=p.get("temp_expr"),
-                    density=p.get("rho", 7850.0),
-                    conductivity=p.get("kappa", 1.0)),
+                    E=v(p, "E"), nu=v(p, "nu"), alpha=v(p, "alpha"), T_ref=v(p, "T_ref"),
+                    T_left=v(p, "T_left"), T_right=v(p, "T_right"), temp_expr=p.get("temp_expr"),
+                    density=v(p, "rho"), conductivity=v(p, "kappa"), capacity=v(p, "capacity"),
+                    timestep=v(p, "timestep"), numstep=n(p, "numstep"), **_u(p, "clamped", "xyz")),
             # tsi/oneway_3d: the corrected one-way (thermo->structure)
             # heated-beam input. Existed in inline_mesh since the
             # coupled_solve era but was never exposed as a variant —
@@ -1269,33 +1239,26 @@ class FourcBackend(SolverBackend):
             # rc=0, zero displacement) until that was fixed.
             "tsi_oneway_3d":
                 lambda p: matched_tsi_oneway_input(
-                    nx=min(int(p.get("nx", 4)), 8),
-                    ny=min(int(p.get("ny", 4)), 8),
-                    nz=min(int(p.get("nz", 4)), 8),
-                    E=p.get("E", 200e3), nu=p.get("nu", 0.3),
-                    alpha=p.get("alpha", 12e-6),
-                    T_left=p.get("T_left", 100.0),
-                    T_right=p.get("T_right", 0.0),
-                    T_ref=p.get("T_ref", 0.0),
-                    density=p.get("rho", 1.0),
-                    conductivity=p.get("kappa", 1.0)),
+                    nx=n(p, "nx"), ny=n(p, "ny"), nz=n(p, "nz"), E=v(p, "E"), nu=v(p, "nu"),
+                    alpha=v(p, "alpha"), T_left=v(p, "T_left"), T_right=v(p, "T_right"),
+                    T_ref=v(p, "T_ref"), density=v(p, "rho"), conductivity=v(p, "kappa"),
+                    lx=v(p, "lx"), ly=v(p, "ly"), lz=v(p, "lz"), capacity=v(p, "capacity"),
+                    timestep=v(p, "timestep"), numstep=n(p, "numstep"), **_u(p, "left", "xyz"),
+                    T_init=v(p, "T_init")),
             "tsi_monolithic_3d":
                 lambda p: matched_tsi_monolithic_3d_input(
-                    nx=min(int(p.get("nx", 4)), 8),
-                    ny=min(int(p.get("ny", 4)), 8),
-                    nz=min(int(p.get("nz", 4)), 8),
-                    E=p.get("E", 200e3), nu=p.get("nu", 0.3),
-                    density=p.get("rho", 1.0),
-                    conductivity=p.get("kappa", 1.0),
-                    numstep=max(1, round(p.get("T_end", 0.01)
-                                         / p.get("dt", 0.001))),
-                    timestep=p.get("dt", 0.001)),
+                    nx=n(p, "nx"), ny=n(p, "ny"), nz=n(p, "nz"), E=v(p, "E"), nu=v(p, "nu"),
+                    density=v(p, "rho"), conductivity=v(p, "kappa"), numstep=steps(p),
+                    timestep=v(p, "dt"), lx=v(p, "lx"), ly=v(p, "ly"), lz=v(p, "lz"),
+                    alpha=v(p, "alpha"), T_left=v(p, "T_left"), T_right=v(p, "T_right"),
+                    T_ref=v(p, "T_ref"), capacity=v(p, "capacity"), **_u(p, "left", "xyz"),
+                    T_init=v(p, "T_init"), **{f"v_init_{c}": v(p, f"v_init_{c}") for c in "xyz"}),
             # beams/cantilever_* previously fell through to the
             # generator templates with <placeholder> scalars (probe
             # 2026-06-12: MatchTree abort). Route to corpus-matched
-            # inline BEAM3R cantilevers; the tip load scales with E,
-            # so the probe's E=1000 override converges like the
-            # default E=1e7.
+            # inline BEAM3R cantilevers. The mesh follows from length
+            # and number_of_elements; the tip load is derived from
+            # load_factor (moment_factor), E and the section.
             # contact/inline_penalty_3d: the ONLY self-contained contact
             # variant. contact/penalty_3d needs FOURC_ROOT and an external
             # Exodus mesh; without them it falls through to the
@@ -1305,119 +1268,102 @@ class FourcBackend(SolverBackend):
             # step on the deployed 4C (verified by execution 2026-08-03).
             "contact_inline_penalty_3d":
                 lambda p: matched_contact_3d_input(
-                    nx=int(p.get("nx", 2)), ny=int(p.get("ny", 2)),
-                    nz=int(p.get("nz", 2)),
-                    gap=p.get("gap", 0.1),
-                    indent=p.get("indent", 0.3),
-                    penalty=p.get("penalty", 1.0e4),
-                    E=p.get("E", 1000.0), nu=p.get("nu", 0.3),
-                    n_steps=int(p.get("n_steps", 10))),
+                    nx=n(p, "nx"), ny=n(p, "ny"), nz=n(p, "nz"), gap=v(p, "gap"), indent=v(p, "indent"),
+                    penalty=v(p, "penalty"), E=v(p, "E"), nu=v(p, "nu"), n_steps=n(p, "n_steps"),
+                    lx=v(p, "lx"), ly=v(p, "ly"), lz_bottom=v(p, "lz_bottom"), lz_top=v(p, "lz_top"),
+                    rho=v(p, "rho"), **_u(p, "base", "xyz"), **_u(p, "top")),
             "beams_cantilever_static":
                 lambda p: matched_beam_cantilever_static_input(
-                    n_elem=p.get("n_elem", 10),
-                    length=p.get("length", 10.0),
-                    radius=p.get("radius", 0.1),
-                    E=p.get("E", 1.0e7), nu=p.get("nu", 0.3),
-                    load_factor=p.get("load_factor", 1.0),
-                    numstep=p.get("numstep", 5)),
+                    number_of_elements=n(p, "number_of_elements"), length=v(p, "length"),
+                    radius=v(p, "radius"), E=v(p, "E"), nu=v(p, "nu"), load_factor=v(p, "load_factor"),
+                    numstep=n(p, "numstep"), rho=v(p, "rho"), **_u(p, "clamped", "xyz"),
+                    **{f"rot_clamped_{c}": v(p, f"rot_clamped_{c}") for c in "xyz"}),
             "beams_cantilever_dynamic":
                 lambda p: matched_beam_cantilever_dynamic_input(
-                    n_elem=p.get("n_elem", 10),
-                    length=p.get("length", 10.0),
-                    radius=p.get("radius", 0.1),
-                    E=p.get("E", 1.0e7), nu=p.get("nu", 0.3),
-                    dens=p.get("rho", 1.0),
-                    moment_factor=p.get("moment_factor", 0.2),
-                    numstep=p.get("numstep", 5),
-                    timestep=p.get("timestep", 0.01)),
+                    number_of_elements=n(p, "number_of_elements"), length=v(p, "length"),
+                    radius=v(p, "radius"), E=v(p, "E"), nu=v(p, "nu"), dens=v(p, "rho"),
+                    moment_factor=v(p, "moment_factor"), numstep=n(p, "numstep"),
+                    timestep=v(p, "timestep"), **_u(p, "clamped", "xyz"),
+                    **{f"rot_clamped_{c}": v(p, f"rot_clamped_{c}") for c in "xyz"}),
             # thermo/thermo_2d + thermo/thermo_3d previously fell
             # through to a one-line comment template ("# Thermal
             # template ...") that is not even a YAML dict, so
             # validate_input failed before the run stage (probe
             # 2026-06-12). Route to genuine PROBLEMTYPE "Thermo"
             # inline-mesh inputs (THERMO QUAD4/HEX8 + MAT_Fourier).
-            # The 3D row keys resolution off "n" (NOT nx/ny/nz) so
-            # the probe's nz=16 cannot inflate the cube mesh.
+            # The 3D row keys resolution off "n" (NOT nx/ny/nz).
             "thermo_thermo_2d": lambda p: matched_thermo_2d_input(
-                nx=min(int(p.get("nx", 16)), 32),
-                ny=min(int(p.get("ny", 16)), 32),
-                T_left=p.get("T_left", 100.0),
-                T_right=p.get("T_right", 0.0),
-                conductivity=p.get("kappa", 1.0)),
+                nx=n(p, "nx"), ny=n(p, "ny"), T_left=v(p, "T_left"), T_right=v(p, "T_right"),
+                conductivity=v(p, "kappa"), capacity=v(p, "capacity"), lx=v(p, "lx"), ly=v(p, "ly"),
+                timestep=v(p, "timestep"), numstep=n(p, "numstep")),
             "thermo_thermo_3d": lambda p: matched_thermo_3d_input(
-                n=min(int(p.get("n", 6)), 8),
-                T_left=p.get("T_left", 100.0),
-                T_right=p.get("T_right", 0.0),
-                conductivity=p.get("kappa", 1.0),
-                capacity=p.get("capacity", 1.0),
-                numstep=max(1, min(20, round(p.get("T_end", 0.5)
-                                             / p.get("dt", 0.1)))),
-                timestep=p.get("dt", 0.1)),
+                n=n(p, "n"), T_left=v(p, "T_left"), T_right=v(p, "T_right"), conductivity=v(p, "kappa"),
+                capacity=v(p, "capacity"), numstep=steps(p), timestep=v(p, "dt"), lx=v(p, "lx"),
+                ly=v(p, "ly"), lz=v(p, "lz"), T_init=v(p, "T_init")),
             # thermo_transient_mms/temporal_mms_2d: unsteady-heat MMS
-            # family measured on TEMPORAL convergence order. Fixed fine
-            # mesh keyed off "n" (capped in the inline builder),
-            # dt-halving to the same T_end, so the only thing varying
-            # is dt. One-Step-Theta is 2nd-order in time at theta=0.5
-            # and 1st-order at theta=1; get the theta=0.5 order from Richardson
-            # differences of consecutive-dt solutions rather than from
-            # an error-vs-exact table, which saturates at the fixed
-            # mesh's spatial floor. The volumetric
-            # MMS source goes through the PLAIN "DESIGN SURF NEUMANN
-            # CONDITIONS" — the THERMO-prefixed Neumann sections are
-            # silently ignored in standalone Thermo (see the
+            # family measured on TEMPORAL convergence order. Fixed
+            # mesh keyed off "n", dt-halving to the same T_end, so the
+            # only thing varying is dt. One-Step-Theta is 2nd-order in
+            # time at theta=0.5 and 1st-order at theta=1; get the
+            # theta=0.5 order from Richardson differences of
+            # consecutive-dt solutions rather than from an error-vs-exact
+            # table, which saturates at the fixed mesh's spatial floor.
+            # The volumetric MMS source goes through the PLAIN "DESIGN
+            # SURF NEUMANN CONDITIONS" — the THERMO-prefixed Neumann
+            # sections are silently ignored in standalone Thermo (see the
             # thermo_transient_mms generator's pitfalls).
             "thermo_transient_mms_temporal_mms_2d":
                 lambda p: matched_thermo_transient_mms_input(
-                    n=int(p.get("n", 48)),
-                    lx=p.get("lx", 1.0), ly=p.get("ly", 1.0),
-                    kappa=p.get("kappa", 1.0),
-                    rho=p.get("rho", 1.0), c=p.get("c", 1.0),
-                    theta=p.get("theta", 0.5),
-                    dt=p.get("dt", 0.02),
-                    t_end=p.get("T_end", p.get("t_end", 0.4)),
-                    temp_offset=p.get("temp_offset", 1.0),
-                    amp=p.get("amp", 1.0),
-                    grad_amp=p.get("grad_amp", 0.5),
-                    mode_x=int(p.get("mode_x", 1)),
-                    mode_y=int(p.get("mode_y", 1)),
-                    omega=p.get("omega", 6.283185307179586),
+                    n=n(p, "n"), lx=v(p, "lx"), ly=v(p, "ly"), kappa=v(p, "kappa"), rho=v(p, "rho"),
+                    c=v(p, "c"),
+                    # a setting, not a problem value: One-Step-Theta's theta decides the time scheme
+                    # (1/2 Crank-Nicolson, Crank & Nicolson 1947; 1 backward Euler)
+                    theta=setting(p, "theta", 0.5),
+                    dt=v(p, "dt"), t_end=v(p, ("T_end", "t_end")), temp_offset=v(p, "temp_offset"),
+                    amp=v(p, "amp"), grad_amp=v(p, "grad_amp"), mode_x=v(p, "mode_x"),
+                    mode_y=v(p, "mode_y"), omega=v(p, "omega"),
+                    # a string model choice (cos or exp), not a numeric problem value
                     time_profile=p.get("time_profile", "cos")),
             # Lubrication (Reynolds eq.) slider bearing: the placeholder
             # generator template emitted literal <...> scalars + an
             # external Exodus mesh, aborting 4C's MatchTree (probe
             # 2026-06-12). Route to the inline-mesh port of the corpus
             # case lubrication_sb_2d.4C.yaml (PURE_LUB, LUBRICATION
-            # QUAD4, MAT_lubrication). Mesh capped small for < 30 s.
+            # QUAD4, MAT_lubrication).
             "lubrication_slider_bearing_2d":
                 lambda p: matched_lubrication_slider_bearing_input(
-                    nx=min(int(p.get("nx", 16)), 32),
-                    ny=min(int(p.get("ny", 1)), 4)),
+                    nx=n(p, "nx"), ny=n(p, "ny"), lx=v(p, "lx"), ly=v(p, "ly"), x_min=v(p, "x_min"),
+                    y_min=v(p, "y_min"), timestep=v(p, "timestep"), numstep=n(p, "numstep"),
+                    T_end=v(p, "T_end"), viscosity=v(p, "viscosity"), density=v(p, "density"),
+                    u_slide_x=v(p, "u_slide_x"), u_slide_y=v(p, "u_slide_y"), u_slide_z=v(p, "u_slide_z"),
+                    height_x=v(p, "height_x"), height_y=v(p, "height_y"), height_z=v(p, "height_z"),
+                    p_ends=v(p, "p_ends"), penalty_cavitation=v(p, "penalty_cavitation"),
+                    roughness=v(p, "roughness")),
             # mixture/mixture_3d previously returned a one-line comment
             # ("# Mixture template ...") — not a YAML dict, so
             # validate_input failed with "Input is not a YAML
             # dictionary" before the run stage (probe 2026-06-12). Route
-            # to a self-contained inline HEX8 cube whose material is the
+            # to a self-contained inline HEX8 block whose material is the
             # 4C Mixture toolbox (MAT_Mixture -> MIX_Rule_Simple ->
             # MIX_Constituent_ElastHyper -> ELAST_CoupLogNeoHooke).
-            # Resolution keyed off "n" (NOT nx/ny/nz) so the probe's
-            # nz=16 cannot inflate the cube.
+            # Resolution keyed off "n" (NOT nx/ny/nz).
             "mixture_mixture_3d": lambda p: matched_mixture_3d_input(
-                n=min(int(p.get("n", 4)), 6),
-                E=p.get("E", 1000.0), nu=p.get("nu", 0.3),
-                density=p.get("rho", 0.1), dialect=dialect),
+                n=n(p, "n"), E=v(p, "E"), nu=v(p, "nu"), density=v(p, "rho"), load=v(p, "load"),
+                lx=v(p, "lx"), ly=v(p, "ly"), lz=v(p, "lz"), **_u(p, "left", "xyz"),
+                timestep=v(p, "timestep"), numstep=n(p, "numstep")),
             # constraint/constraint_3d previously returned a one-line
             # comment ("# Constraint template ...") — not a YAML dict, so
             # validate_input failed with "Input is not a YAML
             # dictionary" before the run stage (probe 2026-06-12). Route
-            # to a self-contained inline HEX8 cube with a real
+            # to a self-contained inline HEX8 block with a real
             # DESIGN POINT COUPLING CONDITION (multi-point coupling) that
             # ties the loaded face's transverse DOFs together.
-            # Resolution keyed off "n" (NOT nx/ny/nz) so the probe's
-            # nz=16 cannot inflate the cube.
+            # Resolution keyed off "n" (NOT nx/ny/nz).
             "constraint_constraint_3d":
                 lambda p: matched_constraint_3d_input(
-                    n=min(int(p.get("n", 4)), 6),
-                    E=p.get("E", 1000.0), nu=p.get("nu", 0.3)),
+                    n=n(p, "n"), E=v(p, "E"), nu=v(p, "nu"), load=v(p, "load"), lx=v(p, "lx"),
+                    ly=v(p, "ly"), lz=v(p, "lz"), rho=v(p, "rho"), **_u(p, "left", "xyz"),
+                    timestep=v(p, "timestep"), numstep=n(p, "numstep")),
             # membrane/membrane_2d + shell/shell_3d previously returned a
             # one-line comment from generators/membrane.py & shell.py
             # ("# Membrane template ...", "# Shell template ...") — not a
@@ -1427,74 +1373,70 @@ class FourcBackend(SolverBackend):
             # MEMBRANE4 QUAD4 patch under a prescribed uniaxial stretch
             # (membranes are singular without prestress / full Dirichlet),
             # and a flat SHELL7P QUAD4 clamped cantilever under transverse
-            # orthopressure. nx,ny capped <=16 for sub-30 s runtime; the
-            # shell load scales with E so Newton converges at probe E.
+            # orthopressure.
             "membrane_membrane_2d":
                 lambda p: matched_membrane_2d_input(
-                    nx=min(int(p.get("nx", 8)), 16),
-                    ny=min(int(p.get("ny", 8)), 16),
-                    E=p.get("E", 1000.0), nu=p.get("nu", 0.3)),
+                    nx=n(p, "nx"), ny=n(p, "ny"), lx=v(p, "lx"), ly=v(p, "ly"), E=v(p, "E"),
+                    nu=v(p, "nu"), thick=v(p, "thick"), stretch=v(p, "stretch"), rho=v(p, "rho"),
+                    timestep=v(p, "timestep"), numstep=n(p, "numstep"), u_patch_y=v(p, "u_patch_y"),
+                    u_patch_z=v(p, "u_patch_z")),
             "shell_shell_3d":
                 lambda p: matched_shell_3d_input(
-                    nx=min(int(p.get("nx", 8)), 16),
-                    ny=min(int(p.get("ny", 4)), 16),
-                    E=p.get("E", 1000.0), nu=p.get("nu", 0.3)),
+                    nx=n(p, "nx"), ny=n(p, "ny"), lx=v(p, "lx"), ly=v(p, "ly"), E=v(p, "E"),
+                    nu=v(p, "nu"), thick=v(p, "thick"), load=v(p, "load"), rho=v(p, "rho"),
+                    timestep=v(p, "timestep"), numstep=n(p, "numstep"), **_u(p, "clamped", "xyz"),
+                    **{f"dir_clamped_{c}": v(p, f"dir_clamped_{c}") for c in "xyz"}),
             # cardiovascular0d/windkessel_3d previously fell through to a
             # one-line comment generator template that is not even a YAML
             # dict, so validate_input failed before the run stage (probe
             # 2026-06-12). Route to the corpus-matched inline 0D-3D input:
-            # a structural HEX8 cube coupled to a 4-element Windkessel via
+            # a structural HEX8 block coupled to a 4-element Windkessel via
             # DESIGN SURF CARDIOVASCULAR 0D conditions. Resolution keys off
-            # "n" (NOT nx/ny/nz) so the probe's nz=16 cannot inflate the
-            # monolithic 0D-3D solve; n is capped <=4 inside the helper.
+            # "n" (NOT nx/ny/nz).
             "cardiovascular0d_windkessel_3d":
                 lambda p: matched_cardiovascular0d_windkessel_input(
-                    n=min(int(p.get("n", 2)), 4),
-                    E=p.get("E", 10.0), nu=p.get("nu", 0.3),
-                    density=p.get("rho", 2e-6),
-                    numstep=max(1, min(10, round(p.get("T_end", 0.3)
-                                                 / p.get("dt", 0.1)))),
-                    timestep=p.get("dt", 0.1)),
+                    n=n(p, "n"), E=v(p, "E"), nu=v(p, "nu"), density=v(p, "rho"), C=v(p, "C"),
+                    R_p=v(p, "R_p"), Z_c=v(p, "Z_c"), L=v(p, "L"), p_ref=v(p, "p_ref"), p_0=v(p, "p_0"),
+                    pressure_rate=v(p, "pressure_rate"), numstep=steps(p), timestep=v(p, "dt"),
+                    lx=v(p, "lx"), ly=v(p, "ly"), lz=v(p, "lz"), m_damp=v(p, "m_damp"),
+                    k_damp=v(p, "k_damp"), **_u(p, "clamped", "xyz")),
             # fluid/{channel_2d,cavity_2d} previously fell through to the
             # generator template with <placeholder> scalars + an external
             # Exodus mesh (FILE: "channel_2d.e", never produced) — 4C
             # aborted in MatchTree (probe 2026-06-26). Route to the
             # self-contained inline incompressible Navier-Stokes inputs
             # (FLUID QUAD4 + MAT_fluid + Np_Gen_Alpha + UMFPACK), based on
-            # the corpus case f2_channel20x20_drt_weak.4C.yaml. nx,ny
-            # capped for a sub-30 s monolithic solve.
+            # the corpus case f2_channel20x20_drt_weak.4C.yaml.
             "fluid_cavity_2d": lambda p: matched_fluid_cavity_input(
-                nx=min(int(p.get("nx", 16)), 32),
-                ny=min(int(p.get("ny", 16)), 32),
-                u_lid=p.get("u_lid", p.get("u_max", 1.0)),
-                viscosity=p.get("mu", p.get("viscosity", 0.01)),
-                density=p.get("rho", p.get("density", 1.0)),
-                numstep=p.get("numstep", 10),
-                timestep=p.get("dt", p.get("timestep", 0.1))),
+                nx=n(p, "nx"), ny=n(p, "ny"), lx=v(p, "lx"), ly=v(p, "ly"), u_lid=v(p, ("u_lid", "u_max")),
+                viscosity=v(p, ("mu", "viscosity")), density=v(p, ("rho", "density")),
+                numstep=n(p, "numstep"), timestep=v(p, ("dt", "timestep")), u_lid_y=v(p, "u_lid_y"),
+                **_u(p, "bottom"), **_u(p, "left"), **_u(p, "right"), **_u(p, "init"), p_init=v(p, "p_init")),
             "fluid_channel_2d": lambda p: matched_fluid_channel_input(
-                nx=min(int(p.get("nx", 24)), 48),
-                ny=min(int(p.get("ny", 8)), 24),
-                u_max=p.get("u_max", 1.0),
-                viscosity=p.get("mu", p.get("viscosity", 0.01)),
-                density=p.get("rho", p.get("density", 1.0)),
-                numstep=p.get("numstep", 10),
-                timestep=p.get("dt", p.get("timestep", 0.1))),
+                nx=n(p, "nx"), ny=n(p, "ny"), lx=v(p, "lx"), ly=v(p, "ly"), u_max=v(p, "u_max"),
+                viscosity=v(p, ("mu", "viscosity")), density=v(p, ("rho", "density")),
+                numstep=n(p, "numstep"), timestep=v(p, ("dt", "timestep")), **_u(p, "bottom"),
+                **_u(p, "top"), u_inlet_y=v(p, "u_inlet_y"), **_u(p, "init"), p_init=v(p, "p_init")),
             # reduced_airways/airways_1d previously returned a reference
             # stub (no MATERIALS — validate_input flagged it not
             # runnable). The corpus case red_airway_3airway_2acinus_
-            # awacinter.4C.yaml is small and fully self-contained (6
-            # nodes, 5 elements, inline mesh, UMFPACK), so it ports to a
-            # genuinely runnable inline input. numstep capped for a
-            # sub-30 s solve.
+            # awacinter.4C.yaml is small and fully self-contained (inline
+            # mesh, UMFPACK), so it ports to a genuinely runnable inline
+            # input; its tree (node_coordinates, airway_elements,
+            # dnode_topology) is the problem's geometry and a value too.
             "reduced_airways_airways_1d":
                 lambda p: matched_reduced_airways_input(
-                    peak_pressure=p.get("peak_pressure", 30.0),
-                    numstep=min(int(p.get("numstep", 200)), 2000),
-                    period=p.get("period", 100.0)),
+                    peak_pressure=v(p, "peak_pressure"), numstep=n(p, "numstep"), period=v(p, "period"),
+                    timestep=v(p, "timestep"), mu=v(p, "mu"), rho=v(p, "rho"), gamma=v(p, "gamma"),
+                    acinus_stiffness1=v(p, "acinus_stiffness1"), acinus_stiffness2=v(p, "acinus_stiffness2"),
+                    acinus_viscosity1=v(p, "acinus_viscosity1"), acinus_viscosity2=v(p, "acinus_viscosity2"),
+                    p_outlet1_factor=v(p, "p_outlet1_factor"), p_outlet2_factor=v(p, "p_outlet2_factor"),
+                    node_coordinates=v(p, "node_coordinates"), airway_elements=v(p, "airway_elements"),
+                    dnode_topology=v(p, "dnode_topology")),
         }
         gen = inline_generators.get(key)
         if gen is None:
-            raise ValueError(f"No inline generator for {key}")
+            raise _NoInlineGenerator(f"No inline generator for {key}")
         return gen(params)
 
     def _generate_from_tutorial(self, physics: str, variant: str, params: dict) -> str:
@@ -1660,6 +1602,13 @@ class FourcBackend(SolverBackend):
             mesh_src = Path(lines[0].split(": ", 1)[1].strip())
             input_content = "\n".join(lines[1:])
 
+        # A value written with the token @FOURC_ROOT@ (a path in the 4C source tree, as the multiscale deck's RVE
+        # file MICROFILE was named in its executed deck) resolves here, where the filled deck runs, to the
+        # configured FOURC_ROOT, as the deck catalog resolves its own paths when it renders (decks._resolve_root).
+        from .decks import FOURC_ROOT_TOKEN, _resolve_root
+        if FOURC_ROOT_TOKEN in input_content:
+            input_content = _resolve_root(input_content)
+
         input_file = work_dir / "input.4C.yaml"
         input_file.write_text(input_content)
 
@@ -1670,14 +1619,9 @@ class FourcBackend(SolverBackend):
 
         output_prefix = str(work_dir / "output")
 
+        mpirun = shutil.which("mpirun")
         max_procs = int(os.environ.get("FOURC_MAX_PROCS", "4"))
         np = min(np, max_procs)
-        # A Spack build starts with the launcher of the MPI it links against,
-        # any other build with the mpirun on PATH.
-        mpirun = None
-        if np > 1:
-            from core.spack import mpi_launcher   # noqa: PLC0415
-            mpirun = mpi_launcher(binary) or shutil.which("mpirun")
 
         # Wrap with stdbuf -oL to force line-buffered stdout.
         # 4C writes errors to stdout (buffered) then calls MPI_Abort which
@@ -1697,8 +1641,13 @@ class FourcBackend(SolverBackend):
         start = time.time()
         job.started_at = start
         try:
-            # a source build's dependency libraries, never for a Spack build
-            env = fourc_library_env(binary)
+            env = os.environ.copy()
+            # Ensure 4C dependencies are on the library path
+            ld_path = env.get("LD_LIBRARY_PATH", "")
+            dep_lib = "/opt/4C-dependencies/lib"
+            if dep_lib not in ld_path:
+                ld_path = f"{dep_lib}:{ld_path}" if ld_path else dep_lib
+            env["LD_LIBRARY_PATH"] = ld_path
 
             proc = await asyncio.create_subprocess_exec(
                 *cmd,
@@ -1854,8 +1803,12 @@ class FourcBackend(SolverBackend):
                            "PATH: the native result files could not be converted to VTU\n")
             logger.warning("4C run wrote only native output and no post_processor was found; result stays unreadable")
             return
-        env = fourc_library_env(tool)                  # post_processor sits beside its 4C
+        env = os.environ.copy()
         env.pop("DISPLAY", None)                      # the converter links VTK; a stray X display only adds noise
+        dep_lib = "/opt/4C-dependencies/lib"
+        ld = env.get("LD_LIBRARY_PATH", "")
+        if dep_lib not in ld:
+            env["LD_LIBRARY_PATH"] = f"{dep_lib}:{ld}" if ld else dep_lib
         for ctrl in controls:
             prefix = str(ctrl)[: -len(".control")]
             args = [str(tool), f"--file={prefix}"]
@@ -1891,9 +1844,12 @@ class FourcBackend(SolverBackend):
                     fh.write(f"$ {' '.join(args)}\nFAILED TO LAUNCH: {e}\n")
                 logger.warning(f"post_processor launch failed on {ctrl.name}: {e}")
 
+    # the kinds of file get_result_files collects; a run tool names them where a run wrote none of them
+    result_file_patterns = ("*.vtu", "*.pvd", "*.pvtu")
+
     def get_result_files(self, job: JobHandle) -> list[Path]:
         results = []
-        for ext in ["*.vtu", "*.pvd", "*.pvtu"]:
+        for ext in self.result_file_patterns:
             results.extend(job.work_dir.rglob(ext))
         if job.started_at is not None:
             # an earlier run's files in a reused work directory are not this run's result

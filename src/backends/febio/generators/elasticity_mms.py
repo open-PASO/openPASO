@@ -1,6 +1,9 @@
 """FEBio 3D linear-elasticity MMS (method of manufactured solutions) family.
 
-FEBio Module type: 'solid'. Material: 'isotropic elastic' (small strain).
+FEBio Module type: 'solid'. Material: 'isotropic elastic', which FEBio's solid
+elements solve at FINITE strain (St. Venant-Kirchhoff). The manufactured body
+force below is the one of small-strain linear elasticity, so FEBio's field
+matches u* only up to the difference between the two models (see KNOWLEDGE).
 
 Manufactured displacement on the cube [0, L]^3 (gi = ki*pi/L):
 
@@ -19,10 +22,15 @@ MeshData/NodeData maps referenced by 'prescribed displacement' BCs
 <logfile><node_data> text output so an L2-error sweep is scriptable.
 
 Expected convergence: displacement L2 order 2 for hex8 (trilinear)
-elements, in the asymptotic regime. The order a given sweep attains is an
-OUTPUT of that sweep — measure it, do not assume it; the amplitude-floor
-pitfall in KNOWLEDGE explains the one systematic reason a correct deck
-can still fall short of 2 on the finest mesh.
+elements while the error is above the finite-strain floor (relative error
+O(amplitude), from the difference between FEBio's St. Venant-Kirchhoff
+material and the small-strain law the body force is derived for). Measured
+on FEBio 4.12 (7 Nov 2026; L = 1, E = 1000, nu = 0.3, rho = 1, ax, ay, az =
+1, 0.6, 0.8, k = 1; n = 4, 8, 16, 32; L2 error of the trilinear field against
+u* by 3x3x3 Gauss points): orders 1.98, 2.00, 2.00 at amplitude 1e-5, and
+1.98, 1.98, 1.79 at amplitude 1e-3, whose finest step reaches the floor.
+The order a given sweep attains is an OUTPUT of that sweep — measure it, do
+not assume it; the amplitude-floor pitfall in KNOWLEDGE explains it.
 
 FEBio 4.12.0 for this backend is built from source
 (github.com/febiosoftware/FEBio, cmake with USE_MKL=OFF / skyline
@@ -31,61 +39,66 @@ spec-derived are marked as such below.
 """
 import math
 
+from ..._placeholders import MARKUP, count, derived, is_placeholder, setting, markup_value as _v
+
 
 # --------------------------------------------------------------------------
-# defaults — every problem dimension is a placeholder parameter
+# the family's values: each a problem value the agent sets (no defaults: a
+# value params do not give is rendered as its <name> placeholder)
 # --------------------------------------------------------------------------
-_DEFAULTS = {
-    "n": 4,             # hex divisions per edge (mesh: n^3 elements)
-    "L": 1.0,           # cube edge length
-    "E": 1000.0,        # Young's modulus
-    "nu": 0.3,          # Poisson's ratio
-    "rho": 1.0,         # density (FEBio body force is per unit MASS)
-    "amplitude": 1.0e-3,  # dimensionless displacement scale (times L)
-    "ax": 1.0,          # relative amplitude of u*_x
-    "ay": 0.6,          # relative amplitude of u*_y
-    "az": 0.8,          # relative amplitude of u*_z
-    "kx": 1.0,          # wave number in x (gx = kx*pi/L)
-    "ky": 1.0,          # wave number in y
-    "kz": 1.0,          # wave number in z
-    "steps": 1,         # STATIC load steps (BC ramped by load controller)
-    # Body-force sign convention (see KNOWLEDGE pitfalls): FEBio's residual
-    # assembles the body-force parameter as  -integral(H*rho*f)  (source:
-    # FEBioMech/FEElasticSolidDomain.cpp, BodyForce(), fa = -H*rho*f*J0)
-    # while nodal loads assemble positively, i.e. the applied body force per
-    # unit volume is  b = -rho*f_input.  With sign = -1 (default) the deck
-    # emits  f_input = -(-div sigma)/rho = +div(sigma)/rho, which is correct
-    # for that source-derived convention. Set +1 to get the manual-formula
-    # convention (rho*a = div sigma + rho*b). Checked live on FEBio 4.12.0:
-    # with the default -1 the MMS sweep converges; a wrong sign gives an
-    # O(1) error that does not shrink under refinement.
-    "body_force_sign": -1.0,
+_PARAMS = {
+    "n": "hex divisions per edge (mesh: n^3 elements)",
+    "L": "cube edge length",
+    "E": "Young's modulus",
+    "nu": "Poisson's ratio",
+    "rho": "density (FEBio body force is per unit MASS)",
+    "amplitude": "dimensionless displacement scale (times L)",
+    "ax": "relative amplitude of u*_x",
+    "ay": "relative amplitude of u*_y",
+    "az": "relative amplitude of u*_z",
+    "kx": "wave number in x (gx = kx*pi/L)",
+    "ky": "wave number in y",
+    "kz": "wave number in z",
 }
+# Setting (not a problem value): STATIC load steps (BC ramped by load controller); it decides how the solve
+# ramps the boundary data, not the problem.
+_STEPS = 1
+# Body-force sign convention of FEBio (a fact of the code, not a problem value; see KNOWLEDGE pitfalls): FEBio's
+# residual assembles the body-force parameter as  -integral(H*rho*f)  (source:
+# FEBioMech/FEElasticSolidDomain.cpp, BodyForce(), fa = -H*rho*f*J0) while nodal loads assemble positively, i.e.
+# the applied body force per unit volume is  b = -rho*f_input.  With sign = -1 the deck emits
+# f_input = -(-div sigma)/rho = +div(sigma)/rho, which is correct for that source-derived convention. Set
+# body_force_sign = +1 to get the manual-formula convention (rho*a = div sigma + rho*b). Checked live on FEBio
+# 4.12.0: with -1 the MMS sweep converges; a wrong sign gives an O(1) error that does not shrink under refinement.
+_FEBIO_BODY_FORCE_SIGN = -1.0
 
 
 def _num(v):
-    """Format a float for XML with full round-trip precision."""
-    return format(float(v), ".17g")
+    """Format a float for XML with full round-trip precision (a placeholder stays as it is)."""
+    return v if is_placeholder(v) else format(float(v), ".17g")
 
 
 def validate_parameters(params: dict) -> list[str]:
     """Validate MMS family parameters. Returns a list of error strings."""
     errors: list[str] = []
-    p = dict(_DEFAULTS)
-    p.update(params or {})
+    p = _resolved(params)
 
     # numeric coefficients must actually be numeric (bool is not a valid
     # stand-in for a coefficient either)
     numeric_keys = ("L", "E", "nu", "rho", "amplitude", "ax", "ay", "az",
                     "kx", "ky", "kz", "body_force_sign")
     for key in numeric_keys:
+        if key not in p:
+            continue                      # not given: a placeholder in the deck
         v = p[key]
         if isinstance(v, bool) or not isinstance(v, (int, float)) \
                 or not math.isfinite(float(v)):
             errors.append(f"{key} must be a finite number, got {v!r}")
 
-    n = p["n"]
-    if isinstance(n, bool) or not isinstance(n, int):
+    n = p.get("n")
+    if n is None:
+        pass
+    elif isinstance(n, bool) or not isinstance(n, int):
         errors.append(f"n must be an integer >= 2, got {n!r}")
     elif n < 2:
         errors.append(f"n must be >= 2 for a meaningful MMS mesh, got {n}")
@@ -96,7 +109,7 @@ def validate_parameters(params: dict) -> list[str]:
 
     # only range-check quantities whose numeric type already checked out
     def _ok(key):
-        return not any(err.startswith(f"{key} ") for err in errors)
+        return key in p and not any(err.startswith(f"{key} ") for err in errors)
 
     if _ok("L") and p["L"] <= 0.0:
         errors.append(f"L must be > 0, got {p['L']}")
@@ -113,8 +126,12 @@ def validate_parameters(params: dict) -> list[str]:
 
 
 def _resolved(params: dict) -> dict:
-    p = dict(_DEFAULTS)
-    p.update(params or {})
+    """params with FEBio's body-force sign and the load-step setting filled in.
+
+    No problem value is filled in: the numeric helpers below need every one of them given.
+    """
+    p = {"body_force_sign": _FEBIO_BODY_FORCE_SIGN, "steps": _STEPS}
+    p.update({k: v for k, v in (params or {}).items() if v is not None})
     return p
 
 
@@ -187,7 +204,7 @@ def body_force_expressions(params: dict) -> tuple[str, str, str]:
     coordinates (FEBio User Manual 4.7, Appendix A.1). The emitted value
     is  body_force_sign * f / rho  because FEBio body loads are forces
     per unit MASS (multiplied by density internally) and the residual
-    applies them with a negative sign (see _DEFAULTS['body_force_sign']).
+    applies them with a negative sign (see _FEBIO_BODY_FORCE_SIGN).
     """
     p = _resolved(params)
     c = body_force_coefficients(p)
@@ -250,8 +267,13 @@ def _elasticity_mms_3d_cube_hex8(params: dict) -> str:
         raise ValueError(
             "Invalid elasticity_mms parameters: " + "; ".join(errors))
     p = _resolved(params)
-    n = int(p["n"])
-    steps = int(p["steps"])
+    vals = {k: _v(p, k) for k in _PARAMS}            # given, or its <name> placeholder
+    vals["n"] = _v(p, "n", int)
+    n = vals["n"]
+    steps = count(setting(p, "steps", _STEPS))
+    if any(is_placeholder(v) for v in vals.values()):
+        return _mms_deck(p, vals, n, steps, *_mms_placeholder_blocks(vals))
+    p.update(vals)
 
     # ---- mesh -------------------------------------------------------
     node_lines = []
@@ -295,15 +317,50 @@ def _elasticity_mms_3d_cube_hex8(params: dict) -> str:
     ux_xml = "\n".join(map_lines["ux"])
     uy_xml = "\n".join(map_lines["uy"])
     uz_xml = "\n".join(map_lines["uz"])
+    return _mms_deck(p, p, n, steps, nodes_xml, elems_xml, bnd_csv, ux_xml, uy_xml, uz_xml, fx, fy, fz)
 
+
+def _mms_placeholder_blocks(vals: dict):
+    """The deck's derived blocks when a value is not given: each block that needs it is a placeholder."""
+    def have(*keys):
+        return not any(is_placeholder(vals[k]) for k in keys)
+    if have("n", "L"):
+        nodes_xml = "\n".join(f'      <node id="{i}">{_num(x)},{_num(y)},{_num(z)}</node>'
+                              for i, x, y, z in _node_coords(vals))
+    else:
+        nodes_xml = f"      {derived('node_list_from_n_L', MARKUP)}"
+    if have("n"):
+        npl, nps, eid, elem_lines = vals["n"] + 1, (vals["n"] + 1) ** 2, 0, []
+        for k in range(vals["n"]):
+            for j in range(vals["n"]):
+                for i in range(vals["n"]):
+                    eid += 1
+                    n1 = 1 + i + npl * j + nps * k
+                    elem_lines.append(f'      <elem id="{eid}">{n1},{n1 + 1},{n1 + 1 + npl},{n1 + npl},'
+                                      f'{n1 + nps},{n1 + 1 + nps},{n1 + 1 + npl + nps},{n1 + npl + nps}</elem>')
+        elems_xml = "\n".join(elem_lines)
+        bnd_csv = ",".join(str(i) for i in _boundary_node_ids(vals))
+    else:
+        elems_xml = f"      {derived('element_list_from_n', MARKUP)}"
+        bnd_csv = derived("boundary_node_ids_from_n", MARKUP)
+    # the per-node Dirichlet maps (u* at the boundary nodes) and the body force need every value
+    ux_xml, uy_xml, uz_xml = (f"      {derived(s, MARKUP)}" for s in (
+        "ux_of_u_star_at_boundary_nodes", "uy_of_u_star_at_boundary_nodes", "uz_of_u_star_at_boundary_nodes"))
+    fx, fy, fz = (derived(s, MARKUP) for s in (
+        "body_force_x_from_u_star", "body_force_y_from_u_star", "body_force_z_from_u_star"))
+    return nodes_xml, elems_xml, bnd_csv, ux_xml, uy_xml, uz_xml, fx, fy, fz
+
+
+def _mms_deck(p: dict, v: dict, n, steps, nodes_xml, elems_xml, bnd_csv, ux_xml, uy_xml, uz_xml, fx, fy, fz) -> str:
+    """The deck text; v holds the problem values (numbers, or placeholders where not given)."""
     return f'''\
 <?xml version="1.0" encoding="ISO-8859-1"?>
 <febio_spec version="4.0">
-  <!-- 3D linear-elasticity MMS: u* trig family on [0,{_num(p["L"])}]^3,
+  <!-- 3D linear-elasticity MMS: u* trig family on [0,{_num(v["L"])}]^3,
        {n}x{n}x{n} hex8 mesh; body force = -div(sigma(u*)) emitted as
        math expressions (X,Y,Z = reference coordinates); Dirichlet u = u*
        on the whole boundary via NodeData maps. Expected displacement
-       L2 order: 2. -->
+       L2 order: 2, while the error is above the O(amplitude) finite-strain floor. -->
   <Module type="solid"/>
   <Control>
     <analysis>STATIC</analysis>
@@ -322,9 +379,9 @@ def _elasticity_mms_3d_cube_hex8(params: dict) -> str:
   </Globals>
   <Material>
     <material id="1" name="MMSMaterial" type="isotropic elastic">
-      <density>{_num(p["rho"])}</density>
-      <E>{_num(p["E"])}</E>
-      <v>{_num(p["nu"])}</v>
+      <density>{_num(v["rho"])}</density>
+      <E>{_num(v["E"])}</E>
+      <v>{_num(v["nu"])}</v>
     </material>
   </Material>
   <Mesh>
@@ -406,7 +463,8 @@ KNOWLEDGE = {
             "for L2-error sweeps"),
         "input_format": "FEBio XML (.feb), version 4.0",
         "expected_convergence": (
-            "THEORY, not a measurement: hex8 elements are trilinear, so "
+            "Theory, checked by execution on FEBio 4.12 with its St. "
+            "Venant-Kirchhoff material: hex8 elements are trilinear, so "
             "the displacement L2 error converges at order 2 under "
             "uniform refinement n -> 2n -> 4n. Two conditions must hold "
             "for a sweep to exhibit that order, and both are behaviours "
@@ -510,14 +568,14 @@ KNOWLEDGE = {
                 "Dirichlet), while the INTERIOR displacements move by "
                 "roughly the density ratio, and the discrepancy is "
                 "O(1) and does NOT shrink under mesh refinement. "
-                "Executed by doubling <density> alone on the default "
-                "deck at two refinements: on both meshes the interior "
+                "Executed by doubling <density> alone on a deck of this "
+                "family at two refinements: on both meshes the interior "
                 "displacement magnitudes moved by close to the factor "
                 "2, with a spread across nodes rather than a single "
                 "uniform offset — the doubled body force is resisted "
                 "by a boundary that is still pinned to the original "
                 "u*, so the error is not a clean rescaling and cannot "
-                "be divided back out. (Executed 2026-08-03, FEBio "
+                "be divided back out. (Executed on FEBio "
                 "4.12.0.86045466d; mechanism from manual 4.7 sec. "
                 "3.13.3.)"
             ),
@@ -529,20 +587,12 @@ KNOWLEDGE = {
                 "mix the two conventions; lowercase symbols are not the "
                 "reference coordinates in the 4.x math parser. Signal: "
                 "LIVE-VERIFIED on FEBio 4.12.0 and WORSE than a parse "
-                "error. Inside <body_load type=\"non-const\"> a "
-                "lowercase x, y or z is not rejected: it resolves to "
-                "the load's own <x>/<y>/<z> component parameter. On "
-                "this template every component uses the coordinates, "
-                "so lowercase x makes the <x> expression refer to "
-                "itself: the deck reads in with "
+                "error: a deck whose body-load expression uses "
+                "lowercase x reads in with "
                 "'Reading file ...SUCCESS!', starts the first time "
-                "step, reforms the stiffness matrix and then CRASHES "
-                "with a segmentation fault (exit code 139, unbounded "
-                "recursion while evaluating the body-force residual) "
-                "— no diagnostic names the bad symbol. Where the "
-                "referenced component is a constant, the run ends "
-                "normally with that constant silently used in place "
-                "of the coordinate. Treat any early-timestep "
+                "step, and CRASHES with a segmentation fault (exit "
+                "code 139) during stiffness assembly — no diagnostic "
+                "names the bad symbol. Treat any early-timestep "
                 "segfault in a deck with math expressions as a "
                 "symbol-vocabulary suspect first."
             ),
@@ -551,14 +601,14 @@ KNOWLEDGE = {
                 "is a hyperelastic (finite-strain) formulation that "
                 "reduces to linear elasticity only for small strains, "
                 "and the solid solver is nonlinear. The MMS amplitude "
-                "is therefore a dimensionless fraction of L (default "
-                "1e-3): the geometric-nonlinearity contamination of the "
+                "is therefore a dimensionless fraction of L: the "
+                "geometric-nonlinearity contamination of the "
                 "displacement error is O(amplitude) relative, so keep "
                 "amplitude small enough that h^2 discretization error "
                 "dominates on the finest mesh of a sweep, or the "
                 "measured order degrades below 2. LIVE-VERIFIED both "
-                "ways on FEBio 4.12.0: a sweep run at the default "
-                "amplitude loses order on its finest refinement, and "
+                "ways on FEBio 4.12.0: a sweep whose finest mesh reaches "
+                "the floor loses order on its finest refinement, and "
                 "re-running the identical sweep with amplitude reduced "
                 "by two decades recovers it. Signal: a measured order "
                 "that decays on the finest meshes while the coarse-mesh "

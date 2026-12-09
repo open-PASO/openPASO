@@ -57,67 +57,61 @@ WHY NOTHING CAUGHT THE OLD ONE, measured 2026-08-07:
     of them: it imports KratosMultiphysics and runs MPMApplication.
 """
 
-# Material-point counts MPMApplication 10.4.2 and 10.4.3 accept, keyed by the
-# geometry of the BACKGROUND GRID — not of the body. On those releases anything
-# else is rejected by name (see pitfall 3). Kratos 10.3.0 and 10.4.0 do not use
-# this table: they accept 1, 4, 9 and 16 per quadrilateral and only WARN on any
-# other count, seeding the default 4 per element instead. Measured on 10.3.0:
-# 25 per quadrilateral ran rc 0 with 'Available options are: 1, 4, 9, 16.' and
-# 'The default number of material points: 4 is currently assumed.', 80 material
-# points on 20 body elements. The generator builds a quadrilateral grid, so it
-# validates against the quadrilateral counts BOTH release lines accept.
+# Material-point counts MPMApplication 10.4.3 accepts, keyed by the geometry of
+# the BACKGROUND GRID — not of the body. Anything else is rejected by name (see
+# pitfall 3). The generator builds a quadrilateral grid, so it validates against
+# the Quadrilateral row before emitting anything.
+from ..._placeholders import count, is_placeholder, value as _v
+
 _MATERIAL_POINTS_PER_ELEMENT = {
     "Triangular": (1, 3, 4, 6, 12),
     "Quadrilateral": (1, 4, 9, 16, 25),
     "Tetrahedral": (1, 4, 8, 14, 24),
     "Hexahedral": (1, 8, 27, 64, 125),
 }
-_QUADRILATERAL_COUNTS_BEFORE_10_4_2 = (1, 4, 9, 16)
 
 
 def _mpm_2d_kratos(params: dict) -> str:
-    """FORMAT TEMPLATE: generates a runnable program. All parameter defaults are placeholders.
+    """FORMAT TEMPLATE: generates a runnable program. Every problem value is a SET_<name> placeholder
+    unless params give it; determine each one for your specific problem.
 
     Material Point Method for large-deformation solid mechanics, on
     KratosMultiphysics.MPMApplication.
 
-    The defaults are a soft neo-Hookean column settling under its own weight on
-    a fixed floor: 100 implicit Newmark steps, ~30 s, ~30% peak strain. They are
-    placeholders like every other template's — the point is that the deck they
-    produce is one MPMApplication accepts and runs.
+    With given values the deck is one MPMApplication accepts and runs (measured on a soft neo-Hookean
+    column settling under its own weight on a fixed floor: 100 implicit Newmark steps, ~30 s, ~30% peak
+    strain).
     """
-    n_cells_x = params.get("n_cells_x", 12)
-    n_cells_y = params.get("n_cells_y", 12)
+    n_cells_x = _v(params, "n_cells_x")
+    n_cells_y = _v(params, "n_cells_y")
     # The Kratos key is MATERIAL_POINTS_PER_ELEMENT. `particles_per_cell` is
     # accepted as an alias because that is what this generator used to call it,
     # and PARTICLES_PER_ELEMENT is still Kratos's own deprecated spelling.
-    mppe = int(params.get("material_points_per_element",
-                          params.get("particles_per_cell", 4)))
-    allowed = tuple(n for n in _MATERIAL_POINTS_PER_ELEMENT["Quadrilateral"]
-                    if n in _QUADRILATERAL_COUNTS_BEFORE_10_4_2)
-    if mppe not in allowed:
+    mppe = _v(params, ("material_points_per_element", "particles_per_cell"), count)
+    allowed = _MATERIAL_POINTS_PER_ELEMENT["Quadrilateral"]
+    if not is_placeholder(mppe) and mppe not in allowed:
         raise ValueError(
             f"material_points_per_element={mppe} is not available for "
-            f"Quadrilateral elements on every Kratos release, and the "
-            f"background grid this template builds is quadrilateral. "
-            f"Available options are: "
+            f"Quadrilateral elements, and the background grid this template "
+            f"builds is quadrilateral. Available options are: "
             f"{', '.join(str(a) for a in allowed[:-1])} and {allowed[-1]}. "
-            f"Kratos 10.4.2 and 10.4.3 also accept 25 and refuse any other "
-            f"count at solver Initialize; 10.3.0 and 10.4.0 only warn and "
-            f"seed 4 per element instead. Refusing here means the deck is "
-            f"never written.")
-    E = params.get("E", 1.0e4)
-    nu = params.get("nu", 0.3)
-    density = params.get("density", 1000.0)
-    gravity = params.get("gravity", -9.81)
-    dt = params.get("dt", 2e-3)
-    T_end = params.get("T_end", 0.2)
-    domain_x = params.get("domain_x", 1.0)
-    domain_y = params.get("domain_y", 1.0)
-    body_x0 = params.get("body_x0", 0.3)
-    body_x1 = params.get("body_x1", 0.7)
-    body_y0 = params.get("body_y0", 0.0)
-    body_y1 = params.get("body_y1", 0.4)
+            f"Kratos raises the same refusal at solver Initialize; refusing "
+            f"here means the deck is never written.")
+    E = _v(params, "E")
+    u_floor_x, u_floor_y = _v(params, "u_floor_x"), _v(params, "u_floor_y")   # the floor's displacement
+    v_init_x, v_init_y = _v(params, "v_init_x"), _v(params, "v_init_y")   # the body's initial velocity
+    nu = _v(params, "nu")
+    density = _v(params, "density")
+    gravity = _v(params, "gravity")
+    dt = _v(params, "dt")
+    T_end = _v(params, "T_end")
+    domain_x = _v(params, "domain_x")
+    domain_y = _v(params, "domain_y")
+    body_x0 = _v(params, "body_x0")
+    body_x1 = _v(params, "body_x1")
+    body_y0 = _v(params, "body_y0")
+    body_y1 = _v(params, "body_y1")
+    thickness = _v(params, "thickness")                   # out-of-plane thickness of the body
     # Fully-qualified registered name. The short family label is the single
     # most common MPM setup error (pitfall 9).
     law = params.get("constitutive_law", "HyperElasticNeoHookeanPlaneStrain2DLaw")
@@ -148,22 +142,23 @@ body_y0, body_y1 = {body_y0}, {body_y1}
 E, nu, density = {E}, {nu}, {density}
 gravity = {gravity}
 dt, T_end = {dt}, {T_end}
+u_floor_x, u_floor_y = {u_floor_x}, {u_floor_y}   # the floor's displacement (its z entry below is the plane model's)
+v_init_x, v_init_y = {v_init_x}, {v_init_y}   # the body's initial velocity (t = 0; its z entry below is the plane model's)
 
-# Drawn from the GRID geometry's allowed set: this grid is QUADRILATERAL.
-# Kratos 10.4.2 and 10.4.3 accept 1, 4, 9, 16 and 25 and reject any other
-# value at solver Initialize with a message that names the geometry. Kratos
-# 10.3.0 and 10.4.0 accept 1, 4, 9 and 16 and only WARN on any other value,
-# seeding 4 per element instead.
+# Drawn from the GRID geometry's allowed set: this grid is QUADRILATERAL, so
+# the accepted counts are 1, 4, 9, 16, 25. Any other value is rejected at
+# solver Initialize with a message that names the geometry.
 material_points_per_element = {mppe}
 
 # The fully-qualified registered law name. "LinearElasticPlaneStrain2DLaw" and
 # other short family labels are not registered components.
 constitutive_law = "{law}"
 '''
-    return header + _MPM_BODY
+    return header + _MPM_BODY.replace("@@THICKNESS@@", str(thickness))
 
 
-# Everything below is parameter-free, so it is kept out of the f-string above:
+# Everything below is parameter-free (except @@THICKNESS@@, which the generator fills), so it is kept
+# out of the f-string above:
 # an MPM deck is mostly nested JSON and brace-doubling it would make the one
 # artefact a reader needs to check unreadable.
 _MPM_BODY = '''
@@ -250,10 +245,9 @@ with open("grid.mdpa", "w") as _f:
 with open("body.mdpa", "w") as _f:
     _f.write(body_mdpa)
 
-# MATERIAL_POINTS_PER_ELEMENT lives HERE, in the materials json under
-# properties[i].Material.Variables — not in ProjectParameters. On Kratos
-# 10.4.2 and 10.4.3 its absence is a hard error; 10.3.0 and 10.4.0 only warn
-# and assume 1 material point per element.
+# MATERIAL_POINTS_PER_ELEMENT is MANDATORY and lives HERE, in the materials
+# json under properties[i].Material.Variables — not in ProjectParameters. Its
+# absence is a hard error, not a defaulted warning.
 #
 # The body is addressed through Initial_MPM_Material.<SubModelPart>: at
 # materials-reading time the body sub model parts only exist under Initial_.
@@ -264,7 +258,7 @@ with open("ParticleMaterials.json", "w") as _f:
         "Material": {
             "constitutive_law": {"name": constitutive_law},
             "Variables": {
-                "THICKNESS": 1.0,
+                "THICKNESS": @@THICKNESS@@,
                 "DENSITY": density,
                 "YOUNG_MODULUS": E,
                 "POISSON_RATIO": nu,
@@ -324,7 +318,7 @@ parameters = {
                 "model_part_name": "Background_Grid.DISPLACEMENT_floor",
                 "variable_name": "DISPLACEMENT",
                 "constrained": [True, True, True],
-                "value": [0.0, 0.0, 0.0],
+                "value": [u_floor_x, u_floor_y, 0.0],
                 "interval": [0.0, "End"]}}],
         # Gravity is OPT-IN. Without this block MP_VOLUME_ACCELERATION stays
         # zero and the body simply does not move: the run is successful,
@@ -336,6 +330,14 @@ parameters = {
                            "modulus": abs(gravity),
                            "direction": [0.0, -1.0 if gravity < 0 else 1.0,
                                          0.0]}}],
+        # the body's initial velocity: the process sets MP_VELOCITY = modulus * direction once, before the
+        # solution loop, so modulus 1.0 makes the direction the velocity itself
+        "list_other_processes": [{
+            "python_module": "assign_initial_velocity_to_material_point_process",
+            "kratos_module": "KratosMultiphysics.MPMApplication",
+            "Parameters": {"model_part_name": "Initial_MPM_Material.Parts_Body",
+                           "modulus": 1.0,
+                           "direction": [v_init_x, v_init_y, 0.0]}}],
     },
     "output_processes": {"vtk_output": [{
         "python_module": "mpm_vtk_output_process",
@@ -470,23 +472,23 @@ KNOWLEDGE = {
             "of Initial_MPM_Material."
         ),
         "pitfalls": [
-            "[API] Kratos MPM element names ALL start with the literal prefix \"MPM\": MPMUpdatedLagrangian2D4N, MPMUpdatedLagrangian3D8N, MPMUpdatedLagrangianAxisymmetry2D4N, MPMUpdatedLagrangianPQ, MPMUpdatedLagrangianUP, etc. The prior catalog listed UpdatedLagrangianPQ2D / UpdatedLagrangianAxisym (without the MPM prefix) — none of those are registered. Signal: model_part.CreateNewElement(\"UpdatedLagrangian2D3N\", ...) raises 'is not registered!' and lists the registered elements; the full line is Error: The Element \"UpdatedLagrangian2D3N\" is not registered! — Error:, the word Element and the name are all inserted at runtime around the literal, which is the trailing clause. Prepending MPM makes the identical call succeed. Beware grepping for the bare name — it matches as a substring of the MPM-prefixed one, so only element creation settles it. (Verified by execution 2026-08-07.)",
-            "[Input] MPM reads TWO mdpa files, and the background grid has its own key: solver_settings.grid_model_import_settings.input_filename. Omitting that block does not raise a missing-key error — the default filename is used and the failure surfaces as a missing file. Signal: RuntimeError 'Error opening mdpa file : \"unknown_name_Grid.mdpa\"' — the literal string unknown_name_Grid is the giveaway that the grid import block is absent rather than the file being misnamed. (Verified by execution 2026-08-07.)",
-            "[Input] MATERIAL_POINTS_PER_ELEMENT lives in the MATERIALS json, under properties[i].Material.Variables — not in ProjectParameters. On Kratos 10.4.2 and 10.4.3 its absence is a hard error; on 10.3.0 and 10.4.0 it is only a warning, and 1 material point per element is assumed. Signal: on 10.4.2/10.4.3 RuntimeError '\"MATERIAL_POINTS_PER_ELEMENT\" is not specified in Properties' raised from MaterialPointGeneratorUtility during solver Initialize; on 10.3.0 the run completes with the warning 'MATERIAL_POINTS_PER_ELEMENT is not specified in Properties, ' followed by '1 material point per element is assumed.' (Verified by execution 2026-08-07 on 10.4.3; the 10.3.0 warning re-measured by execution, the 10.4.0 and 10.4.2 behaviour read from their sources.)",
-            "[Input] The number of material points per element is drawn from a fixed set that depends on the GRID element geometry, and the sets are NOT the same across geometries: Triangular 1/3/4/6/12, Quadrilateral 1/4/9/16/25, Tetrahedral 1/4/8/14/24, Hexahedral 1/8/27/64/125 on Kratos 10.4.2 and 10.4.3, where anything else is rejected. Signal: RuntimeError 'The input number of MATERIAL_POINTS_PER_ELEMENT (5) is not available for Quadrilateral elements' followed by 'Available options are: 1, 4, 9, 16 and 25.' — the message names the GRID geometry, so it is also how you discover your background grid is quads when you assumed triangles. (Verified by execution 2026-08-07 on 10.4.3; the allowed sets were read back from the installed libKratosMPMCore. Kratos 10.3.0 and 10.4.0 only warn and fall back to the geometry default, 4 for quadrilaterals ('The default number of material points: 4 is currently assumed.') and 3 for triangles, and their sets differ (quadrilateral 1, 4, 9, 16), so on those releases the same mistake yields a different material-point count instead of an error; the 10.3.0 quadrilateral case was re-measured by execution.)",
-            "[Input] The legacy spelling PARTICLES_PER_ELEMENT still works, and the solver REWRITES YOUR MATERIALS FILE ON DISK to the new name as a side effect of running. Signal: the run prints '\\'PARTICLES_PER_ELEMENT\\' is deprecated; use \\'MATERIAL_POINTS_PER_ELEMENT\\' instead.' and completes normally, after which the materials json in the working directory no longer contains the string PARTICLES_PER_ELEMENT — a version-controlled input file is modified by a simulation run. (Verified by execution 2026-08-07.)",
-            "[Input] Materials entries address the BODY through 'Initial_MPM_Material.<SubModelPart>'. Using the MPM_Material root instead fails, because at materials-reading time the body sub model parts only exist under Initial_. Signal: RuntimeError 'There is no sub model part with name \"Parts_Parts_Auto1\" in model part \"MPM_Material\"' followed by the list of sub model parts that DO exist. (Verified by execution 2026-08-07.)",
-            "[BC] Boundary conditions attach to sub model parts of Background_Grid, never of MPM_Material — the material points move, the grid does not, so the constrained set has to be a grid region. Signal: pointing a constraints_process_list entry at 'MPM_Material.<name>' raises RuntimeError 'There is no sub model part with name \"DISPLACEMENT_Displacement_Auto1\" in model part \"MPM_Material\"'; the same block with 'Background_Grid.<name>' runs. (Verified by execution 2026-08-07.)",
-            "[API] solver_settings.solver_type takes a short label, not a solver class name. Accepted: 'static'/'Static', 'quasi_static'/'Quasi-static', 'dynamic'/'Dynamic' (which then requires time_integration_method 'implicit' or 'explicit'). Signal: 'MPMImplicitDynamicSolver' raises Exception 'The requested solver type \"MPMImplicitDynamicSolver\" is not in the python solvers wrapper' + 'Available options are: \"static\", \"dynamic\", \"quasi_static\"'. (Verified by execution 2026-08-07 — the class-name spellings were previously served as the solver_types list.)",
-            "[API] scheme_type is partitioned by solver: an implicit run takes only newmark or bossak, an explicit run only central_difference or forward_euler, and a static run has no scheme_type key at all. Signal: scheme_type 'central_difference' on an implicit dynamic solver raises Exception 'The requested scheme type \"central_difference\" is not available!' + 'Available options are: \"newmark\", \"bossak\"'. (Verified by execution 2026-08-07.)",
-            "[Input] Constitutive law names are the fully-qualified registered strings; the short family label is the single most common MPM setup error. Signal: 'LinearElasticPlaneStrain2DLaw' raises RuntimeError 'Kratos components missing \"LinearElasticPlaneStrain2DLaw\"' — the fix is LinearElasticIsotropicPlaneStrain2DLaw, i.e. the 'Isotropic' the short name drops. (Verified by execution 2026-08-07.)",
-            "[Numerical] Material points that leave the background grid are DELETED, and the mass they carry leaves the simulation with them. The receipt is two log lines, not an error, so a partially-escaped body silently loses mass; only when the last point is gone does the run stop. Signal: 'Search Element for Material Point: 26 is failed. Geometry is cleared.' then 'MaterialPointEraseProcess: 1 particle elements have been erased.', and once the body is entirely outside, RuntimeError 'No degrees of freedom in model part: MPM_Material'. (Verified by execution 2026-08-07 by letting a body free-fall out of its grid.)",
-            "[Physics] Gravity is opt-in. Without an assign_gravity_to_material_point_process block, MP_VOLUME_ACCELERATION stays zero and the body simply does not fall — the run is successful, converged and wrong. Signal: an otherwise identical deck with the gravity process removed completes with exit code 0, unchanged total material-point mass, and MP_DISPLACEMENT exactly 0.0 where the reference gives -0.04905; no warning is emitted. (Verified by execution 2026-08-07.)",
+            "[API] Kratos MPM element names ALL start with the literal prefix \"MPM\": MPMUpdatedLagrangian2D4N, MPMUpdatedLagrangian3D8N, MPMUpdatedLagrangianAxisymmetry2D4N, MPMUpdatedLagrangianPQ, MPMUpdatedLagrangianUP, etc. UpdatedLagrangianPQ2D / UpdatedLagrangianAxisym (without the MPM prefix) are not registered. Signal: model_part.CreateNewElement(\"UpdatedLagrangian2D3N\", ...) raises 'is not registered!' and lists the registered elements; the full line is Error: The Element \"UpdatedLagrangian2D3N\" is not registered! — Error:, the word Element and the name are all inserted at runtime around the literal, which is the trailing clause. Prepending MPM makes the identical call succeed. Beware grepping for the bare name — it matches as a substring of the MPM-prefixed one, so only element creation settles it. (Verified by execution.)",
+            "[Input] MPM reads TWO mdpa files, and the background grid has its own key: solver_settings.grid_model_import_settings.input_filename. Omitting that block does not raise a missing-key error — the default filename is used and the failure surfaces as a missing file. Signal: RuntimeError 'Error opening mdpa file : \"unknown_name_Grid.mdpa\"' — the literal string unknown_name_Grid is the giveaway that the grid import block is absent rather than the file being misnamed. (Verified by execution.)",
+            "[Input] MATERIAL_POINTS_PER_ELEMENT lives in the MATERIALS json, under properties[i].Material.Variables — not in ProjectParameters — and must be set: what its absence does depends on the version. On 10.4.3 and 10.4.4 it is a hard error. On 10.3.0 it is only a warning, '[WARNING] MaterialPointGeneratorUtility: MATERIAL_POINTS_PER_ELEMENT is not specified in Properties, 1 material point per element is assumed.', and the run goes on with one material point per element. Signal: on 10.4, RuntimeError '\"MATERIAL_POINTS_PER_ELEMENT\" is not specified in Properties' raised from MaterialPointGeneratorUtility during solver Initialize. (Verified by execution on 10.3.0 and 10.4.4.)",
+            "[Input] The number of material points per element is drawn from a fixed set that depends on the GRID element geometry and on the version, and the sets are NOT the same across geometries. On 10.4.4: Triangular 1/3/6/12 and Quadrilateral 1/4/9/16/25 (measured), Tetrahedral 1/4/8/14/24 and Hexahedral 1/8/27/64/125 (as its messages list them); anything else is rejected. On 10.3.0: Triangular 1/3/6/12/16/33 and Quadrilateral 1/4/9/16 (measured), and anything else is NOT rejected: a warning names the value and the geometry ('The input number of MATERIAL_POINTS_PER_ELEMENT: 5 is not available for Quadrilateral2D.', then 'The default number of material points: 4 is currently assumed.') and the run goes on with the geometry's default, 3 points on triangles and 4 on quadrilaterals. Signal: on 10.4, RuntimeError 'The input number of MATERIAL_POINTS_PER_ELEMENT (5) is not available for Quadrilateral elements' followed by 'Available options are: 1, 4, 9, 16 and 25.' — the message names the GRID geometry, so it is also how you discover your background grid is quads when you assumed triangles. (Verified by execution on 10.3.0 and 10.4.4, each set on a 2-D grid. Kratos master after 10.4.3 downgrades this to a warning that silently clamps to the geometry default, as 10.3.0 does; the 10.4.4 release still rejects.)",
+            "[Input] The legacy spelling PARTICLES_PER_ELEMENT still works, and the solver REWRITES YOUR MATERIALS FILE ON DISK to the new name as a side effect of running. Signal: the run prints '\\'PARTICLES_PER_ELEMENT\\' is deprecated; use \\'MATERIAL_POINTS_PER_ELEMENT\\' instead.' and completes normally, after which the materials json in the working directory no longer contains the string PARTICLES_PER_ELEMENT — a version-controlled input file is modified by a simulation run. (Verified by execution.)",
+            "[Input] Materials entries address the BODY through 'Initial_MPM_Material.<SubModelPart>'. Using the MPM_Material root instead fails, because at materials-reading time the body sub model parts only exist under Initial_. Signal: RuntimeError 'There is no sub model part with name \"Parts_Parts_Auto1\" in model part \"MPM_Material\"' followed by the list of sub model parts that DO exist. (Verified by execution.)",
+            "[BC] Boundary conditions attach to sub model parts of Background_Grid, never of MPM_Material — the material points move, the grid does not, so the constrained set has to be a grid region. Signal: pointing a constraints_process_list entry at 'MPM_Material.<name>' raises RuntimeError 'There is no sub model part with name \"DISPLACEMENT_Displacement_Auto1\" in model part \"MPM_Material\"'; the same block with 'Background_Grid.<name>' runs. (Verified by execution.)",
+            "[API] solver_settings.solver_type takes a short label, not a solver class name. Accepted: 'static'/'Static', 'quasi_static'/'Quasi-static', 'dynamic'/'Dynamic' (which then requires time_integration_method 'implicit' or 'explicit'). Signal: 'MPMImplicitDynamicSolver' raises Exception 'The requested solver type \"MPMImplicitDynamicSolver\" is not in the python solvers wrapper' + 'Available options are: \"static\", \"dynamic\", \"quasi_static\"'. (Verified by execution: the class-name spellings are not the solver_types list.)",
+            "[API] scheme_type is partitioned by solver: an implicit run takes only newmark or bossak, an explicit run only central_difference or forward_euler, and a static run has no scheme_type key at all. Signal: scheme_type 'central_difference' on an implicit dynamic solver raises Exception 'The requested scheme type \"central_difference\" is not available!' + 'Available options are: \"newmark\", \"bossak\"'. (Verified by execution.)",
+            "[Input] Constitutive law names are the fully-qualified registered strings; the short family label is the single most common MPM setup error. Signal: 'LinearElasticPlaneStrain2DLaw' raises RuntimeError 'Kratos components missing \"LinearElasticPlaneStrain2DLaw\"' — the fix is LinearElasticIsotropicPlaneStrain2DLaw, i.e. the 'Isotropic' the short name drops. (Verified by execution.)",
+            "[Numerical] Material points that leave the background grid are DELETED, and the mass they carry leaves the simulation with them. The receipt is two log lines, not an error, so a partially-escaped body silently loses mass; only when the last point is gone does the run stop. Signal: 'Search Element for Material Point: 26 is failed. Geometry is cleared.' then 'MaterialPointEraseProcess: 1 particle elements have been erased.', and once the body is entirely outside, RuntimeError 'No degrees of freedom in model part: MPM_Material'. (Verified by execution by letting a body free-fall out of its grid.)",
+            "[Physics] Gravity is opt-in. Without an assign_gravity_to_material_point_process block, MP_VOLUME_ACCELERATION stays zero and the body simply does not fall — the run is successful, converged and wrong. Signal: an otherwise identical deck with the gravity process removed completes with exit code 0, unchanged total material-point mass, and MP_DISPLACEMENT exactly 0.0 where the reference run with the process moves downward; no warning is emitted. (Verified by execution.)",
             "[Input] The BODY mdpa carries MPM* element names but the runtime ignores them: the material-point element type is chosen from the GRID geometry plus the ProjectParameters flags pressure_dofs and is_pqmpm. Writing MPMUpdatedLagrangianUP2D3N in the body mdpa without \"pressure_dofs\": true silently yields plain displacement elements. Signal: no message at all — the mixed formulation is simply absent, so a nearly-incompressible run shows volumetric locking rather than reporting a configuration error. (Verified from Kratos source 10.4.3, MaterialPointGeneratorUtility hard-codes the element stem; not separately executed.)",
         ],
         "guidance": [
             "[Numerical] The background grid must enclose the whole TRAJECTORY of the body, not just its initial position — points that exit are erased (see pitfalls).",
-            "[Numerical] Penalty Dirichlet conditions take penalty_coefficient on Kratos 10.4.2 and 10.4.3 (the older name penalty_factor is auto-renamed there); 10.3.0 and 10.4.0 know only penalty_factor and reject penalty_coefficient with 'is present in this Parameters but NOT in the default values'. It defaults to 0, which silently disables the constraint; shipped tests use 1e10 to 1e12, i.e. two to three orders above YOUNG_MODULUS.",
+            "[Numerical] Penalty Dirichlet conditions take penalty_coefficient (the older name penalty_factor is auto-renamed). It defaults to 0, which silently disables the constraint; shipped tests use 1e10 to 1e12, i.e. two to three orders above YOUNG_MODULUS.",
             "[Numerical] Cell-crossing instability: Kratos MPM does NOT implement GIMP or CPDI — both strings appear in zero files of MPMApplication, so advice to 'use GIMP or CPDI shape functions' cannot be acted on here. The mitigation Kratos does provide is PQMPM (partitioned-quadrature MPM), switched on with \"is_pqmpm\": true in solver_settings, which makes the generator build MPMUpdatedLagrangianPQ elements instead.",
             "[Numerical] Material points per cell: 4-16 typical, but only from the geometry's allowed set (see pitfalls).",
             "[Numerical] Time step: dt < h/c where h=cell size, c=wave speed.",

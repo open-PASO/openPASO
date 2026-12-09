@@ -1,6 +1,8 @@
+# Settings kept as written (not problem values; each decides how 4C solves, never the problem): COUPALGO iter_xfem_monolithic with INFNORMSCALING, ITEMAX and the TOL_* stops (the XFSI Newton); THETA 1 (the fluid's One-Step-Theta with theta = 1: backward Euler; theta = 1/2 would be Crank-Nicolson, Crank & Nicolson 1947); NONLINITER Newton; STABTYPE edge_based with EOS_PRES, EOS_CONV_STREAM, EOS_DIV and EOS_DEFINITION_TAU (the edge-based stabilization's form); NODAL_DOFSET_STRATEGY, VOLUME_GAUSS_POINTS_BY and the CUT GENERAL entries (how cut cells are integrated); VISC_ADJOINT_SYMMETRY and GHOST_PENALTY_STAB (the Nitsche and ghost penalty forms); SOLVER 1, 2 and 3 UMFPACK (direct solves).
+# Structure, not problem values: the named SIDE entities select faces of the generated boxes; INITIALFIELD/STARTFUNCNO 1 and the Velocity INITIAL FIELD condition on DVOL 1 (the structure box's every node) name the FUNCTs that hold the initial state (values); the structure's initial displacement is its reference configuration: this coupling's structure integrator reads no INITIALDISP.
 TITLE:
   - "Fluid-Structure Interaction with XFEM (cut-cell, fixed-grid, no ALE)."
-  - "A rotated elastic box floats inside a fixed Eulerian fluid box. The"
+  - "An elastic box inside a fixed Eulerian fluid box. The"
   - "structure surface cuts the background fluid mesh; the FSI interface"
   - "condition is enforced monolithically with Nitsche/ghost-penalty terms."
 PROBLEM TYPE:
@@ -10,8 +12,8 @@ STRUCTURAL DYNAMIC:
   LINEAR_SOLVER: 2
 FSI DYNAMIC:
   COUPALGO: "iter_xfem_monolithic"
-  NUMSTEP: 1
-  TIMESTEP: 0.05
+  NUMSTEP: <number_of_steps>
+  TIMESTEP: <timestep>
 FSI DYNAMIC/MONOLITHIC SOLVER:
   INFNORMSCALING: false
   ITEMAX: 10
@@ -29,8 +31,10 @@ FSI DYNAMIC/MONOLITHIC SOLVER:
 FLUID DYNAMIC:
   LINEAR_SOLVER: 3
   NONLINITER: Newton
-  TIMESTEP: 0.05
+  TIMESTEP: <fluid_timestep>
   THETA: 1
+  INITIALFIELD: "field_by_function"
+  STARTFUNCNO: 1
 FLUID DYNAMIC/RESIDUAL-BASED STABILIZATION:
   STABTYPE: "edge_based"
 FLUID DYNAMIC/EDGE-BASED STABILIZATION:
@@ -57,30 +61,53 @@ CUT GENERAL:
 XFLUID DYNAMIC/STABILIZATION:
   VISC_ADJOINT_SYMMETRY: "no"
   GHOST_PENALTY_STAB: true
-  GHOST_PENALTY_FAC: 0.05
-  GHOST_PENALTY_TRANSIENT_FAC: 0.005
+  GHOST_PENALTY_FAC: <ghost_penalty_factor>
+  GHOST_PENALTY_TRANSIENT_FAC: <ghost_penalty_transient_factor>
 MATERIALS:
   - MAT: 1
     MAT_fluid:
-      DYNVISCOSITY: 0.1
-      DENSITY: 1
-      GAMMA: 1
+      DYNVISCOSITY: <fluid_dynviscosity>
+      DENSITY: <fluid_density>
+      GAMMA: <fluid_gamma>
   - MAT: 2
     MAT_Struct_StVenantKirchhoff:
-      YOUNG: 5000
-      NUE: 0
-      DENS: 100
+      YOUNG: <structure_young>
+      NUE: <structure_nue>
+      DENS: <structure_dens>
+FUNCT1:
+  - COMPONENT: 0
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_fluid_velocity_x>"
+  - COMPONENT: 1
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_fluid_velocity_y>"
+  - COMPONENT: 2
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_fluid_velocity_z>"
+  - COMPONENT: 3
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_fluid_pressure>"
+FUNCT2:
+  - COMPONENT: 0
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_structure_velocity_x>"
+  - COMPONENT: 1
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_structure_velocity_y>"
+  - COMPONENT: 2
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_structure_velocity_z>"
 # Traction that drives the flow, applied on the x- face of the fluid box.
 DESIGN SURF NEUMANN CONDITIONS:
   - E: 1
     NUMDOF: 3
     ONOFF: [1, 0, 0]
-    VAL: [1, 0, 0]
+    VAL: [<inflow_traction_x>, 0, 0]
     FUNCT: [0, 0, 0]
 # All six faces of the structure box form the cutting FSI interface.
 DESIGN XFEM FSI MONOLITHIC SURF CONDITIONS:
   - E: 2
     COUPLINGID: 1
+# the structure's initial velocity (FUNCT holds it, a value) on the set of every structure node
+DESIGN VOL INITIAL FIELD CONDITIONS:
+  - E: 1
+    FIELD: "Velocity"
+    FUNCT: 2
+DVOL-NODE TOPOLOGY:
+  - "VOLUME structure DVOL 1"
 DSURF-NODE TOPOLOGY:
   - "SIDE fluid x- DSURFACE 1"
   - "SIDE structure y+ DSURFACE 2"
@@ -90,10 +117,10 @@ DSURF-NODE TOPOLOGY:
   - "SIDE structure z+ DSURFACE 2"
   - "SIDE structure z- DSURFACE 2"
 STRUCTURE DOMAIN:
-  bottom_corner_point: [-0.14, -0.14, -0.14]
-  top_corner_point: [0.14, 0.14, 0.14]
-  subdivisions: [1, 1, 1]
-  rotation_angle: [0, 45, 45]
+  bottom_corner_point: <structure_box_bottom_corner>
+  top_corner_point: <structure_box_top_corner>
+  subdivisions: <structure_box_subdivisions>
+  rotation_angle: <structure_box_rotation>
   auto_partition: false
   elements:
     SOLID:
@@ -101,10 +128,10 @@ STRUCTURE DOMAIN:
         MAT: 2
         KINEM: nonlinear
 FLUID DOMAIN:
-  bottom_corner_point: [-0.3, -0.3, -0.3]
-  top_corner_point: [0.3, 0.3, 0.3]
-  subdivisions: [2, 2, 3]
-  rotation_angle: [0, 0, 0]
+  bottom_corner_point: <fluid_box_bottom_corner>
+  top_corner_point: <fluid_box_top_corner>
+  subdivisions: <fluid_box_subdivisions>
+  rotation_angle: <fluid_box_rotation>
   auto_partition: false
   elements:
     FLUID:

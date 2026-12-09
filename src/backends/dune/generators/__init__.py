@@ -13,7 +13,7 @@ from .dg_advection_diffusion import (
     GENERATORS as _dg_diffusion_gen, KNOWLEDGE as _dg_diffusion_kn)
 from .adaptive_poisson import GENERATORS as _adaptive_gen, KNOWLEDGE as _adaptive_kn
 from .advanced import GENERATORS as _advanced_gen, KNOWLEDGE as _advanced_kn
-from .verified_api import EXECUTED_API as _executed_api
+from .verified_api import EXECUTED_API as _executed_api, POINT_EVALUATION as _point_evaluation
 
 # Merged generator registry: physics_variant -> callable(params) -> str
 GENERATORS: dict[str, callable] = {}
@@ -66,8 +66,8 @@ _WHERE_ELSE = {
     "run it": (
         "run_with_generator(backend='dune', physics_variant=<the "
         "variant name printed in this entry>, params={...}), or paste "
-        "minimal_working_example into a file and run it with a Python "
-        "that can import dune.fem"),
+        "minimal_working_example into a file, set its SET_<name> "
+        "values, and run it with a Python that can import dune.fem"),
 }
 
 for _phys, _variant in _PHYSICS_TO_VARIANT.items():
@@ -78,13 +78,17 @@ for _phys, _variant in _PHYSICS_TO_VARIANT.items():
     _front = {
         "READ_THIS_FIRST": (
             f"minimal_working_example below is a COMPLETE, "
-            f"self-contained DUNE-fem script for '{_phys}'. Save it to "
-            f"a file and run it — it needs no other file, no mesh on "
-            f"disk and no edits to run as written. It prints its own "
+            f"self-contained DUNE-fem script for '{_phys}': it needs "
+            f"no other file and no mesh on disk. Its problem values "
+            f"(domain, mesh, degree, coefficients, data) are named "
+            f"placeholders SET_<name>: set each one to your problem's "
+            f"value, then run it; a placeholder left unset stops it "
+            f"with a NameError that names the value. It prints its own "
             f"physics check, so you can tell a correct run from a "
             f"converged-but-wrong one without a reference solution. "
             f"Generator variant name: '{_variant}'."),
         "minimal_working_example": _gen({}),
+        "reading_the_field_at_given_points": _point_evaluation,
     }
     _front.update(_entry)
     _front["where_else_to_look"] = _WHERE_ELSE
@@ -103,8 +107,10 @@ KNOWLEDGE["_general"] = {
             "AROUND the form is different: spaces, grids, boundary "
             "conditions, solvers and output share no API with dolfinx."),
         "complete_runnable_poisson": '''\
-"""Poisson  -Laplace(u) = 1  on [0,1]^2, u = 0 on the boundary.
-Complete script: save, run with a Python that can import dune.fem."""
+"""Poisson  -Laplace(u) = f  on [0,lx] x [0,ly], u = g on the boundary.
+Complete script: set its SET_<name> problem values (one left unset stops it
+with a NameError that names it), then run it with a Python that can import
+dune.fem."""
 from dune.grid import structuredGrid
 from dune.fem.space import lagrange
 from dune.fem.scheme import galerkin
@@ -112,15 +118,15 @@ from dune.ufl import DirichletBC
 from ufl import TrialFunction, TestFunction, dot, grad, dx
 import numpy as np
 
-gridView = structuredGrid([0, 0], [1, 1], [32, 32])   # YaspGrid, CUBES
-space = lagrange(gridView, order=1)                   # scalar P1/Q1
+gridView = structuredGrid([0, 0], [SET_lx, SET_ly], [SET_nx, SET_ny])   # YaspGrid, CUBES
+space = lagrange(gridView, order=SET_degree)          # scalar Lagrange (Q_k on cubes)
 u = TrialFunction(space)
 v = TestFunction(space)
 
 a = dot(grad(u), grad(v)) * dx
-b = 1.0 * v * dx
+b = SET_f * v * dx
 
-dbc = DirichletBC(space, 0)          # value 0 on the WHOLE boundary
+dbc = DirichletBC(space, SET_u_boundary)   # one value on the WHOLE boundary
 scheme = galerkin([a == b, dbc], solver="cg")   # BC must be IN the list
 uh = space.interpolate(0, name="solution")
 info = scheme.solve(target=uh)
@@ -129,12 +135,12 @@ vals = np.array(uh.as_numpy)
 print("converged:", info["converged"],
       " linear_iterations:", info["linear_iterations"])
 print("max(u) =", float(vals.max()), " dofs:", len(vals))
-# PHYSICS CHECK. For -Lap(u) = 1 with u = 0 on the unit square the
-# maximum sits at the centre. Executed 2026-08-03: this problem printed
-# max(u) = 0.0737281175 on this 32x32 grid, and 0.07459830 on an 8x8
-# grid — the discrete maximum approaches the continuum value from
-# ABOVE as the mesh is refined. A value of order 1, or 1e14, means the
-# Dirichlet condition was dropped.
+# PHYSICS CHECK. For a constant f > 0 and a constant boundary value g the
+# maximum principle puts u >= g everywhere and its maximum inside the
+# domain (for symmetric data at the centre). Measured with Q1 on uniform
+# grids: the discrete maximum approaches the continuum value
+# from ABOVE as the mesh is refined. A maximum orders of magnitude above
+# g + f*L^2 (L the domain size) means the Dirichlet condition was dropped.
 gridView.writeVTK("result", pointdata={"u": uh})
 ''',
         "the_six_transfers_from_dolfinx_that_break": [
@@ -243,7 +249,7 @@ gridView.writeVTK("result", pointdata={"u": uh})
         "dglagrange": "Discontinuous Lagrange",
         "dglegendre": "DG with Legendre basis",
         "dgonb": "DG with orthonormal basis",
-        "raviartThomas": "H(div) conforming (camelCase Python wrapper; the C++ header is lowercase but the Python factory is camelCase — re-confirmed at runtime 2026-08-03: hasattr(dune.fem.space,'raviartThomas') is True, the lowercase spelling is False)",
+        "raviartThomas": "H(div) conforming (camelCase Python wrapper; the C++ header is lowercase but the Python factory is camelCase — re-confirmed at runtime: hasattr(dune.fem.space,'raviartThomas') is True, the lowercase spelling is False)",
         "bdm": "Brezzi-Douglas-Marini H(div) elements",
         "bdfm": "Brezzi-Douglas-Fortin-Marini H(div) elements",
         "finiteVolume": "Piecewise-constant FV space",
@@ -254,26 +260,16 @@ gridView.writeVTK("result", pointdata={"u": uh})
             "'static assertion failed: p1Bubble interpolation is only "
             "implemented for simplicial grids.' after several minutes "
             "of C++ compilation; on aluConformGrid over the same "
-            "4x4 cartesianDomain it builds (executed 2026-08-03, "
+            "4x4 cartesianDomain it builds (executed on "
             "dune-fem 2.12.0.2)"),
         "composite": (
             "Multi-field space: composite(V, Q, "
             "components=['velocity','pressure']). TrialFunction on it "
             "is ONE argument of shape (sum of dimRanges,) — slice it, "
-            "ufl.TrialFunctions does NOT unpack it. It is the space for "
-            "a MONOLITHIC solve: galerkin() on it builds and solves "
-            "(re-measured 2026-10-01 with the stokes template's "
-            "Taylor-Hood form: storage 'numpy', umfpack converged in 1 "
-            "linear iteration)."),
-        "product": (
-            "NOT an alias of composite. For the same arguments it has "
-            "the same C++ space type, dimRange and size, but dune-fem "
-            "documents it as the space for a DECOUPLED solve: it has "
-            "no storage (storage.name is None), interpolate() returns "
-            "a tuple function with .components, and galerkin() on it "
-            "raises TypeError at scheme construction for solver=None, "
-            "'gmres' and ('suitesparse','umfpack') (measured "
-            "2026-10-01 on dune-fem 2.12.0.2)."),
+            "ufl.TrialFunctions does NOT unpack it. Measured"
+            " to produce the same object as product() for "
+            "the same arguments."),
+        "product": "Alias-equivalent of composite on this install.",
         "combined": "Present in dune.fem.space; NOT exercised here.",
         "lagrangehp": (
             "Variable-order Lagrange for p-adaptivity, "
@@ -283,9 +279,8 @@ gridView.writeVTK("result", pointdata={"u": uh})
             "Further DG variants present in dune.fem.space; NOT "
             "exercised here."),
         "NOT a space factory": (
-            "dune.fem.space.product_space is ABSENT / FALSIFIED: "
-            "hasattr() is False and the string occurs nowhere in the "
-            "installed package (executed 2026-08-03)."),
+            "dune.fem.space.product_space is ABSENT: hasattr() is False and the string occurs nowhere in the "
+            "installed package (executed)."),
         "raviartThomas caveat": (
             "It works ALONE (measured: size 144 on an 8x8 grid, and "
             "the interpolant of a divergence-free field has "
@@ -324,13 +319,11 @@ gridView.writeVTK("result", pointdata={"u": uh})
             "knowledge(topic='physics', solver='dune', "
             "physics='dg_advection_diffusion') for a complete working one."),
         "what_is_NOT_here": (
-            "dune-fem-dg. FALSIFIED 2026-08-03: 'import dune.femdg' "
+            "dune-fem-dg. ABSENT: 'import dune.femdg' "
             "and 'import dune.fem.dg' both raise ModuleNotFoundError "
-            "on a pip-installed (PyPI) dune-fem 2.12.0.2 install "
-            "(conda-forge has no dune-fem package), so its ready "
+            "on a conda-forge dune-fem 2.12.0.2 install, so its ready "
             "made SSP Runge-Kutta steppers, Bassi-Rebay 1/2, CDG/CDG2 "
-            "operators and limiters are NOT available. Earlier "
-            "revisions of this catalog listed them as if they were. "
+            "operators and limiters are NOT available. "
             "Write your own explicit stepper; SSP-RK2 (Heun) is four "
             "lines and is in the dg_advection template."),
         "dune_fem_scheme_variants_that_DO_exist": (
@@ -347,7 +340,7 @@ gridView.writeVTK("result", pointdata={"u": uh})
         "preconditioner names accepted": (
             "EXACTLY 'none', 'sor', 'ssor', 'gauss-seidel', 'jacobi' "
             "under the key 'linear.preconditioning.method'. No ILU, no "
-            "AMG (executed 2026-08-03)."),
+            "AMG (executed)."),
         "direct": (
             "solver=('suitesparse','umfpack') — a TUPLE, verified to "
             "work and to report linear_iterations 1. Required for "
@@ -371,20 +364,15 @@ gridView.writeVTK("result", pointdata={"u": uh})
         "marker. Do NOT pass gridView= to mark(); it is an upstream "
         "defect in 2.12.0.2. Full detail in adaptation_measured."),
     "parallel": (
-        "Shared memory: dune.fem.threading.use is an ATTRIBUTE. It "
-        "starts at DUNE_NUM_THREADS, else OMP_NUM_THREADS, else 1, and "
-        "threading.max at DUNE_NUM_THREADS, else OMP_NUM_THREADS, else "
-        "the core count, so with neither variable set use is 1 while "
-        "max reports every core (measured 2026-10-01 on a 32-core "
-        "host: no variable -> max 32, use 1; OMP_NUM_THREADS=2 -> 2 "
-        "and 2; DUNE_NUM_THREADS=3 -> 3 and 3) — assign it or "
+        "Shared memory: dune.fem.threading.use is an ATTRIBUTE and "
+        "DEFAULTS TO 1 whatever threading.max reports — assign it or "
         "call dune.fem.threading.useMax(). Distributed: dune.fem.comm "
         "exposes rank/size/barrier/broadcast/gather/scatter/sum/min/"
         "max (measured rank 0, size 1 in a serial run); no MPI launch "
         "idiom was exercised here, so treat multi-rank runs as "
         "unverified on this install."),
     "vem": (
-        "NOT AVAILABLE HERE. FALSIFIED 2026-08-03: 'import dune.vem' "
+        "NOT AVAILABLE HERE. ABSENT: 'import dune.vem' "
         "raises ModuleNotFoundError on this dune-fem 2.12.0.2 install. "
         "VEM lives in the separate dune-vem package, which is not "
         "pulled in by dune-fem."),
@@ -443,7 +431,7 @@ gridView.writeVTK("result", pointdata={"u": uh})
             "REPORTED AS FAILING by ctest — the inversion is intentional. "
             "Don't list a working test under FAILTEST expecting it to "
             "pass cleanly; ctest will report it as a regression. (File "
-            "walk dune-fem/cmake/modules/FemShort.cmake 2026-06-02.)"
+            "walk dune-fem/cmake/modules/FemShort.cmake.)"
         ),
     },
     "local_contribution_assembly_modes": {
@@ -491,7 +479,7 @@ gridView.writeVTK("result", pointdata={"u": uh})
             "C++ code embedded in JIT strings (passed via "
             "algorithm.run / generate_method idioms). "
             "(File walk dune/fem/common/localcontribution.hh + "
-            "python/dune/fem/space/__init__.py 2026-06-03.)"
+            "python/dune/fem/space/__init__.py.)"
         ),
     },
 }

@@ -19,18 +19,22 @@ from the Gmsh mesh and solves with the ConvectionDiffusionApplication
 LaplacianElement2D3N via ResidualBasedLinearStrategy.
 """
 
-_DEFAULTS = {
-    "r_inner": 0.5,        # inner radius (> 0)
-    "r_outer": 1.0,        # outer radius (> r_inner)
-    "coeff_a": 1.0,        # A  (constant term)
-    "coeff_b": 1.0,        # B  (ln(r) term, harmonic)
-    "coeff_c": 1.0,        # C  (r^m cos(m*theta) term, harmonic)
-    "coeff_d": 1.0,        # D  (r^p term -> sources f)
-    "mode_m": 2,           # angular mode number (integer >= 1)
-    "radial_p": 3.0,       # radial exponent p (any real; p=2 gives constant f)
-    "conductivity": 1.0,   # kappa (> 0)
-    "mesh_size": 0.1,      # Gmsh target element size h (> 0)
-    "msh_file": "",        # optional pre-built Gmsh .msh path ("" = mesh in-process)
+from ..._placeholders import count, value as _v
+
+# The family's values, each a problem value the agent sets (no defaults: a key the params do not give is
+# rendered as its SET_<key> placeholder). msh_file is a file name, not a problem value: "" (mesh the
+# annulus in-process) unless the params give a path.
+_PARAMS = {
+    "r_inner": "inner radius (> 0)",
+    "r_outer": "outer radius (> r_inner)",
+    "coeff_a": "A  (constant term)",
+    "coeff_b": "B  (ln(r) term, harmonic)",
+    "coeff_c": "C  (r^m cos(m*theta) term, harmonic)",
+    "coeff_d": "D  (r^p term -> sources f)",
+    "mode_m": "angular mode number (integer >= 1)",
+    "radial_p": "radial exponent p (any real; p=2 gives constant f)",
+    "conductivity": "kappa (> 0)",
+    "mesh_size": "Gmsh target element size h (> 0)",
 }
 
 _COEFF_KEYS = ("coeff_a", "coeff_b", "coeff_c", "coeff_d")
@@ -41,35 +45,38 @@ def _is_num(v) -> bool:
 
 
 def validate_parameters(params: dict) -> list[str]:
-    """Validate curved-MMS parameters; return a list of error strings ([] = OK)."""
+    """Validate the curved-MMS values the params give; return a list of error strings ([] = OK).
+
+    A value the params do not give is a placeholder in the emitted script and is not checked here.
+    """
     errors: list[str] = []
-    p = dict(_DEFAULTS)
-    p.update(params or {})
+    p = {k: v for k, v in (params or {}).items() if v is not None}
 
     for key in ("r_inner", "r_outer", "radial_p", "conductivity", "mesh_size") + _COEFF_KEYS:
-        if not _is_num(p[key]):
+        if key in p and not _is_num(p[key]):
             errors.append(f"{key} must be numeric, got {p[key]!r}")
     if errors:
         return errors  # cannot do range checks on non-numeric values
 
-    if p["r_inner"] <= 0.0:
+    if "r_inner" in p and p["r_inner"] <= 0.0:
         errors.append(f"r_inner must be > 0 (r=0 is excluded from the annulus), got {p['r_inner']}")
-    if p["r_outer"] <= p["r_inner"]:
+    if "r_inner" in p and "r_outer" in p and p["r_outer"] <= p["r_inner"]:
         errors.append(f"r_outer must be > r_inner, got r_outer={p['r_outer']} <= r_inner={p['r_inner']}")
-    m = p["mode_m"]
-    if not isinstance(m, int) or isinstance(m, bool) or m < 1:
-        errors.append(f"mode_m must be an integer >= 1, got {m!r}")
-    if p["conductivity"] <= 0.0:
+    if "mode_m" in p:
+        m = p["mode_m"]
+        if not isinstance(m, int) or isinstance(m, bool) or m < 1:
+            errors.append(f"mode_m must be an integer >= 1, got {m!r}")
+    if "conductivity" in p and p["conductivity"] <= 0.0:
         errors.append(f"conductivity must be > 0, got {p['conductivity']}")
-    if p["mesh_size"] <= 0.0:
+    if "mesh_size" in p and p["mesh_size"] <= 0.0:
         errors.append(f"mesh_size must be > 0, got {p['mesh_size']}")
-    if not isinstance(p["msh_file"], str):
+    if "msh_file" in p and not isinstance(p["msh_file"], str):
         errors.append(f"msh_file must be a string path (or '' to mesh in-process), got {p['msh_file']!r}")
     return errors
 
 
 def _curved_mms_annulus_2d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values for your specific problem.
+    """FORMAT TEMPLATE — every problem value is a SET_<name> placeholder unless params give it; determine each one for your specific problem.
 
     Steady diffusion MMS on a Gmsh-meshed annulus — Kratos ConvectionDiffusionApplication.
 
@@ -94,19 +101,17 @@ def _curved_mms_annulus_2d(params: dict) -> str:
     errs = validate_parameters(params)
     if errs:
         raise ValueError("Invalid curved_mms parameters: " + "; ".join(errs))
-    p = dict(_DEFAULTS)
-    p.update(params or {})
-    r_i = float(p["r_inner"])
-    r_o = float(p["r_outer"])
-    A = float(p["coeff_a"])
-    B = float(p["coeff_b"])
-    C = float(p["coeff_c"])
-    D = float(p["coeff_d"])
-    m = int(p["mode_m"])
-    pexp = float(p["radial_p"])
-    kappa = float(p["conductivity"])
-    h = float(p["mesh_size"])
-    msh_file = p["msh_file"]
+    r_i = _v(params, "r_inner", float)
+    r_o = _v(params, "r_outer", float)
+    A = _v(params, "coeff_a", float)
+    B = _v(params, "coeff_b", float)
+    C = _v(params, "coeff_c", float)
+    D = _v(params, "coeff_d", float)
+    m = _v(params, "mode_m", count)
+    pexp = _v(params, "radial_p", float)
+    kappa = _v(params, "conductivity", float)
+    h = _v(params, "mesh_size", float)
+    msh_file = (params or {}).get("msh_file", "")       # a file name; "" meshes the annulus in-process
     return f'''\
 """Curved-geometry MMS: -kappa*lap(u) = f on annulus {r_i} <= r <= {r_o} — Kratos ConvectionDiffusion.
 
@@ -296,8 +301,9 @@ print(f"N_NODES = {{n_nodes}}")
 print(f"N_ELEMENTS = {{n_elements}}")
 print(f"L2_ERROR = {{l2_error:.12e}}")
 # ---------------- the ladder: the same annulus at half the mesh size ----------------
-# The L2 order between the two levels is judged against the P1 prediction, 2, as a
-# VERDICT line in the coverage harness's grammar (scripts/coverage_harness/definitions.py).
+# The L2 order between the two levels is judged against the P1 prediction, 2, one-sided (PASS when the order is
+# at least 2 - tau_p, openPASO's one order rule: a higher order is no defect), as a
+# VERDICT line (VERDICT <code> <entry> <kind> ref=<v> got=<v> tol=<v> [tol_from=<source>] PASS|FAIL).
 # An agent-supplied MSH_FILE has no in-process half-size sibling, so it gets no verdict.
 if MSH_FILE:
     order = float("nan")
@@ -308,8 +314,9 @@ else:
              if l2_error > 0 and l2_error_half > 0 else float("nan"))
     print(f"L2_ERROR_HALF = {{l2_error_half:.12e}}")
     print(f"ORDER = {{order:.4f}}  (P1 triangles: 2 expected)")
-    print(f"VERDICT kratos curved_mms mms_order ref=2 got={{order:.6e}} tol=1.500000e-01 "
-          + ("PASS" if abs(order - 2.0) <= 0.15 else "FAIL"))
+    TAU_P = 0.4    # openPASO's order tolerance tau_p: PASS when order >= 2 - tau_p (one-sided; a nan order fails)
+    print(f"VERDICT kratos curved_mms mms_order ref=2 got={{order:.6e}} tol={{TAU_P:.6e}} tol_from=tau_p;one_sided:got>=ref-tol "
+          + ("PASS" if order >= 2.0 - TAU_P else "FAIL"))
 if MUTATE:
     print("[MUTATED: the source term is 10% off -- FAIL on the order verdict is the control working]")
 
@@ -372,7 +379,7 @@ KNOWLEDGE = {
             "elements resolve the curved boundary. Measure it on your own "
             "sequence — a plateau below the theoretical order is the signal "
             "that the geometry, not the solver, is limiting you. "
-            "REPRODUCED 2026-08-03 on Kratos 10.4.0, and again 2026-08-09: "
+            "REPRODUCED on Kratos 10.4.0, and again: "
             "this family is DETERMINISTIC — re-running the same parameter "
             "draw at the same mesh_size returns an identical L2_ERROR to "
             "every printed digit (checked by repeating a run in place and by "
@@ -394,8 +401,7 @@ KNOWLEDGE = {
             "run, and never compare a run against a number that came from a "
             "different parameter set."),
         "pitfalls": [
-            '[Environment] RE-MEASURED 2026-08-18, and the earlier entry is now WRONG — '
-            'the host changed under it. The LESSON is per-host, so do not carry any '
+            '[Environment] The LESSON is per-host, so do not carry any '
             'interpreter path from this text: on one machine the project venv '
             'imported Kratos 10.3 with ConvectionDiffusion, StructuralMechanics, '
             'FluidDynamics and gmsh, a second interpreter imported Kratos 10.4.3 '
@@ -415,12 +421,11 @@ KNOWLEDGE = {
             'sentence naming the library-path variable, which is substituted at runtime. '
             'Run generated Kratos scripts with one of the two working interpreters, and '
             'mind that they do not carry the same extras: gmsh imports under '
-            '/usr/bin/python3 and in the repo .venv, but is NOT installed in the Tier-2 '
-            'environment (checked 2026-08-09). '
+            '/usr/bin/python3 and in the repo .venv, but is NOT installed in the /mnt/kratos-tier2/kv environment (checked). '
             'Application availability under /usr/bin/python3 is NOT fixed — every '
             'Kratos application is a separate pip wheel, so ALWAYS probe with '
             '`import KratosMultiphysics.X` instead of trusting any list. Measured on this '
-            'host 2026-08-03: 26 applications importable (Core, LinearSolvers, '
+            'host: 26 applications importable (Core, LinearSolvers, '
             'StructuralMechanics, ContactStructuralMechanics, ConstitutiveLaws, '
             'ConvectionDiffusion, FluidDynamics, CoSimulation, FSI, DEM, MPM, GeoMechanics, '
             'CompressiblePotentialFlow, RANS, Rom, Iga, Poromechanics, ShallowWater, Dam, '
@@ -432,10 +437,8 @@ KNOWLEDGE = {
             'libKratosChimeraApplicationCore.so respectively cannot be opened because no '
             'such file or directory exists — the per-application Core library is simply '
             'not in the wheel, so the text comes from the loader and not from Kratos. '
-            '(Verified empirically 2026-08-01; list corrected and re-measured '
-            '2026-08-03 — the previous four-app list was already incomplete when written, '
-            'ContactStructuralMechanicsApplication was importable too. Both import '
-            'failures re-run 2026-08-09 under /usr/bin/python3; under '
+            '(Verified empirically. Both import failures re-run under '
+            '/usr/bin/python3; under '
             '/mnt/kratos-tier2/kv/bin/python SwimmingDEM is not installed at all and '
             'raises ModuleNotFoundError: No module named '
             '\'KratosMultiphysics.SwimmingDEMApplication\', while Chimera fails through '
@@ -457,7 +460,7 @@ KNOWLEDGE = {
             'the theoretical value for the element as the mesh is refined; a plateau '
             'well below it (around order 1.5 for P1) is NOT the straight-chord geometry '
             'and points instead at misclassified boundary nodes or an inconsistent '
-            'source term. (Verified 2026-08-01.)',
+            'source term. (Verified.)',
             '[Integration] msh -> ModelPart conversion pitfalls (all hit or guarded '
             'while building this family): (1) Gmsh node tags are NOT contiguous after '
             'OCC boolean cuts — '
@@ -473,9 +476,7 @@ KNOWLEDGE = {
             'when the two circles need DIFFERENT boundary conditions. Signal: (1) raises '
             '"Error: Node #<id> does not exist" (or KeyError) at CreateNewElement; (2) '
             'raises "Element found with negative Jacobian" (or NaN/absurd L2 error) at '
-            'solve; (3) does NOT raise at all — an earlier wording claimed a "missing '
-            'variable" or "CONVECTION_DIFFUSION_SETTINGS not defined" error at AddDof or '
-            'solver init and neither string exists in Kratos. Measured 2026-08-13 on '
+            'solve; (3) does NOT raise at all — there is no "missing variable" or "CONVECTION_DIFFUSION_SETTINGS not defined" error at AddDof or solver init; neither string exists in Kratos. Measured on '
             'Kratos 10.4.3: with the nodal variables added but '
             'CONVECTION_DIFFUSION_SETTINGS never put on ProcessInfo, CreateNewElement '
             'and AddDof both succeed and the process SEGFAULTS inside '

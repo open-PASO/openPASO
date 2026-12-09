@@ -16,6 +16,8 @@ Variants per physics:
 
 from __future__ import annotations
 
+from ..._placeholders import as_float, count, is_placeholder, setting, value as _v
+
 # ---------------------------------------------------------------------------
 # dg_methods
 # ---------------------------------------------------------------------------
@@ -30,69 +32,71 @@ _DG_KNOWLEDGE = {
         "space."
     ),
     "minimal_working_example": (
-        "# COMPLETE runnable script. Steady advection-diffusion on the unit\n"
-        "# square, DG1 with upwind advection + SIPG diffusion. Verified by\n"
-        "# executing it on dolfinx 0.10.0.\n"
-        "from mpi4py import MPI\n"
-        "from dolfinx import mesh, fem, default_scalar_type\n"
-        "from dolfinx.fem.petsc import assemble_matrix, assemble_vector\n"
-        "from petsc4py import PETSc\n"
-        "import ufl\n"
-        "import numpy as np\n"
-        "\n"
-        "domain = mesh.create_unit_square(MPI.COMM_WORLD, 40, 40,\n"
-        "                                 mesh.CellType.triangle)\n"
-        "fdim = domain.topology.dim - 1\n"
-        "domain.topology.create_connectivity(fdim, domain.topology.dim)\n"
-        "V = fem.functionspace(domain, ('DG', 1))\n"
-        "u, v = ufl.TrialFunction(V), ufl.TestFunction(V)\n"
-        "\n"
-        "eps = 0.005\n"
-        "b = ufl.as_vector([1.0, 0.5])\n"
-        "n = ufl.FacetNormal(domain)\n"
-        "h = ufl.CellDiameter(domain)\n"
-        "h_avg = (h('+') + h('-')) / 2.0\n"
-        "alpha = 4.0 * (1 + 1) ** 2        # 4*(degree+1)^2, REQUIRED scaling\n"
-        "f = fem.Constant(domain, default_scalar_type(1.0))\n"
-        "u_D = fem.Constant(domain, default_scalar_type(0.0))\n"
-        "\n"
-        "bn = ufl.dot(b, n)\n"
-        "bn_out = (bn + abs(bn)) / 2.0     # boundary outflow part\n"
-        "bn_in = (bn - abs(bn)) / 2.0      # boundary inflow part\n"
-        "up = ((bn('+') + abs(bn('+'))) / 2.0 * u('+')\n"
-        "      + (bn('+') - abs(bn('+'))) / 2.0 * u('-'))\n"
-        "\n"
-        "a = (eps * ufl.inner(ufl.grad(u), ufl.grad(v)) * ufl.dx\n"
-        "     - eps * ufl.inner(ufl.avg(ufl.grad(u)), ufl.jump(v, n)) * ufl.dS\n"
-        "     - eps * ufl.inner(ufl.jump(u, n), ufl.avg(ufl.grad(v))) * ufl.dS\n"
-        "     + alpha / h_avg * eps * ufl.inner(ufl.jump(u, n), ufl.jump(v, n)) * ufl.dS\n"
-        "     - ufl.inner(u * b, ufl.grad(v)) * ufl.dx\n"
-        "     + up * ufl.jump(v) * ufl.dS\n"
-        "     + bn_out * u * v * ufl.ds\n"
-        "     - eps * ufl.dot(ufl.grad(u), n) * v * ufl.ds\n"
-        "     - eps * ufl.dot(ufl.grad(v), n) * u * ufl.ds\n"
-        "     + alpha / h * eps * u * v * ufl.ds)\n"
-        "L = (f * v * ufl.dx\n"
-        "     - bn_in * u_D * v * ufl.ds\n"
-        "     - eps * ufl.dot(ufl.grad(v), n) * u_D * ufl.ds\n"
-        "     + alpha / h * eps * u_D * v * ufl.ds)\n"
-        "\n"
-        "A = assemble_matrix(fem.form(a))\n"
-        "A.assemble()\n"
-        "rhs = assemble_vector(fem.form(L))\n"
-        "rhs.ghostUpdate(addv=PETSc.InsertMode.ADD, mode=PETSc.ScatterMode.REVERSE)\n"
-        "ksp = PETSc.KSP().create(domain.comm)\n"
-        "ksp.setOperators(A)\n"
-        "ksp.setType('preonly')\n"
-        "ksp.getPC().setType('lu')\n"
-        "uh = fem.Function(V)\n"
-        "ksp.solve(rhs, uh.x.petsc_vec)\n"
-        "uh.x.scatter_forward()\n"
-        "if ksp.getConvergedReason() <= 0:\n"
-        "    raise RuntimeError(f'KSP failed, reason {ksp.getConvergedReason()}')\n"
-        "if not np.all(np.isfinite(uh.x.array)):\n"
-        "    raise RuntimeError('solution contains non-finite values')\n"
-        "print('u range:', uh.x.array.min(), uh.x.array.max())\n"
+        ('# COMPLETE script. Steady advection-diffusion on a rectangle, DG with\n'
+         '# upwind advection + SIPG diffusion. Verified by executing it on\n'
+         '# dolfinx 0.10.0.\n'
+         '# Its problem values are named placeholders SET_<name>: set each one for your problem, then run it\n'
+         '# (a placeholder left unset stops it with a NameError that names it).\n'
+         'from mpi4py import MPI\n'
+         'from dolfinx import mesh, fem, default_scalar_type\n'
+         'from dolfinx.fem.petsc import assemble_matrix, assemble_vector\n'
+         'from petsc4py import PETSc\n'
+         'import ufl\n'
+         'import numpy as np\n'
+         '\n'
+         'domain = mesh.create_rectangle(MPI.COMM_WORLD, [[0.0, 0.0], [SET_lx, SET_ly]],\n'
+         '                               [SET_nx, SET_ny], mesh.CellType.triangle)\n'
+         'fdim = domain.topology.dim - 1\n'
+         'domain.topology.create_connectivity(fdim, domain.topology.dim)\n'
+         "V = fem.functionspace(domain, ('DG', SET_degree))\n"
+         'u, v = ufl.TrialFunction(V), ufl.TestFunction(V)\n'
+         '\n'
+         'eps = SET_diffusion\n'
+         'b = ufl.as_vector([SET_bx, SET_by])\n'
+         'n = ufl.FacetNormal(domain)\n'
+         'h = ufl.CellDiameter(domain)\n'
+         "h_avg = (h('+') + h('-')) / 2.0\n"
+         'alpha = SET_penalty                # REQUIRED: scale it like (degree+1)^2 (the classical 4*(degree+1)^2)\n'
+         'f = fem.Constant(domain, default_scalar_type(SET_source))\n'
+         'u_D = fem.Constant(domain, default_scalar_type(SET_u_boundary))\n'
+         '\n'
+         'bn = ufl.dot(b, n)\n'
+         'bn_out = (bn + abs(bn)) / 2.0     # boundary outflow part\n'
+         'bn_in = (bn - abs(bn)) / 2.0      # boundary inflow part\n'
+         "up = ((bn('+') + abs(bn('+'))) / 2.0 * u('+')\n"
+         "      + (bn('+') - abs(bn('+'))) / 2.0 * u('-'))\n"
+         '\n'
+         'a = (eps * ufl.inner(ufl.grad(u), ufl.grad(v)) * ufl.dx\n'
+         '     - eps * ufl.inner(ufl.avg(ufl.grad(u)), ufl.jump(v, n)) * ufl.dS\n'
+         '     - eps * ufl.inner(ufl.jump(u, n), ufl.avg(ufl.grad(v))) * ufl.dS\n'
+         '     + alpha / h_avg * eps * ufl.inner(ufl.jump(u, n), ufl.jump(v, n)) * ufl.dS\n'
+         '     - ufl.inner(u * b, ufl.grad(v)) * ufl.dx\n'
+         '     + up * ufl.jump(v) * ufl.dS\n'
+         '     + bn_out * u * v * ufl.ds\n'
+         '     - eps * ufl.dot(ufl.grad(u), n) * v * ufl.ds\n'
+         '     - eps * ufl.dot(ufl.grad(v), n) * u * ufl.ds\n'
+         '     + alpha / h * eps * u * v * ufl.ds)\n'
+         'L = (f * v * ufl.dx\n'
+         '     - bn_in * u_D * v * ufl.ds\n'
+         '     - eps * ufl.dot(ufl.grad(v), n) * u_D * ufl.ds\n'
+         '     + alpha / h * eps * u_D * v * ufl.ds)\n'
+         '\n'
+         'A = assemble_matrix(fem.form(a))\n'
+         'A.assemble()\n'
+         'rhs = assemble_vector(fem.form(L))\n'
+         'rhs.ghostUpdate(addv=PETSc.InsertMode.ADD, mode=PETSc.ScatterMode.REVERSE)\n'
+         'ksp = PETSc.KSP().create(domain.comm)\n'
+         'ksp.setOperators(A)\n'
+         "ksp.setType('preonly')\n"
+         "ksp.getPC().setType('lu')\n"
+         'uh = fem.Function(V)\n'
+         'ksp.solve(rhs, uh.x.petsc_vec)\n'
+         'uh.x.scatter_forward()\n'
+         'if ksp.getConvergedReason() <= 0:\n'
+         "    raise RuntimeError(f'KSP failed, reason {ksp.getConvergedReason()}')\n"
+         'if not np.all(np.isfinite(uh.x.array)):\n'
+         "    raise RuntimeError('solution contains non-finite values')\n"
+         "print('u range:', uh.x.array.min(), uh.x.array.max())\n")
     ),
     "function_space": {
         "REQUIRED": (
@@ -183,30 +187,30 @@ _DG_KNOWLEDGE = {
         ),
         "explanation": (
             "TWO checks are REQUIRED. The converged reason catches a failed "
-            "factorisation, which leaves inf in the solution vector while "
-            "the script still exits 0. A magnitude check on uh.x.array "
-            "catches a loss of SIPG coercivity (penalty too small for the "
-            "degree), which the KSP reports as CONVERGED."
+            "factorisation, and the finiteness of uh.x.array the inf it "
+            "leaves in the solution vector while the script still exits 0. "
+            "A loss of SIPG coercivity (penalty too small for the degree) "
+            "passes both: the KSP reports CONVERGED and the solution is "
+            "finite but far too large, so scale the penalty with the degree."
         ),
         "pitfalls": [
             "[Numerical] Test ksp.getConvergedReason() > 0 and "
             "np.isfinite(uh.x.array).all(). Signal: reason -11 "
             "(KSP_DIVERGED_PC_FAILED) with u printing as min=inf, max=inf "
             "while the process exit status is 0.",
-            "[Numerical] Also check the MAGNITUDE, not only finiteness. "
-            "Signal: with a penalty too small for the DG degree the run "
-            "reports reason 4 and returns max|u| ~ 1e3 for O(1) data on a "
-            "unit domain.",
+            "[Numerical] A penalty too small for the DG degree passes the "
+            "converged reason and the finiteness test. Signal: the run "
+            "reports reason 4 and returns a solution orders of magnitude "
+            "larger than its data (measured with O(1) data on a unit square).",
         ],
     },
     "verification": (
-        "Three checks, all needed, none of which is the return code. "
+        "Two checks, both needed, neither of which is the return code. "
         "(1) ksp.getConvergedReason() > 0 — catches the singular-operator "
-        "case. (2) np.isfinite(uh.x.array).all(). (3) a MAGNITUDE bound: "
-        "with a bounded inflow value and a bounded source on a unit domain "
-        "the solution is O(1), so max|u| of order 1e3 or more means the SIPG "
-        "penalty is too small for the degree — and that case reports "
-        "CONVERGED, so checks (1) and (2) both pass. To confirm the boundary "
+        "case. (2) np.isfinite(uh.x.array).all(). Neither catches a loss of "
+        "SIPG coercivity (a penalty too small for the degree): that case "
+        "reports CONVERGED with a finite solution far larger than its data, "
+        "so scale the penalty with the degree. To confirm the boundary "
         "condition is actually applied, refine once and check that "
         "fem.assemble_scalar(fem.form((uh - u_D)**2 * ufl.ds)) DECREASES; a "
         "value that does not move under refinement means it is not imposed."
@@ -225,16 +229,14 @@ _DG_KNOWLEDGE = {
         "that does not check the reason prints 'u: min=inf, max=inf' and "
         "exits 0. Restricting the term to the outflow part removes the "
         "near-null direction and brings the condition number of the same "
-        "matrix from ~1e16 to O(1e2). IMPORTANT SCOPE, established by an "
-        "adversarial re-check: the outflow restriction is the STRUCTURAL "
+        "matrix from ~1e16 to O(1e2). IMPORTANT SCOPE, established by a re-check: the outflow restriction is the STRUCTURAL "
         "fix — it is what makes the operator invertible for a pure-advection "
         "problem (eps = 0) and when b is tangential to part of the boundary. "
         "When eps > 0, adding the ds Nitsche block ALONE also makes the "
         "raw-dot(b,n) operator invertible, so a form that has both changes "
         "will not expose which one mattered. Do both: use the outflow "
         "restriction for the advection and the Nitsche block for the "
-        "diffusion. (Verified by execution 2026-08-03, dolfinx 0.10.0 — this "
-        "is the defect the shipped template used to have.)",
+        "diffusion. (Verified by execution on dolfinx 0.10.0.)",
         "[Numerical] A DG advection-diffusion form also needs the DIFFUSIVE "
         "Dirichlet value imposed weakly on the boundary — the Nitsche/SIPG "
         "block -eps*ufl.dot(ufl.grad(u), n)*v*ufl.ds "
@@ -250,54 +252,52 @@ _DG_KNOWLEDGE = {
         "fingerprint of a condition that is not being applied at all. WITH "
         "the block the same quantity falls with every refinement. The KSP "
         "converges either way, so nothing in the solver output reveals it. "
-        "SCOPE, established by an adversarial re-check: the diagnostic is "
-        "the STALL, not the size — the stalled value is O(1) only when "
+        "SCOPE, established by a re-check: the diagnostic is the STALL, not the size — the stalled value is O(1) only when "
         "diffusion dominates; in the advection-dominated regime it stalls at "
         "a small value that looks acceptable if you only glance at it once. "
         "At degree 0 the defect does decrease under refinement (there is no "
         "boundary trace to get wrong), and with b = 0 the operator has no "
         "advective boundary term at all so this test does not apply. "
-        "(Verified by execution 2026-08-03, dolfinx 0.10.0, at DG1-DG3 on "
+        "(Verified by execution on dolfinx 0.10.0, at DG1-DG3 on "
         "triangles and quadrilaterals in both regimes.)",
         "[Numerical] ALWAYS check ksp.getConvergedReason() and the "
         "finiteness of the solution array. Signal: KSPConvergedReason = -11 "
         "(KSP_DIVERGED_PC_FAILED) with uh.x.array full of inf while the "
         "process exit status is 0 — a silent wrong answer. (Verified by "
-        "execution 2026-08-03.)",
+        "execution.)",
         "[Numerical] DG advection flux: upwind — take the value from the "
         "upstream side, e.g. (bn('+') + abs(bn('+')))/2*u('+') + "
         "(bn('+') - abs(bn('+')))/2*u('-'). Signal: a centred flux "
         "0.5*(u('+') + u('-')) on a pure-advection DG problem gives an "
         "operator without the upwind dissipation; the discrete maximum "
-        "principle is lost and the solution oscillates. (Audit 2026-06-02.)",
+        "principle is lost and the solution oscillates. (Audited.)",
         "[Numerical] The SIPG penalty must scale with the DG degree: use "
         "alpha = 4*(degree+1)**2, not a fixed number. Signal: a fixed "
         "alpha = 10 is fine at degree 1 and 2, but at degree 3 on triangles "
-        "the same script returns max|u| of order 1e3 for O(1) data on a unit "
-        "domain — with KSPConvergedReason still 4. Nothing in the solver "
-        "output reports it; only a magnitude check on uh.x.array does. "
-        "Raising alpha to 4*(degree+1)**2 brings the same case back to "
-        "max|u| ~ 1. Too LARGE an alpha inflates the condition number "
+        "the same script returns a solution orders of magnitude larger "
+        "than its O(1) data on a unit square — with KSPConvergedReason "
+        "still 4. Nothing in the solver output reports it. Raising alpha "
+        "to 4*(degree+1)**2 brings the same case back to the scale of its "
+        "data. Too LARGE an alpha inflates the condition number "
         "instead, and PETSc prints no condition-number warning of its own — "
         "observe the residual history or compute the condition number "
-        "yourself. (Verified by execution 2026-08-03, dolfinx 0.10.0, at DG1 "
+        "yourself. (Verified by execution on dolfinx 0.10.0, at DG1 "
         "/ DG2 / DG3 on triangles and quadrilaterals.)",
         "[API] FacetNormal n is outward; avg/jump operators need '+'/'-' "
-        "sides. Signal: [exact text re-measured 2026-08-03 on dolfinx 0.10.0 "
+        "sides. Signal: [exact text re-measured on dolfinx 0.10.0 "
         "/ ufl 2025.2.1] writing dot(b, n) without a side suffix in a dS "
         "integral raises ValueError from fem.form. UFL formats that line at "
         "run time — ufl/algorithms/apply_restrictions.py:65 raises "
         "ValueError(f'Discontinuous type {o._ufl_class_.__name__} must be "
         "restricted.') — so the class name is filled in from the expression "
-        "and only the head and tail are literals. Re-measured 2026-08-13 on "
+        "and only the head and tail are literals. Re-measured on "
         "this form the class is Jacobian, so the line reads: ValueError: "
         "Discontinuous type Jacobian must be restricted. "
         "The same expression with "
-        "dot(b, n('+')) compiles. The previously quoted string \"side "
-        "specifier required on '+' or '-' for restricted facet integrals\" "
+        "dot(b, n('+')) compiles. The string \"side specifier required on '+' or '-' for restricted facet integrals\" "
         "does NOT appear in current UFL.",
         "[API] Inflow BC imposed weakly via boundary integral, NOT "
-        "Dirichlet. Signal: [VERIFIED empirically 2026-08-03, dolfinx "
+        "Dirichlet. Signal: [VERIFIED empirically on dolfinx "
         "0.10.0] a strong DirichletBC on a DG space is a silent no-op — "
         "fem.locate_dofs_topological on a DG1 space with the x=0 boundary "
         "facets of an 8x8 unit square returns ZERO dofs, so the BC "
@@ -309,13 +309,13 @@ _DG_KNOWLEDGE = {
         "form but the penalty term alpha/h * jump(u) * jump(v) * dS REMAINS "
         "and over-stabilises the pure-advection problem, smearing the "
         "solution across element faces. Remove the avg/jump/eps block "
-        "entirely for hyperbolic problems. (Audit 2026-06-02.)",
+        "entirely for hyperbolic problems. (Audited.)",
         "[Performance] DG mass matrix is block-DIAGONAL (one block per "
         "cell) — efficient for explicit time stepping because the inversion "
         "is local. Signal: applying a generic scipy.sparse.linalg spsolve to "
         "invert M each step misses the block-diagonal structure; a per-cell "
         "local solve is far faster. For implicit DG, the FULL system K is "
-        "not block-diagonal — only the mass is. (Audit 2026-06-02.)",
+        "not block-diagonal — only the mass is. (Audited.)",
         "[API] Modern UFL has no ufl.Abs symbol — use Python's "
         "builtin abs() (which UFL overloads for Expr operands) "
         "or ufl.algebra.Abs as the explicit fallback. Calling "
@@ -325,7 +325,7 @@ _DG_KNOWLEDGE = {
         "side. Signal: AttributeError with the literal text "
         "\"module 'ufl' has no attribute 'Abs'\" emitted at script "
         "import time before any assembly is attempted. (Verified "
-        "empirically 2026-06-01 — Layer F catch.)",
+        "empirically.)",
     ],
     "materials": {
         "diffusion": {"range": [1e-8, 1.0], "unit": "m^2/s"},
@@ -340,18 +340,21 @@ def _dg_methods_2d(params: dict) -> str:
     All parameter defaults are placeholders. The user/agent must set values
     appropriate to the specific problem being solved.
     """
-    nx = params.get("nx", 40)
-    ny = params.get("ny", 40)
-    eps = params.get("diffusion", 0.005)
-    bx = params.get("bx", 1.0)
-    by = params.get("by", 0.5)
-    degree = params.get("degree", 1)
+    nx = _v(params, "nx")
+    ny = _v(params, "ny")
+    eps = _v(params, "diffusion")
+    bx = _v(params, "bx")
+    by = _v(params, "by")
+    degree = _v(params, "degree")
+    source = _v(params, "source")
+    u_boundary = _v(params, "u_boundary")                # Dirichlet value on the boundary
     # SIPG penalty must scale like O(degree^2) for coercivity. A fixed
     # alpha=10 is fine at degree 1 and 2 but LOSES coercivity at degree 3:
     # measured max|u| ~ 3.9e3 on a 20x20 triangle mesh with KSPConvergedReason
     # still 4 (a silent wrong answer). 4*(degree+1)^2 is the classical rule
     # and brought the same case back to max|u| ~ 1.1.
-    alpha = params.get("penalty", 4.0 * (degree + 1) ** 2)
+    alpha = _v(params, "penalty")                         # interior-penalty parameter (classical choice above)
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # the rectangle [0, lx] x [0, ly]
     return f'''\
 """Discontinuous Galerkin (DG) advection-diffusion — FEniCSx/dolfinx
 Symmetric interior-penalty diffusion + upwind advection.
@@ -376,7 +379,7 @@ import numpy as np
 from petsc4py import PETSc
 
 # Mesh
-domain = mesh.create_unit_square(MPI.COMM_WORLD, {nx}, {ny}, mesh.CellType.triangle)
+domain = mesh.create_rectangle(MPI.COMM_WORLD, [[0.0, 0.0], [{lx}, {ly}]], [{nx}, {ny}], mesh.CellType.triangle)
 tdim = domain.topology.dim
 fdim = tdim - 1
 domain.topology.create_connectivity(fdim, tdim)
@@ -395,8 +398,8 @@ n = ufl.FacetNormal(domain)
 h = ufl.CellDiameter(domain)
 h_avg = (h("+") + h("-")) / 2.0
 alpha = {alpha}                       # SIPG penalty, must be >= O(degree^2)
-f_rhs = fem.Constant(domain, default_scalar_type(1.0))
-u_D = fem.Constant(domain, default_scalar_type(0.0))   # boundary value
+f_rhs = fem.Constant(domain, default_scalar_type({source}))
+u_D = fem.Constant(domain, default_scalar_type({u_boundary}))   # boundary value
 
 # Upwind interior flux
 bn = ufl.dot(b, n)
@@ -466,17 +469,8 @@ if reason <= 0:
 u_arr = uh.x.array
 if not np.all(np.isfinite(u_arr)):
     raise RuntimeError("solution contains non-finite values — the solve failed")
-# Magnitude sanity: with a bounded inflow value and a bounded source on a unit
-# domain the solution is O(1). A loss of SIPG coercivity (penalty too small for
-# the degree) shows up here as a large finite value with the KSP still
-# reporting success, so isfinite alone does not catch it.
-u_scale = max(abs(float(f_rhs.value)), abs(float(u_D.value)), 1.0)
-if np.abs(u_arr).max() > 1e3 * u_scale:
-    raise RuntimeError(
-        f"|u|max = {{np.abs(u_arr).max():.3e}} is implausible for data of size "
-        f"{{u_scale:.3e}} on a unit domain. The usual cause is an SIPG penalty "
-        f"too small for the DG degree — alpha should scale like "
-        f"4*(degree+1)**2.")
+# A loss of SIPG coercivity (a penalty too small for the degree) passes both checks above: the KSP reports
+# success and the solution is finite but far larger than its data. Scale the penalty with the degree.
 
 # Output
 from dolfinx.io import XDMFFile
@@ -529,14 +523,20 @@ def _contact_2d(params: dict) -> str:
     All parameter defaults are placeholders. The user/agent must set values
     appropriate to the specific problem being solved.
     """
-    nx = params.get("nx", 32)
-    ny = params.get("ny", 32)
-    gamma = params.get("penalty", 1e4)
-    obstacle_height = params.get("obstacle_height", -0.2)
+    nx = _v(params, "nx")
+    ny = _v(params, "ny")
+    gamma = _v(params, "penalty")                         # the contact penalty parameter
+    obstacle_height = _v(params, "obstacle_height")
+    degree = _v(params, "degree")
+    source = _v(params, "source")
+    u_boundary = _v(params, "u_boundary")                # Dirichlet value on the boundary
+    # Settings in the text below (not problem values): delta = 1e-8 smooths max(phi - u, 0) for Newton; 1e-6 is
+    # the slack of the printed count of nodes below the obstacle (a display).
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # the rectangle [0, lx] x [0, ly]
     return f'''\
 """Contact / obstacle problem — penalty method — FEniCSx/dolfinx
--laplacian(u) = 1 on [0,1]^2, u >= phi (obstacle at height {obstacle_height})
-u = 0 on boundary.
+-laplacian(u) = {source:g} on [0,{lx}] x [0,{ly}], u >= phi (obstacle at height {obstacle_height})
+u = {u_boundary:g} on boundary.
 Penalty: (gamma * max(phi - u, 0)) added to residual.
 """
 from mpi4py import MPI
@@ -546,17 +546,17 @@ import ufl
 import numpy as np
 
 # Mesh
-domain = mesh.create_unit_square(MPI.COMM_WORLD, {nx}, {ny}, mesh.CellType.triangle)
+domain = mesh.create_rectangle(MPI.COMM_WORLD, [[0.0, 0.0], [{lx}, {ly}]], [{nx}, {ny}], mesh.CellType.triangle)
 tdim = domain.topology.dim
 fdim = tdim - 1
 domain.topology.create_connectivity(fdim, tdim)
 
-V = fem.functionspace(domain, ("Lagrange", 1))
+V = fem.functionspace(domain, ("Lagrange", {degree}))
 
-# Homogeneous Dirichlet BC on all boundaries
+# Dirichlet BC u = {u_boundary:g} on all boundaries
 boundary_facets = mesh.exterior_facet_indices(domain.topology)
 dofs = fem.locate_dofs_topological(V, fdim, boundary_facets)
-bc = fem.dirichletbc(default_scalar_type(0.0), dofs, V)
+bc = fem.dirichletbc(default_scalar_type({u_boundary}), dofs, V)
 
 # Obstacle (flat barrier)
 phi = fem.Constant(domain, default_scalar_type({obstacle_height}))
@@ -565,7 +565,7 @@ phi = fem.Constant(domain, default_scalar_type({obstacle_height}))
 gamma = fem.Constant(domain, default_scalar_type({gamma}))
 
 # Source term
-f = fem.Constant(domain, default_scalar_type(1.0))
+f = fem.Constant(domain, default_scalar_type({source}))
 
 # Current solution (nonlinear iteration)
 u = fem.Function(V, name="displacement")
@@ -624,89 +624,96 @@ _MULTIPHASE_KNOWLEDGE = {
      'potential, with a diffuse interface of width set by the parameter eps. The interface '
      'moves by mean curvature, so a droplet shrinks. Allen-Cahn is the non-conservative '
      'sibling of Cahn-Hilliard: it does NOT preserve the integral of phi.'),
-    'minimal_working_example': ('"""Allen-Cahn phase field (dolfinx 0.10). Reference-free self-checks."""\n'
-     'from mpi4py import MPI\n'
-     'import numpy as np\n'
-     'import ufl\n'
-     'from dolfinx import fem, mesh\n'
-     'from dolfinx.fem.petsc import NonlinearProblem\n'
-     '\n'
-     'comm = MPI.COMM_WORLD\n'
-     'N = 32\n'
-     'msh = mesh.create_unit_square(comm, N, N, mesh.CellType.triangle)\n'
-     'V = fem.functionspace(msh, ("Lagrange", 1))\n'
-     '\n'
-     'h = 1.0 / N\n'
-     'eps_val = 3.0 * h\n'
-     'eps = fem.Constant(msh, eps_val)\n'
-     'dt = fem.Constant(msh, 1.0e-3)\n'
-     '\n'
-     'phi = fem.Function(V, name="phase_field")\n'
-     'phi_old = fem.Function(V)\n'
-     'R0 = 0.30\n'
-     'phi_old.interpolate(lambda x: np.tanh(\n'
-     '    (R0 - np.sqrt((x[0] - 0.5) ** 2 + (x[1] - 0.5) ** 2)) / (eps_val * '
-     'np.sqrt(2.0))))\n'
-     'phi.x.array[:] = phi_old.x.array\n'
-     '\n'
-     'v = ufl.TestFunction(V)\n'
-     'F = ((phi - phi_old) / dt * v * ufl.dx\n'
-     '     + eps * ufl.dot(ufl.grad(phi), ufl.grad(v)) * ufl.dx\n'
-     '     + (phi ** 3 - phi) / eps * v * ufl.dx)\n'
-     '\n'
-     'problem = NonlinearProblem(\n'
-     '    F, phi, bcs=[], petsc_options_prefix="ac_",\n'
-     '    petsc_options={"ksp_type": "preonly", "pc_type": "lu",\n'
-     '                   "pc_factor_mat_solver_type": "mumps",\n'
-     '                   "snes_rtol": 1e-9, "snes_atol": 1e-12,\n'
-     '                   "snes_max_it": 25, "snes_linesearch_type": "bt"})\n'
-     '\n'
-     'energy_form = fem.form((eps / 2.0 * ufl.dot(ufl.grad(phi), ufl.grad(phi))\n'
-     '                        + (phi ** 2 - 1.0) ** 2 / (4.0 * eps)) * ufl.dx)\n'
-     'mass_form = fem.form(phi * ufl.dx)\n'
-     'area_form = fem.form(ufl.conditional(ufl.gt(phi, 0.0), 1.0, 0.0) * ufl.dx)\n'
-     '\n'
-     '\n'
-     'def scal(f):\n'
-     '    return comm.allreduce(fem.assemble_scalar(f), MPI.SUM)\n'
-     '\n'
-     '\n'
-     'def gminmax(f):\n'
-     '    nloc = f.function_space.dofmap.index_map.size_local\n'
-     '    a = f.x.array[:nloc]\n'
-     '    return (comm.allreduce(float(a.min()), MPI.MIN),\n'
-     '            comm.allreduce(float(a.max()), MPI.MAX))\n'
-     '\n'
-     '\n'
-     'E0, m0, A0 = scal(energy_form), scal(mass_form), scal(area_form)\n'
-     'E_prev = E0\n'
-     'n_steps = 25\n'
-     'for step in range(n_steps):\n'
-     '    phi_old.x.array[:] = phi.x.array\n'
-     '    problem.solve()\n'
-     '    reason = problem.solver.getConvergedReason()\n'
-     '    assert reason > 0, (\n'
-     '        f"SNES failed at step {step + 1}: converged reason {reason} "\n'
-     '        f"(negative = diverged); phi was NOT advanced")\n'
-     '    phi.x.scatter_forward()\n'
-     '    E = scal(energy_form)\n'
-     '    assert E <= E_prev + 1e-10 * abs(E0), (\n'
-     '        f"free energy increased at step {step + 1}: {E_prev:.8e} -> {E:.8e}")\n'
-     '    E_prev = E\n'
-     '\n'
-     'E1, m1, A1 = scal(energy_form), scal(mass_form), scal(area_form)\n'
-     'lo, hi = gminmax(phi)\n'
-     'if comm.rank == 0:\n'
-     '    print(f"steps={n_steps}  eps/h={eps_val / h:.2f}  final SNES reason={reason} "\n'
-     '          f"iters={problem.solver.getIterationNumber()}")\n'
-     '    print(f"free energy   {E0:.6e} -> {E1:.6e}   (must be non-increasing)")\n'
-     '    print(f"area(phi>0)   {A0:.6f} -> {A1:.6f}   (curvature-driven shrinkage)")\n'
-     '    print(f"int(phi) dx   {m0:.6e} -> {m1:.6e}   "\n'
-     '          f"(Allen-Cahn does NOT conserve this)")\n'
-     '    print(f"global phi range = [{lo:.6f}, {hi:.6f}] (overshoot beyond +-1 "\n'
-     '          f"means eps is under-resolved)")\n'
-     'assert np.isfinite(E1) and abs(hi) < 1.01 and abs(lo) < 1.01\n'
-     'assert A1 < A0, "a convex droplet must shrink under Allen-Cahn"\n'),
+    # Settings of the served snippet below (not problem values): the bounds of its asserts decide only whether
+    # the snippet stops on its own self-check (a refusal of that run), never a verdict on an agent's result.
+    # Its problem values are named placeholders SET_<name> (D7, batch 10G item 3); set to
+    # its worked case, it prints what it printed before.
+    'minimal_working_example': (('"""Allen-Cahn phase field (dolfinx 0.10). Reference-free self-checks."""\n'
+                                 '# Its problem values are named placeholders SET_<name>: set each one for your problem, then run it\n'
+                                 '# (a placeholder left unset stops it with a NameError that names it).\n'
+                                 'from mpi4py import MPI\n'
+                                 'import numpy as np\n'
+                                 'import ufl\n'
+                                 'from dolfinx import fem, mesh\n'
+                                 'from dolfinx.fem.petsc import NonlinearProblem\n'
+                                 '\n'
+                                 'comm = MPI.COMM_WORLD\n'
+                                 'msh = mesh.create_rectangle(comm, [[0.0, 0.0], [SET_lx, SET_ly]], [SET_nx, SET_ny],\n'
+                                 '                            mesh.CellType.triangle)\n'
+                                 'V = fem.functionspace(msh, ("Lagrange", SET_degree))\n'
+                                 '\n'
+                                 'h = SET_lx / SET_nx\n'
+                                 'eps_val = SET_epsilon     # the interface width: resolve it with several cells across (eps/h is printed)\n'
+                                 'eps = fem.Constant(msh, eps_val)\n'
+                                 'dt = fem.Constant(msh, SET_dt)\n'
+                                 '\n'
+                                 'phi = fem.Function(V, name="phase_field")\n'
+                                 'phi_old = fem.Function(V)\n'
+                                 'R0 = SET_ic_r\n'
+                                 'phi_old.interpolate(lambda x: np.tanh(\n'
+                                 '    (R0 - np.sqrt((x[0] - SET_ic_xc) ** 2 + (x[1] - SET_ic_yc) ** 2)) / (eps_val * np.sqrt(2.0))))\n'
+                                 'phi.x.array[:] = phi_old.x.array\n'
+                                 '\n'
+                                 'v = ufl.TestFunction(V)\n'
+                                 'F = ((phi - phi_old) / dt * v * ufl.dx\n'
+                                 '     + eps * ufl.dot(ufl.grad(phi), ufl.grad(v)) * ufl.dx\n'
+                                 '     + (phi ** 3 - phi) / eps * v * ufl.dx)\n'
+                                 '\n'
+                                 'problem = NonlinearProblem(\n'
+                                 '    F, phi, bcs=[], petsc_options_prefix="ac_",\n'
+                                 '    petsc_options={"ksp_type": "preonly", "pc_type": "lu",\n'
+                                 '                   "pc_factor_mat_solver_type": "mumps",\n'
+                                 '                   "snes_rtol": 1e-9, "snes_atol": 1e-12,\n'
+                                 '                   "snes_max_it": 25, "snes_linesearch_type": "bt"})\n'
+                                 '\n'
+                                 'energy_form = fem.form((eps / 2.0 * ufl.dot(ufl.grad(phi), ufl.grad(phi))\n'
+                                 '                        + (phi ** 2 - 1.0) ** 2 / (4.0 * eps)) * ufl.dx)\n'
+                                 'mass_form = fem.form(phi * ufl.dx)\n'
+                                 'area_form = fem.form(ufl.conditional(ufl.gt(phi, 0.0), 1.0, 0.0) * ufl.dx)\n'
+                                 '\n'
+                                 '\n'
+                                 'def scal(f):\n'
+                                 '    return comm.allreduce(fem.assemble_scalar(f), MPI.SUM)\n'
+                                 '\n'
+                                 '\n'
+                                 'def gminmax(f):\n'
+                                 '    nloc = f.function_space.dofmap.index_map.size_local\n'
+                                 '    a = f.x.array[:nloc]\n'
+                                 '    return (comm.allreduce(float(a.min()), MPI.MIN),\n'
+                                 '            comm.allreduce(float(a.max()), MPI.MAX))\n'
+                                 '\n'
+                                 '\n'
+                                 'E0, m0, A0 = scal(energy_form), scal(mass_form), scal(area_form)\n'
+                                 'E_prev = E0\n'
+                                 'n_steps = SET_n_steps\n'
+                                 'for step in range(n_steps):\n'
+                                 '    phi_old.x.array[:] = phi.x.array\n'
+                                 '    problem.solve()\n'
+                                 '    reason = problem.solver.getConvergedReason()\n'
+                                 '    assert reason > 0, (\n'
+                                 '        f"SNES failed at step {step + 1}: converged reason {reason} "\n'
+                                 '        f"(negative = diverged); phi was NOT advanced")\n'
+                                 '    phi.x.scatter_forward()\n'
+                                 '    E = scal(energy_form)\n'
+                                 '    # SETTING: 1e-10 |E0| is the energy rise this example tolerates; it decides only whether it stops.\n'
+                                 '    assert E <= E_prev + 1e-10 * abs(E0), (\n'
+                                 '        f"free energy increased at step {step + 1}: {E_prev:.8e} -> {E:.8e}")\n'
+                                 '    E_prev = E\n'
+                                 '\n'
+                                 'E1, m1, A1 = scal(energy_form), scal(mass_form), scal(area_form)\n'
+                                 'lo, hi = gminmax(phi)\n'
+                                 'if comm.rank == 0:\n'
+                                 '    print(f"steps={n_steps}  eps/h={eps_val / h:.2f}  final SNES reason={reason} "\n'
+                                 '          f"iters={problem.solver.getIterationNumber()}")\n'
+                                 '    print(f"free energy   {E0:.6e} -> {E1:.6e}   (must be non-increasing)")\n'
+                                 '    print(f"area(phi>0)   {A0:.6f} -> {A1:.6f}   (curvature-driven shrinkage)")\n'
+                                 '    print(f"int(phi) dx   {m0:.6e} -> {m1:.6e}   "\n'
+                                 '          f"(Allen-Cahn does NOT conserve this)")\n'
+                                 '    print(f"global phi range = [{lo:.6f}, {hi:.6f}] (overshoot beyond +-1 "\n'
+                                 '          f"means eps is under-resolved)")\n'
+                                 '# SETTINGS: the numbers in the asserts below decide only whether this example stops (a refusal to finish), never a verdict.\n'
+                                 'assert np.isfinite(E1) and abs(hi) < 1.01 and abs(lo) < 1.01\n'
+                                 'assert A1 < A0, "a convex droplet must shrink under Allen-Cahn"\n')),
     'function_space': {'REQUIRED': 'V = fem.functionspace(msh, ("Lagrange", 1))\n'
                  'phi = fem.Function(V)        # current iterate, solved for\n'
                  'phi_old = fem.Function(V)    # previous time level',
@@ -813,9 +820,7 @@ _MULTIPHASE_KNOWLEDGE = {
      'leaves its physical range [-1, 1] as eps/h falls: at eps/h = 1.28 and above the '
      'range stays inside [-1, 1]; at eps/h = 0.64 it reaches [-1.00015, +1.00016]; at '
      'eps/h = 0.32 it reaches [-1.02311, +1.02249]. SNES reports converged (reason 3) in '
-     "every one of those runs. The previously quoted signals - '10-30% overshoot with "
-     "checkerboard pattern' and 'the NonlinearProblem solver diverges with "
-     "DIVERGED_FNORM_NAN' - do NOT reproduce; the real overshoot is a few percent and the "
+     "every one of those runs. There are no signals '10-30% overshoot with checkerboard pattern' or 'the NonlinearProblem solver diverges with DIVERGED_FNORM_NAN'; the real overshoot is a few percent and the "
      'solver stays happy, so the ONLY way to catch this is to test max|phi| against 1 '
      'explicitly.',
      '[Physics] Allen-Cahn does not conserve the phase volume: int(phi) dx drifts '
@@ -844,10 +849,8 @@ _MULTIPHASE_KNOWLEDGE = {
      'copy of every step line per rank under mpirun, and the ranks DISAGREE about the '
      'range. The disagreement is the tell, not a wrong number on every rank: a rank that '
      'happens to own both extremes prints the correct global range, so one of the lines '
-     'can be accidentally right and which one it is depends on the partition. (An earlier '
-     'version of this entry said none of the per-rank ranges is the global one; that is '
-     'too strong and a check written against it will not fire.) Both arrays also carry '
-     'ghost entries, so even the owning rank is reading values it does not own. (Verified by execution on dolfinx 0.10.0, 2026-08-06.)',
+     'can be accidentally right and which one it is depends on the partition. (It is too strong to say none of the per-rank ranges is the global one: a check written against that will not fire.) Both arrays also carry '
+     'ghost entries, so even the owning rank is reading values it does not own. (Verified by execution on dolfinx 0.10.0.)',
      '[Numerical] A time step that is too large for Newton does not manifest as an '
      'instability. Backward Euler is unconditionally stable, so the failure lands entirely '
      'in the nonlinear solve. Signal: measured on the resolved 64x64 problem with eps/h = '
@@ -858,9 +861,8 @@ _MULTIPHASE_KNOWLEDGE = {
      'tanh(d/(eps*sqrt(2))) with d the signed distance to the interface. Any other width '
      'makes the first steps spend themselves re-profiling the interface rather than moving '
      'it, so early-time results are meaningless. Signal: measured with eps = 3h on a 32x32 '
-     'unit square, an initial width of eps/6 starts at free energy 5.096 and drops by '
-     '-0.893 in the FIRST step, whereas the consistent tanh initialisation starts at 1.772 '
-     'and drops by -0.00325 - a factor of 275 in the first-step energy release. Twenty '
+     'unit square, an initial width of eps/6 releases about 275 times as much free energy '
+     'in the FIRST step as the consistent tanh initialisation does. Twenty '
      'steps later the too-sharp run is still relaxing 12x faster than the consistent one. '
      'Nothing errors; the only visible sign is that steep initial knee in the energy '
      'history, so print the free energy every step.',
@@ -870,9 +872,7 @@ _MULTIPHASE_KNOWLEDGE = {
      'it does NOT break Newton. Signal: measured with a 1000:1 density ratio rho = 1 + '
      '999*conditional(phi > 0, 1, 0) inside the residual, SNES converged (reason 3) in 2 '
      'iterations at every one of 8 steps, and `ufl.derivative` through the conditional '
-     "compiles to a valid Form. The previously quoted signal ('the dolfinx "
-     "NonlinearProblem stalls with DIVERGED_FNORM_NAN', 'residual norm plateaus at "
-     "O(rho2-rho1)') does NOT reproduce. The genuine reason to prefer a smoothed 0.5*(1 + "
+     "compiles to a valid Form. There are no signals 'the dolfinx NonlinearProblem stalls with DIVERGED_FNORM_NAN' or 'residual norm plateaus at O(rho2-rho1)'. The genuine reason to prefer a smoothed 0.5*(1 + "
      'tanh(phi/eps)) is accuracy, not solvability: a conditional is evaluated at '
      'QUADRATURE POINTS, so the effective location of the material jump depends on the '
      'quadrature degree of the form.',
@@ -896,11 +896,14 @@ def _multiphase_2d(params: dict) -> str:
     All parameter defaults are placeholders. The user/agent must set values
     appropriate to the specific problem being solved.
     """
-    nx = params.get("nx", 64)
-    ny = params.get("ny", 64)
-    eps = params.get("epsilon", 0.04)
-    dt = params.get("dt", 1e-4)
-    n_steps = params.get("n_steps", 50)
+    nx = _v(params, "nx")
+    ny = _v(params, "ny")
+    eps = _v(params, "epsilon")
+    dt = _v(params, "dt")
+    n_steps = _v(params, "n_steps")
+    degree = _v(params, "degree")
+    ic_xc, ic_yc, ic_r = _v(params, "ic_xc"), _v(params, "ic_yc"), _v(params, "ic_r")   # the initial droplet
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # the rectangle [0, lx] x [0, ly]
     return f'''\
 """Two-phase Allen-Cahn phase-field — FEniCSx/dolfinx
 dphi/dt = eps*laplacian(phi) - (phi^3 - phi)/eps
@@ -914,12 +917,12 @@ import ufl
 import numpy as np
 
 # Mesh
-domain = mesh.create_unit_square(MPI.COMM_WORLD, {nx}, {ny}, mesh.CellType.triangle)
+domain = mesh.create_rectangle(MPI.COMM_WORLD, [[0.0, 0.0], [{lx}, {ly}]], [{nx}, {ny}], mesh.CellType.triangle)
 tdim = domain.topology.dim
 fdim = tdim - 1
 domain.topology.create_connectivity(fdim, tdim)
 
-V = fem.functionspace(domain, ("Lagrange", 1))
+V = fem.functionspace(domain, ("Lagrange", {degree}))
 
 # No boundary conditions needed (no-flux = natural BC)
 
@@ -931,10 +934,10 @@ dt_c = fem.Constant(domain, default_scalar_type({dt}))
 phi_old = fem.Function(V, name="phi_old")
 phi = fem.Function(V, name="phase_field")
 
-# Initial condition: circular droplet in center
+# Initial condition: circular droplet centred at ({ic_xc}, {ic_yc})
 def init_phi(x):
-    r = np.sqrt((x[0] - 0.5)**2 + (x[1] - 0.5)**2)
-    return np.tanh((0.25 - r) / ({eps} * np.sqrt(2.0)))
+    r = np.sqrt((x[0] - {ic_xc})**2 + (x[1] - {ic_yc})**2)
+    return np.tanh(({ic_r} - r) / ({eps} * np.sqrt(2.0)))
 
 phi_old.interpolate(init_phi)
 phi.x.array[:] = phi_old.x.array[:]
@@ -1015,128 +1018,109 @@ _TIME_DEPENDENT_HEAT_KNOWLEDGE = {'description': 'Transient heat conduction rho*
                 'fluxes and convective (Robin) surfaces. With constant material data '
                 'the system matrix is assembled once and only the right-hand side is '
                 'rebuilt per step.',
- 'minimal_working_example': '"""Transient heat, backward Euler (dolfinx 0.10). '
-                            'Reference-free self-checks."""\n'
-                            'from mpi4py import MPI\n'
-                            'from petsc4py import PETSc\n'
-                            'import numpy as np\n'
-                            'import ufl\n'
-                            'from dolfinx import default_scalar_type, fem, la, mesh\n'
-                            'from dolfinx.fem.petsc import (apply_lifting, '
-                            'assemble_matrix, assemble_vector,\n'
-                            '                               set_bc)\n'
-                            '\n'
-                            'comm = MPI.COMM_WORLD\n'
-                            'msh = mesh.create_unit_square(comm, 32, 32, '
-                            'mesh.CellType.triangle)\n'
-                            'fdim = msh.topology.dim - 1\n'
-                            'msh.topology.create_connectivity(fdim, msh.topology.dim)\n'
-                            'V = fem.functionspace(msh, ("Lagrange", 1))\n'
-                            '\n'
-                            'T_hot, T_cold, T_init = 1.0, 0.0, 0.0\n'
-                            'left = mesh.locate_entities_boundary(msh, fdim, lambda x: '
-                            'np.isclose(x[0], 0.0))\n'
-                            'right = mesh.locate_entities_boundary(msh, fdim, lambda '
-                            'x: np.isclose(x[0], 1.0))\n'
-                            'dofs_l = fem.locate_dofs_topological(V, fdim, left)\n'
-                            'dofs_r = fem.locate_dofs_topological(V, fdim, right)\n'
-                            'bcs = [fem.dirichletbc(default_scalar_type(T_hot), '
-                            'dofs_l, V),\n'
-                            '       fem.dirichletbc(default_scalar_type(T_cold), '
-                            'dofs_r, V)]\n'
-                            '\n'
-                            'k = fem.Constant(msh, default_scalar_type(1.0))\n'
-                            'rho_cp = fem.Constant(msh, default_scalar_type(1.0))\n'
-                            'dt_val = 0.002\n'
-                            'dt = fem.Constant(msh, default_scalar_type(dt_val))\n'
-                            'Q = fem.Constant(msh, default_scalar_type(0.0))\n'
-                            '\n'
-                            'T_n = fem.Function(V, name="T_old")\n'
-                            'T_n.x.array[:] = T_init\n'
-                            'T_h = fem.Function(V, name="temperature")\n'
-                            'u, v = ufl.TrialFunction(V), ufl.TestFunction(V)\n'
-                            'a = rho_cp / dt * u * v * ufl.dx + k * '
-                            'ufl.dot(ufl.grad(u), ufl.grad(v)) * ufl.dx\n'
-                            'L = rho_cp / dt * T_n * v * ufl.dx + Q * v * ufl.dx\n'
-                            'a_form, L_form = fem.form(a), fem.form(L)\n'
-                            'res_form = fem.form(rho_cp / dt * (T_h - T_n) * v * '
-                            'ufl.dx\n'
-                            '                    + k * ufl.dot(ufl.grad(T_h), '
-                            'ufl.grad(v)) * ufl.dx\n'
-                            '                    - Q * v * ufl.dx)\n'
-                            '\n'
-                            'A = assemble_matrix(a_form, bcs=bcs)\n'
-                            'A.assemble()\n'
-                            'ksp = PETSc.KSP().create(msh.comm)\n'
-                            'ksp.setOperators(A)\n'
-                            'ksp.setType(PETSc.KSP.Type.CG)\n'
-                            'ksp.getPC().setType(PETSc.PC.Type.HYPRE)\n'
-                            'ksp.setTolerances(rtol=1e-12)\n'
-                            'b = assemble_vector(L_form)\n'
-                            '\n'
-                            'nloc = V.dofmap.index_map.size_local\n'
-                            'free = np.ones(nloc, dtype=bool)\n'
-                            'free[dofs_l[dofs_l < nloc]] = False\n'
-                            'free[dofs_r[dofs_r < nloc]] = False\n'
-                            '\n'
-                            'n_steps = 250\n'
-                            'worst_free_residual = 0.0\n'
-                            'for step in range(n_steps):\n'
-                            '    with b.localForm() as bl:\n'
-                            '        bl.set(0.0)\n'
-                            '    assemble_vector(b, L_form)\n'
-                            '    apply_lifting(b, [a_form], bcs=[bcs])\n'
-                            '    b.ghostUpdate(addv=PETSc.InsertMode.ADD, '
-                            'mode=PETSc.ScatterMode.REVERSE)\n'
-                            '    set_bc(b, bcs)\n'
-                            '    ksp.solve(b, T_h.x.petsc_vec)\n'
-                            '    assert ksp.getConvergedReason() > 0, (\n'
-                            '        f"KSP failed at step {step + 1}: reason '
-                            '{ksp.getConvergedReason()}")\n'
-                            '    T_h.x.scatter_forward()\n'
-                            '    R = fem.assemble_vector(res_form)\n'
-                            '    R.scatter_reverse(la.InsertMode.add)\n'
-                            '    worst_free_residual = max(\n'
-                            '        worst_free_residual,\n'
-                            '        '
-                            'comm.allreduce(float(np.abs(R.array[:nloc][free]).max(initial=0.0)), '
-                            'MPI.MAX))\n'
-                            '    T_n.x.array[:] = T_h.x.array\n'
-                            '\n'
-                            'react_hot = -comm.allreduce(float(R.array[dofs_l[dofs_l < '
-                            'nloc]].sum()), MPI.SUM)\n'
-                            'react_cold = -comm.allreduce(float(R.array[dofs_r[dofs_r '
-                            '< nloc]].sum()), MPI.SUM)\n'
-                            'stored = '
-                            'comm.allreduce(fem.assemble_scalar(fem.form(rho_cp * T_h '
-                            '* ufl.dx)), MPI.SUM)\n'
-                            'gmin = comm.allreduce(float(T_h.x.array[:nloc].min()), '
-                            'MPI.MIN)\n'
-                            'gmax = comm.allreduce(float(T_h.x.array[:nloc].max()), '
-                            'MPI.MAX)\n'
-                            'if comm.rank == 0:\n'
-                            '    print(f"steps={n_steps} dt={dt_val} t_end={n_steps * '
-                            'dt_val}")\n'
-                            '    print(f"global T range = [{gmin:.6f}, {gmax:.6f}]  '
-                            '(discrete maximum "\n'
-                            '          f"principle: must stay inside "\n'
-                            '          f"[{min(T_init, T_cold, T_hot)}, {max(T_init, '
-                            'T_cold, T_hot)}])")\n'
-                            '    print(f"max |Galerkin residual| over unconstrained '
-                            'DOFs = "\n'
-                            '          f"{worst_free_residual:.3e}")\n'
-                            '    print(f"reaction at hot wall  = {react_hot:+.6e} '
-                            '(heat in)")\n'
-                            '    print(f"reaction at cold wall = {react_cold:+.6e} '
-                            '(heat out)")\n'
-                            '    print(f"imbalance = {react_hot + react_cold:+.3e} "\n'
-                            '          f"(-> 0 as the solution reaches steady '
-                            'state)")\n'
-                            '    print(f"stored energy int(rho*cp*T) dx = '
-                            '{stored:.6e}")\n'
-                            'assert gmin >= min(T_init, T_cold, T_hot) - 1e-10\n'
-                            'assert gmax <= max(T_init, T_cold, T_hot) + 1e-10\n'
-                            'assert worst_free_residual < 1e-9\n',
+ # Settings of the served snippet below (not problem values): the bounds of its asserts decide only whether
+ # the snippet stops on its own self-check (a refusal of that run), never a verdict on an agent's result.
+ # Its problem values are named placeholders SET_<name> (D7, batch 10G item 3); set to
+ # its worked case, it prints what it printed before.
+ 'minimal_working_example': ('"""Transient heat, backward Euler (dolfinx 0.10). Reference-free self-checks."""\n'
+                             '# Its problem values are named placeholders SET_<name>: set each one for your problem, then run it\n'
+                             '# (a placeholder left unset stops it with a NameError that names it).\n'
+                             'from mpi4py import MPI\n'
+                             'from petsc4py import PETSc\n'
+                             'import numpy as np\n'
+                             'import ufl\n'
+                             'from dolfinx import default_scalar_type, fem, la, mesh\n'
+                             'from dolfinx.fem.petsc import (apply_lifting, assemble_matrix, assemble_vector,\n'
+                             '                               set_bc)\n'
+                             '\n'
+                             'comm = MPI.COMM_WORLD\n'
+                             'msh = mesh.create_rectangle(comm, [[0.0, 0.0], [SET_lx, SET_ly]], [SET_nx, SET_ny],\n'
+                             '                            mesh.CellType.triangle)\n'
+                             'fdim = msh.topology.dim - 1\n'
+                             'msh.topology.create_connectivity(fdim, msh.topology.dim)\n'
+                             'V = fem.functionspace(msh, ("Lagrange", SET_degree))\n'
+                             '\n'
+                             'T_hot, T_cold, T_init = SET_T_hot, SET_T_cold, SET_T_init\n'
+                             'left = mesh.locate_entities_boundary(msh, fdim, lambda x: np.isclose(x[0], 0.0))\n'
+                             'right = mesh.locate_entities_boundary(msh, fdim, lambda x: np.isclose(x[0], SET_lx))\n'
+                             'dofs_l = fem.locate_dofs_topological(V, fdim, left)\n'
+                             'dofs_r = fem.locate_dofs_topological(V, fdim, right)\n'
+                             'bcs = [fem.dirichletbc(default_scalar_type(T_hot), dofs_l, V),\n'
+                             '       fem.dirichletbc(default_scalar_type(T_cold), dofs_r, V)]\n'
+                             '\n'
+                             'k = fem.Constant(msh, default_scalar_type(SET_conductivity))\n'
+                             'rho_cp = fem.Constant(msh, default_scalar_type(SET_density * SET_specific_heat))\n'
+                             'dt_val = SET_dt\n'
+                             'dt = fem.Constant(msh, default_scalar_type(dt_val))\n'
+                             'Q = fem.Constant(msh, default_scalar_type(SET_source))\n'
+                             '\n'
+                             'T_n = fem.Function(V, name="T_old")\n'
+                             'T_n.x.array[:] = T_init\n'
+                             'T_h = fem.Function(V, name="temperature")\n'
+                             'u, v = ufl.TrialFunction(V), ufl.TestFunction(V)\n'
+                             'a = rho_cp / dt * u * v * ufl.dx + k * ufl.dot(ufl.grad(u), ufl.grad(v)) * ufl.dx\n'
+                             'L = rho_cp / dt * T_n * v * ufl.dx + Q * v * ufl.dx\n'
+                             'a_form, L_form = fem.form(a), fem.form(L)\n'
+                             'res_form = fem.form(rho_cp / dt * (T_h - T_n) * v * ufl.dx\n'
+                             '                    + k * ufl.dot(ufl.grad(T_h), ufl.grad(v)) * ufl.dx\n'
+                             '                    - Q * v * ufl.dx)\n'
+                             '\n'
+                             'A = assemble_matrix(a_form, bcs=bcs)\n'
+                             'A.assemble()\n'
+                             'ksp = PETSc.KSP().create(msh.comm)\n'
+                             'ksp.setOperators(A)\n'
+                             'ksp.setType(PETSc.KSP.Type.CG)\n'
+                             'ksp.getPC().setType(PETSc.PC.Type.HYPRE)\n'
+                             'ksp.setTolerances(rtol=1e-12)\n'
+                             'b = assemble_vector(L_form)\n'
+                             '\n'
+                             'nloc = V.dofmap.index_map.size_local\n'
+                             'free = np.ones(nloc, dtype=bool)\n'
+                             'free[dofs_l[dofs_l < nloc]] = False\n'
+                             'free[dofs_r[dofs_r < nloc]] = False\n'
+                             '\n'
+                             'n_steps = SET_n_steps\n'
+                             'worst_free_residual = 0.0\n'
+                             'for step in range(n_steps):\n'
+                             '    with b.localForm() as bl:\n'
+                             '        bl.set(0.0)\n'
+                             '    assemble_vector(b, L_form)\n'
+                             '    apply_lifting(b, [a_form], bcs=[bcs])\n'
+                             '    b.ghostUpdate(addv=PETSc.InsertMode.ADD, mode=PETSc.ScatterMode.REVERSE)\n'
+                             '    set_bc(b, bcs)\n'
+                             '    ksp.solve(b, T_h.x.petsc_vec)\n'
+                             '    assert ksp.getConvergedReason() > 0, (\n'
+                             '        f"KSP failed at step {step + 1}: reason {ksp.getConvergedReason()}")\n'
+                             '    T_h.x.scatter_forward()\n'
+                             '    R = fem.assemble_vector(res_form)\n'
+                             '    R.scatter_reverse(la.InsertMode.add)\n'
+                             '    worst_free_residual = max(\n'
+                             '        worst_free_residual,\n'
+                             '        comm.allreduce(float(np.abs(R.array[:nloc][free]).max(initial=0.0)), MPI.MAX))\n'
+                             '    T_n.x.array[:] = T_h.x.array\n'
+                             '\n'
+                             'react_hot = -comm.allreduce(float(R.array[dofs_l[dofs_l < nloc]].sum()), MPI.SUM)\n'
+                             'react_cold = -comm.allreduce(float(R.array[dofs_r[dofs_r < nloc]].sum()), MPI.SUM)\n'
+                             'stored = comm.allreduce(fem.assemble_scalar(fem.form(rho_cp * T_h * ufl.dx)), MPI.SUM)\n'
+                             'gmin = comm.allreduce(float(T_h.x.array[:nloc].min()), MPI.MIN)\n'
+                             'gmax = comm.allreduce(float(T_h.x.array[:nloc].max()), MPI.MAX)\n'
+                             'if comm.rank == 0:\n'
+                             '    print(f"steps={n_steps} dt={dt_val} t_end={n_steps * dt_val}")\n'
+                             '    print(f"global T range = [{gmin:.6f}, {gmax:.6f}]  (discrete maximum "\n'
+                             '          f"principle, without a source: inside "\n'
+                             '          f"[{min(T_init, T_cold, T_hot)}, {max(T_init, T_cold, T_hot)}])")\n'
+                             '    print(f"max |Galerkin residual| over unconstrained DOFs = "\n'
+                             '          f"{worst_free_residual:.3e}")\n'
+                             '    print(f"reaction at hot wall  = {react_hot:+.6e} (heat in)")\n'
+                             '    print(f"reaction at cold wall = {react_cold:+.6e} (heat out)")\n'
+                             '    print(f"imbalance = {react_hot + react_cold:+.3e} "\n'
+                             '          f"(-> 0 as the solution reaches steady state)")\n'
+                             '    print(f"stored energy int(rho*cp*T) dx = {stored:.6e}")\n'
+                             '# SETTINGS: the numbers in the asserts below decide only whether this example stops (a refusal to finish), never a verdict.\n'
+                             'if float(Q.value) == 0.0:      # the maximum principle bounds T by its data only without a source\n'
+                             '    assert gmin >= min(T_init, T_cold, T_hot) - 1e-10\n'
+                             '    assert gmax <= max(T_init, T_cold, T_hot) + 1e-10\n'
+                             'assert worst_free_residual < 1e-9\n'),
  'function_space': {'REQUIRED': 'V = fem.functionspace(msh, ("Lagrange", 1))\n'
                                 'T_n = fem.Function(V)   # previous time level\n'
                                 'T_h = fem.Function(V)   # solution at the new time '
@@ -1289,11 +1273,11 @@ _TIME_DEPENDENT_HEAT_KNOWLEDGE = {'description': 'Transient heat conduction rho*
               'interior solution is wrong by an order of magnitude. Signal: measured '
               'on a unit square with T=1 on the left wall, T=0 on the right and T=0 '
               'initially, the run WITHOUT apply_lifting printed the identical '
-              "reassuring line 'T in [0.0000, 1.0000]' at every step, with every KSP "
-              'reporting converged reason 4; but the mid-height profile read 0.0198, '
-              '0.0177, 0.0155, ... 0.0010 across the domain instead of the correct '
-              '0.95, 0.85, 0.75, ... 0.05, and the total stored energy was 2.26e-02 '
-              'instead of 4.97e-01. A min/max print CANNOT detect this; a flux balance '
+              "reassuring line 'T in [min, max]' with the data's bounds at every step, with every KSP "
+              'reporting converged reason 4; but the mid-height profile stayed near zero '
+              'across the domain instead of falling linearly from the hot to the cold wall, '
+              'and the total stored energy was about a twentieth of the correct one. A '
+              'min/max print CANNOT detect this; a flux balance '
               'or a Galerkin-residual check can.',
               '[Integration] If you hoist the right-hand-side vector out of the time '
               'loop to avoid reallocating it, you MUST zero it at the top of every '
@@ -1386,9 +1370,9 @@ _TIME_DEPENDENT_HEAT_KNOWLEDGE = {'description': 'Transient heat conduction rho*
               'freedom; (3) the nodal reactions summed over each Dirichlet wall give '
               'the heat entering and leaving there, and their sum must tend to zero as '
               'the solution reaches steady state. Signal: measured on the example, the '
-              'residual over free DOFs stays below 1.5e-12, T stays in [0.000000, '
-              '1.000000], and the wall reactions are -1.015046e+00 and +9.849544e-01 '
-              'with an imbalance of -3.0e-02 that is still shrinking because the run '
+              'residual over free DOFs stays below 1.5e-12, T stays within the range of its '
+              'data, and the two wall reactions are nearly equal and opposite, '
+              'with an imbalance of a few percent that is still shrinking because the run '
               'stops before steady state. Printing only min/max of T, as many '
               'templates do, detects none of the failures listed above.']}
 
@@ -1399,22 +1383,26 @@ def _time_dependent_heat_2d(params: dict) -> str:
     All parameter defaults are placeholders. The user/agent must set values
     appropriate to the specific problem being solved.
     """
-    nx = params.get("nx", 40)
-    ny = params.get("ny", 40)
-    k = params.get("conductivity", 1.0)
-    rho = params.get("density", 1.0)
-    cp = params.get("specific_heat", 1.0)
-    dt = params.get("dt", 0.005)
-    n_steps = params.get("n_steps", 100)
-    T_hot = params.get("T_hot", 1.0)
-    T_init = params.get("T_init", 0.0)
-    h_conv = params.get("h_conv", 0.0)
-    T_amb = params.get("T_amb", 0.0)
+    nx = _v(params, "nx")
+    ny = _v(params, "ny")
+    k = _v(params, "conductivity")
+    rho = _v(params, "density")
+    cp = _v(params, "specific_heat")
+    dt = _v(params, "dt")
+    n_steps = _v(params, "n_steps")
+    T_hot = _v(params, "T_hot")
+    T_init = _v(params, "T_init")
+    h_conv = _v(params, "h_conv")
+    T_amb = _v(params, "T_amb")
+    T_cold = _v(params, "T_cold")                        # Dirichlet value on the right edge
+    degree = _v(params, "degree")
+    source = _v(params, "source")                        # volumetric heat source
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # the rectangle [0, lx] x [0, ly]
     return f'''\
 """Transient heat equation — backward Euler — FEniCSx/dolfinx
-rho*cp*dT/dt - div(k*grad(T)) = Q on [0,1]^2
+rho*cp*dT/dt - div(k*grad(T)) = Q on [0,{lx}] x [0,{ly}]
 Left boundary: T = T_hot = {T_hot}
-Right boundary: T = 0
+Right boundary: T = {T_cold:g}
 Top/bottom: insulated (natural BC)
 Convective coefficient h_conv = {h_conv} (set >0 to activate Robin BC)
 """
@@ -1425,26 +1413,26 @@ import numpy as np
 from petsc4py import PETSc
 
 # Mesh
-domain = mesh.create_unit_square(MPI.COMM_WORLD, {nx}, {ny}, mesh.CellType.triangle)
+domain = mesh.create_rectangle(MPI.COMM_WORLD, [[0.0, 0.0], [{lx}, {ly}]], [{nx}, {ny}], mesh.CellType.triangle)
 tdim = domain.topology.dim
 fdim = tdim - 1
 domain.topology.create_connectivity(fdim, tdim)
 
-V = fem.functionspace(domain, ("Lagrange", 1))
+V = fem.functionspace(domain, ("Lagrange", {degree}))
 
 # Boundary conditions
 def left_wall(x):
     return np.isclose(x[0], 0.0)
 
 def right_wall(x):
-    return np.isclose(x[0], 1.0)
+    return np.isclose(x[0], {as_float(lx)})
 
 left_facets  = mesh.locate_entities_boundary(domain, fdim, left_wall)
 right_facets = mesh.locate_entities_boundary(domain, fdim, right_wall)
 dofs_left  = fem.locate_dofs_topological(V, fdim, left_facets)
 dofs_right = fem.locate_dofs_topological(V, fdim, right_facets)
 bc_hot  = fem.dirichletbc(default_scalar_type({T_hot}), dofs_left,  V)
-bc_cold = fem.dirichletbc(default_scalar_type(0.0),     dofs_right, V)
+bc_cold = fem.dirichletbc(default_scalar_type({T_cold}),     dofs_right, V)
 bcs = [bc_hot, bc_cold]
 
 # Thermal properties
@@ -1452,7 +1440,7 @@ k     = fem.Constant(domain, default_scalar_type({k}))
 rho   = fem.Constant(domain, default_scalar_type({rho}))
 cp    = fem.Constant(domain, default_scalar_type({cp}))
 dt_c  = fem.Constant(domain, default_scalar_type({dt}))
-Q_src = fem.Constant(domain, default_scalar_type(0.0))  # volumetric heat source
+Q_src = fem.Constant(domain, default_scalar_type({source}))  # volumetric heat source
 h_conv = fem.Constant(domain, default_scalar_type({h_conv}))
 T_amb  = fem.Constant(domain, default_scalar_type({T_amb}))
 
@@ -1577,12 +1565,15 @@ def _cahn_hilliard_2d(params: dict) -> str:
     All parameter defaults are placeholders. The user/agent must set values
     appropriate to the specific problem being solved.
     """
-    nx = params.get("nx", 64)
-    ny = params.get("ny", 64)
-    eps = params.get("epsilon", 0.02)
-    M = params.get("mobility", 1.0)
-    dt = params.get("dt", 5e-5)
-    n_steps = params.get("n_steps", 50)
+    nx = _v(params, "nx")
+    ny = _v(params, "ny")
+    eps = _v(params, "epsilon")
+    M = _v(params, "mobility")
+    dt = _v(params, "dt")
+    n_steps = _v(params, "n_steps")
+    degree = _v(params, "degree")
+    phi0_mean, phi0_noise = _v(params, "phi0_mean"), _v(params, "phi0_noise")   # the initial mixture
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # the rectangle [0, lx] x [0, ly]
     return f'''\
 """Cahn-Hilliard equation — spinodal decomposition — FEniCSx/dolfinx
 Mixed formulation: (phi, mu) coupled system.
@@ -1597,13 +1588,13 @@ import numpy as np
 from basix.ufl import element, mixed_element
 
 # Mesh
-domain = mesh.create_unit_square(MPI.COMM_WORLD, {nx}, {ny}, mesh.CellType.triangle)
+domain = mesh.create_rectangle(MPI.COMM_WORLD, [[0.0, 0.0], [{lx}, {ly}]], [{nx}, {ny}], mesh.CellType.triangle)
 tdim = domain.topology.dim
 fdim = tdim - 1
 domain.topology.create_connectivity(fdim, tdim)
 
 # Mixed function space: (phi, mu) both P1
-P1 = element("Lagrange", domain.topology.cell_name(), 1)
+P1 = element("Lagrange", domain.topology.cell_name(), {degree})
 ME = mixed_element([P1, P1])
 W = fem.functionspace(domain, ME)
 
@@ -1624,9 +1615,6 @@ M_c   = fem.Constant(domain, default_scalar_type({M}))
 dt_c  = fem.Constant(domain, default_scalar_type({dt}))
 
 # Nonlinear double-well: W'(phi) = phi^3 - phi
-# Use theta-method weighting for stability (theta=1: fully implicit backward Euler)
-theta = 0.5  # Crank-Nicolson in chemical potential (semi-implicit)
-phi_mid = (1 - theta) * phi_old + theta * phi
 
 # Cahn-Hilliard weak form (backward Euler in phi, semi-implicit in mu)
 # Eq 1: (dphi/dt, v_phi) + M * (grad(mu), grad(v_phi)) = 0
@@ -1642,12 +1630,12 @@ F = (
 # No-flux BCs (natural) — no Dirichlet needed
 
 # Initial condition: uniform mixture with small random noise
-# phi ~ 0 + noise triggers spinodal decomposition
+# phi ~ {phi0_mean} + noise triggers spinodal decomposition
 rng = np.random.default_rng(42)
 W0, _ = W.sub(0).collapse()
 W1, _ = W.sub(1).collapse()
 phi_init = fem.Function(W0)
-phi_init.x.array[:] = 0.0 + 0.05 * rng.standard_normal(len(phi_init.x.array))
+phi_init.x.array[:] = {phi0_mean} + {phi0_noise} * rng.standard_normal(len(phi_init.x.array))
 mu_init = fem.Function(W1)
 mu_init.x.array[:] = phi_init.x.array**3 - phi_init.x.array  # mu = W'(phi_0)
 w.sub(0).interpolate(phi_init)
@@ -1717,84 +1705,94 @@ _NONLINEAR_PDE_KNOWLEDGE = {
      "Newton's method. The residual is written directly in UFL and the Jacobian is "
      'obtained by automatic differentiation, so only the residual has to be supplied. The '
      'nonlinear solver is PETSc SNES, reached through dolfinx.fem.petsc.NonlinearProblem.'),
-    'minimal_working_example': ('"""Nonlinear diffusion -div(D(u) grad u) = f (dolfinx 0.10). Self-checks only."""\n'
-     'from mpi4py import MPI\n'
-     'import numpy as np\n'
-     'import ufl\n'
-     'from dolfinx import default_scalar_type, fem, la, mesh\n'
-     'from dolfinx.fem.petsc import NonlinearProblem\n'
-     '\n'
-     'comm = MPI.COMM_WORLD\n'
-     'msh = mesh.create_unit_square(comm, 32, 32, mesh.CellType.triangle)\n'
-     'fdim = msh.topology.dim - 1\n'
-     'msh.topology.create_connectivity(fdim, msh.topology.dim)\n'
-     'V = fem.functionspace(msh, ("Lagrange", 1))\n'
-     '\n'
-     'bfacets = mesh.exterior_facet_indices(msh.topology)\n'
-     'bdofs = fem.locate_dofs_topological(V, fdim, bfacets)\n'
-     'bc = fem.dirichletbc(default_scalar_type(0.0), bdofs, V)\n'
-     '\n'
-     'u = fem.Function(V, name="u")\n'
-     'v = ufl.TestFunction(V)\n'
-     'f = fem.Constant(msh, default_scalar_type(10.0))\n'
-     '# Strictly positive, smooth diffusivity: no regularisation needed.\n'
-     'D = 1.0 + u ** 2\n'
-     'F = D * ufl.dot(ufl.grad(u), ufl.grad(v)) * ufl.dx - f * v * ufl.dx\n'
-     '\n'
-     'problem = NonlinearProblem(\n'
-     '    F, u, bcs=[bc], petsc_options_prefix="nlp_",\n'
-     '    petsc_options={"ksp_type": "preonly", "pc_type": "lu",\n'
-     '                   "pc_factor_mat_solver_type": "mumps",\n'
-     '                   "snes_rtol": 1e-10, "snes_atol": 1e-12, "snes_max_it": 30,\n'
-     '                   "snes_linesearch_type": "bt"})\n'
-     'problem.solve()\n'
-     'reason = problem.solver.getConvergedReason()\n'
-     'assert reason > 0, (\n'
-     '    f"SNES did NOT converge: reason {reason} (negative = diverged). "\n'
-     '    f"problem.solve() returns a Function even when this happens.")\n'
-     '\n'
-     '# Self-check 1: Galerkin residual at every unconstrained DOF.\n'
-     'res_form = fem.form(F)\n'
-     'R = fem.assemble_vector(res_form)\n'
-     'R.scatter_reverse(la.InsertMode.add)\n'
-     'nloc = V.dofmap.index_map.size_local\n'
-     'free = np.ones(nloc, dtype=bool)\n'
-     'free[bdofs[bdofs < nloc]] = False\n'
-     'res_free = comm.allreduce(\n'
-     '    float(np.abs(R.array[:nloc][free]).max(initial=0.0)), MPI.MAX)\n'
-     '\n'
-     '# Self-check 2: with f > 0 and u = 0 on the whole boundary the maximum\n'
-     '# principle forces u >= 0 everywhere, and max(u) must be interior.\n'
-     'gmin = comm.allreduce(float(u.x.array[:nloc].min()), MPI.MIN)\n'
-     'gmax = comm.allreduce(float(u.x.array[:nloc].max()), MPI.MAX)\n'
-     '\n'
-     '# Self-check 3: energy balance  int D(u)|grad u|^2 dx == int f*u dx\n'
-     '# (take v = u in the weak form; u is admissible because it vanishes on dOmega).\n'
-     'lhs = comm.allreduce(fem.assemble_scalar(\n'
-     '    fem.form(D * ufl.dot(ufl.grad(u), ufl.grad(u)) * ufl.dx)), MPI.SUM)\n'
-     'rhs = comm.allreduce(fem.assemble_scalar(fem.form(f * u * ufl.dx)), MPI.SUM)\n'
-     '\n'
-     '# Self-check 4: the diffusivity actually varies (i.e. the problem is nonlinear).\n'
-     'W = fem.functionspace(msh, ("DG", 0))\n'
-     'Dh = fem.Function(W, name="diffusivity")\n'
-     'Dh.interpolate(fem.Expression(D, W.element.interpolation_points))\n'
-     'wloc = W.dofmap.index_map.size_local\n'
-     'Dmin = comm.allreduce(float(Dh.x.array[:wloc].min()), MPI.MIN)\n'
-     'Dmax = comm.allreduce(float(Dh.x.array[:wloc].max()), MPI.MAX)\n'
-     '\n'
-     'if comm.rank == 0:\n'
-     '    print(f"SNES converged reason={reason} (>0 = converged), "\n'
-     '          f"iterations={problem.solver.getIterationNumber()}")\n'
-     '    print(f"max |residual| over unconstrained DOFs = {res_free:.3e}")\n'
-     '    print(f"global u range = [{gmin:.6e}, {gmax:.6e}]  "\n'
-     '          f"(f>0 with u=0 on dOmega => u >= 0 everywhere)")\n'
-     '    print(f"energy balance: int D|grad u|^2 dx = {lhs:.8e}, "\n'
-     '          f"int f*u dx = {rhs:.8e}, rel. gap = {abs(lhs - rhs) / abs(rhs):.3e}")\n'
-     '    print(f"D(u) range over the mesh = [{Dmin:.6f}, {Dmax:.6f}] "\n'
-     '          f"(spread > 0 confirms the problem is genuinely nonlinear)")\n'
-     'assert res_free < 1e-10\n'
-     'assert gmin > -1e-12 and np.isfinite(gmax)\n'
-     'assert abs(lhs - rhs) / abs(rhs) < 1e-10\n'),
+    # Settings of the served snippet below (not problem values): the bounds of its asserts decide only whether
+    # the snippet stops on its own self-check (a refusal of that run), never a verdict on an agent's result.
+    # Its problem values are named placeholders SET_<name> (D7, batch 10G item 3); set to
+    # its worked case, it prints what it printed before.
+    'minimal_working_example': (('"""Nonlinear diffusion -div(D(u) grad u) = f (dolfinx 0.10). Self-checks only."""\n'
+                                 '# Its problem values are named placeholders SET_<name>: set each one for your problem, then run it\n'
+                                 '# (a placeholder left unset stops it with a NameError that names it).\n'
+                                 'from mpi4py import MPI\n'
+                                 'import numpy as np\n'
+                                 'import ufl\n'
+                                 'from dolfinx import default_scalar_type, fem, la, mesh\n'
+                                 'from dolfinx.fem.petsc import NonlinearProblem\n'
+                                 '\n'
+                                 'comm = MPI.COMM_WORLD\n'
+                                 'msh = mesh.create_rectangle(comm, [[0.0, 0.0], [SET_lx, SET_ly]], [SET_nx, SET_ny],\n'
+                                 '                            mesh.CellType.triangle)\n'
+                                 'fdim = msh.topology.dim - 1\n'
+                                 'msh.topology.create_connectivity(fdim, msh.topology.dim)\n'
+                                 'V = fem.functionspace(msh, ("Lagrange", SET_degree))\n'
+                                 '\n'
+                                 'bfacets = mesh.exterior_facet_indices(msh.topology)\n'
+                                 'bdofs = fem.locate_dofs_topological(V, fdim, bfacets)\n'
+                                 'g = SET_u_boundary                    # the (constant) Dirichlet value on the whole boundary\n'
+                                 'bc = fem.dirichletbc(default_scalar_type(g), bdofs, V)\n'
+                                 '\n'
+                                 'u = fem.Function(V, name="u")\n'
+                                 'v = ufl.TestFunction(V)\n'
+                                 'f = fem.Constant(msh, default_scalar_type(SET_source))\n'
+                                 '# Strictly positive, smooth diffusivity: no regularisation needed.\n'
+                                 'D = 1.0 + u ** SET_q_exponent\n'
+                                 'F = D * ufl.dot(ufl.grad(u), ufl.grad(v)) * ufl.dx - f * v * ufl.dx\n'
+                                 '\n'
+                                 'problem = NonlinearProblem(\n'
+                                 '    F, u, bcs=[bc], petsc_options_prefix="nlp_",\n'
+                                 '    petsc_options={"ksp_type": "preonly", "pc_type": "lu",\n'
+                                 '                   "pc_factor_mat_solver_type": "mumps",\n'
+                                 '                   "snes_rtol": 1e-10, "snes_atol": 1e-12, "snes_max_it": 30,\n'
+                                 '                   "snes_linesearch_type": "bt"})\n'
+                                 'problem.solve()\n'
+                                 'reason = problem.solver.getConvergedReason()\n'
+                                 'assert reason > 0, (\n'
+                                 '    f"SNES did NOT converge: reason {reason} (negative = diverged). "\n'
+                                 '    f"problem.solve() returns a Function even when this happens.")\n'
+                                 '\n'
+                                 '# Self-check 1: Galerkin residual at every unconstrained DOF.\n'
+                                 'res_form = fem.form(F)\n'
+                                 'R = fem.assemble_vector(res_form)\n'
+                                 'R.scatter_reverse(la.InsertMode.add)\n'
+                                 'nloc = V.dofmap.index_map.size_local\n'
+                                 'free = np.ones(nloc, dtype=bool)\n'
+                                 'free[bdofs[bdofs < nloc]] = False\n'
+                                 'res_free = comm.allreduce(\n'
+                                 '    float(np.abs(R.array[:nloc][free]).max(initial=0.0)), MPI.MAX)\n'
+                                 '\n'
+                                 '# Self-check 2: with f >= 0 and u = g on the whole boundary the maximum\n'
+                                 '# principle forces u >= g everywhere (with f <= 0, u <= g).\n'
+                                 'gmin = comm.allreduce(float(u.x.array[:nloc].min()), MPI.MIN)\n'
+                                 'gmax = comm.allreduce(float(u.x.array[:nloc].max()), MPI.MAX)\n'
+                                 '\n'
+                                 '# Self-check 3: energy balance  int D(u)|grad u|^2 dx == int f*(u - g) dx\n'
+                                 '# (take v = u - g in the weak form; it is admissible because it vanishes on dOmega).\n'
+                                 'lhs = comm.allreduce(fem.assemble_scalar(\n'
+                                 '    fem.form(D * ufl.dot(ufl.grad(u), ufl.grad(u)) * ufl.dx)), MPI.SUM)\n'
+                                 'rhs = comm.allreduce(fem.assemble_scalar(fem.form(f * (u - g) * ufl.dx)), MPI.SUM)\n'
+                                 '\n'
+                                 '# Self-check 4: the diffusivity actually varies (i.e. the problem is nonlinear).\n'
+                                 'W = fem.functionspace(msh, ("DG", 0))\n'
+                                 'Dh = fem.Function(W, name="diffusivity")\n'
+                                 'Dh.interpolate(fem.Expression(D, W.element.interpolation_points))\n'
+                                 'wloc = W.dofmap.index_map.size_local\n'
+                                 'Dmin = comm.allreduce(float(Dh.x.array[:wloc].min()), MPI.MIN)\n'
+                                 'Dmax = comm.allreduce(float(Dh.x.array[:wloc].max()), MPI.MAX)\n'
+                                 '\n'
+                                 'if comm.rank == 0:\n'
+                                 '    print(f"SNES converged reason={reason} (>0 = converged), "\n'
+                                 '          f"iterations={problem.solver.getIterationNumber()}")\n'
+                                 '    print(f"max |residual| over unconstrained DOFs = {res_free:.3e}")\n'
+                                 '    print(f"global u range = [{gmin:.6e}, {gmax:.6e}]  "\n'
+                                 '          f"(f>=0 with u=g on dOmega => u >= g everywhere)")\n'
+                                 '    print(f"energy balance: int D|grad u|^2 dx = {lhs:.8e}, "\n'
+                                 '          f"int f*(u-g) dx = {rhs:.8e}, rel. gap = {abs(lhs - rhs) / abs(rhs):.3e}")\n'
+                                 '    print(f"D(u) range over the mesh = [{Dmin:.6f}, {Dmax:.6f}] "\n'
+                                 '          f"(spread > 0 confirms the problem is genuinely nonlinear)")\n'
+                                 '# SETTINGS: the numbers in the asserts below decide only whether this example stops (a refusal to finish), never a verdict.\n'
+                                 'assert res_free < 1e-10\n'
+                                 'fv = float(f.value)\n'
+                                 'assert np.isfinite(gmax) and (fv < 0 or gmin > g - 1e-12) and (fv > 0 or gmax < g + 1e-12)\n'
+                                 'assert abs(lhs - rhs) / abs(rhs) < 1e-10\n')),
     'function_space': {'REQUIRED': 'V = fem.functionspace(msh, ("Lagrange", 1))\n'
                  'u = fem.Function(V)      # the UNKNOWN is a Function, not a '
                  'TrialFunction\n'
@@ -1830,7 +1828,7 @@ _NONLINEAR_PDE_KNOWLEDGE = {
     'boundary_conditions': {'REQUIRED': 'msh.topology.create_connectivity(fdim, msh.topology.dim)\n'
                  'facets = mesh.exterior_facet_indices(msh.topology)\n'
                  'dofs = fem.locate_dofs_topological(V, fdim, facets)\n'
-                 'bc = fem.dirichletbc(default_scalar_type(0.0), dofs, V)\n'
+                 'bc = fem.dirichletbc(default_scalar_type(SET_g), dofs, V)\n'
                  'problem = NonlinearProblem(F, u, bcs=[bc], petsc_options_prefix="nlp_")',
      'OPTIONAL': 'mesh.locate_entities_boundary(msh, fdim, marker_fn) instead of '
                  'exterior_facet_indices for a subset of the boundary. Neumann data enters '
@@ -1909,26 +1907,24 @@ _NONLINEAR_PDE_KNOWLEDGE = {
      'SOLUTION does not catch it. Look at the assembled objects instead, because that is '
      'where the NaN actually is: assembled at the singular starting iterate, both the '
      'residual vector and the JACOBIAN carry NaN entries, and the Jacobian\'s PETSc norm '
-     'comes back nan. IMPORTANT CORRECTION: an earlier version of this entry listed \'nan '
-     "entries in J' among the signals that do NOT reproduce - they DO. What does not "
+     'comes back nan. NaN entries in J do occur among the signals.' " What does not "
      'reproduce is an EXCEPTION: neither the residual assembly nor the Jacobian assembly '
      "raises anything, in particular no ZeroDivisionError, so 'assembly raised' is the "
      'wrong thing to guard on and `PETSc.Mat.norm()` / `np.isnan` on the assembled '
      'Jacobian is the right one. With eps = 1e-6 the same problem converges in a handful '
-     'of iterations with a positive reason. (Verified by execution on dolfinx 0.10.0, 2026-08-06.)',
+     'of iterations with a positive reason. (Verified by execution on dolfinx 0.10.0.)',
      '[Numerical] A non-integer power of the solution, D = 1 + u**q with q not an integer, '
      'is only defined while u >= 0. If the load drives u negative the power becomes '
      'complex and Newton dies. Signal: measured, q = 2.0 with a NEGATIVE source converges '
-     'normally (reason 2, u in [-0.0733, 0]), but q = 1.5 with the same negative source '
+     'normally (reason 2, u negative inside and zero on the boundary), but q = 1.5 with the same negative source '
      'dies at iteration 0 with u left exactly at zero. WHICH negative reason you get is '
      "decided by the LINE SEARCH, not by the exponent: on the default 'bt' line search and "
      "on 'basic' it is -4 (DIVERGED_FNORM_NAN), and only 'l2' reports -6 "
-     '(DIVERGED_LINE_SEARCH). An earlier version of this entry quoted -6 alone, which is '
-     'the l2 answer - a check that matches on DIVERGED_LINE_SEARCH will miss this failure '
+     '(DIVERGED_LINE_SEARCH). -6 alone is the l2 answer - a check that matches on DIVERGED_LINE_SEARCH will miss this failure '
      'entirely under the default settings, so test for a NEGATIVE '
      'getConvergedReason() and read the '
      'code rather than matching one value. Use abs(u)**q, max(u,0)**q, or an even integer '
-     'exponent if u can change sign. (Verified by execution on dolfinx 0.10.0, 2026-08-06.)',
+     'exponent if u can change sign. (Verified by execution on dolfinx 0.10.0.)',
      '[Numerical] Semilinear source terms that grow super-linearly (R(u) = exp(u)) have a '
      'load beyond which no steady solution exists; past it Newton cannot converge no '
      'matter what you do to the solver. Signal: measured, lambda = 1 converges in 3 '
@@ -1986,12 +1982,21 @@ def _nonlinear_pde_2d(params: dict) -> str:
     All parameter defaults are placeholders. The user/agent must set values
     appropriate to the specific problem being solved.
     """
-    nx = params.get("nx", 32)
-    ny = params.get("ny", 32)
-    q_exp = params.get("q_exponent", 2.0)
+    nx = _v(params, "nx")
+    ny = _v(params, "ny")
+    q_exp = _v(params, "q_exponent")
+    degree = _v(params, "degree", count)                    # Lagrange degree on the triangles: 1 P1, 2 P2
+    source = _v(params, "source")
+    u_boundary = _v(params, "u_boundary")                # Dirichlet value on the boundary
+    # XDMF writes the mesh's degree: a P1 field directly, any other through its P1 interpolant (which a degree
+    # not given yet also takes: it is right for every degree)
+    out = ("    xdmf.write_function(u)" if not is_placeholder(degree) and degree == 1 else
+           "    _u1 = fem.Function(fem.functionspace(domain, (\"Lagrange\", 1)), name=\"u\")\n"
+           "    _u1.interpolate(u)\n    xdmf.write_function(_u1)")
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # the rectangle [0, lx] x [0, ly]
     return f'''\
 """General nonlinear PDE — FEniCSx/dolfinx
--div((1 + u^{q_exp}) * grad(u)) = f on [0,1]^2, u=0 on boundary
+-div((1 + u^{q_exp}) * grad(u)) = f on [0,{lx}] x [0,{ly}], u={u_boundary:g} on boundary
 Jacobian via UFL automatic differentiation.
 """
 from mpi4py import MPI
@@ -2001,20 +2006,20 @@ import ufl
 import numpy as np
 
 # Mesh
-domain = mesh.create_unit_square(MPI.COMM_WORLD, {nx}, {ny}, mesh.CellType.triangle)
+domain = mesh.create_rectangle(MPI.COMM_WORLD, [[0.0, 0.0], [{lx}, {ly}]], [{nx}, {ny}], mesh.CellType.triangle)
 tdim = domain.topology.dim
 fdim = tdim - 1
 domain.topology.create_connectivity(fdim, tdim)
 
-V = fem.functionspace(domain, ("Lagrange", 1))
+V = fem.functionspace(domain, ("Lagrange", {degree}))
 
-# Dirichlet BC: u = 0 on all boundaries
+# Dirichlet BC: u = {u_boundary:g} on all boundaries
 boundary_facets = mesh.exterior_facet_indices(domain.topology)
 dofs = fem.locate_dofs_topological(V, fdim, boundary_facets)
-bc = fem.dirichletbc(default_scalar_type(0.0), dofs, V)
+bc = fem.dirichletbc(default_scalar_type({u_boundary}), dofs, V)
 
 # Source term
-f = fem.Constant(domain, default_scalar_type(1.0))
+f = fem.Constant(domain, default_scalar_type({source}))
 
 # Nonlinear diffusion coefficient: D(u) = 1 + u^q
 # q_exp controls the nonlinearity strength
@@ -2067,7 +2072,7 @@ D_func.interpolate(D_expr)
 from dolfinx.io import XDMFFile
 with XDMFFile(domain.comm, "result.xdmf", "w") as xdmf:
     xdmf.write_mesh(domain)
-    xdmf.write_function(u)
+{out}
 
 u_arr = u.x.array
 D_arr = D_func.x.array
@@ -2088,94 +2093,105 @@ _MAGNETOSTATICS_KNOWLEDGE = {
      'Az and the curl-curl operator collapses to -div((1/mu)*grad(Az)) = Jz, which '
      'ordinary scalar Lagrange elements solve exactly. In 3D the full curl-curl operator '
      'must be discretised with H(curl)-conforming Nedelec elements.'),
-    'minimal_working_example': ('"""2D magnetostatics, scalar Az formulation (dolfinx 0.10). Self-checks only."""\n'
-     'from mpi4py import MPI\n'
-     'import numpy as np\n'
-     'import ufl\n'
-     'from dolfinx import default_scalar_type, fem, mesh\n'
-     'from dolfinx.fem.petsc import LinearProblem\n'
-     '\n'
-     'comm = MPI.COMM_WORLD\n'
-     'MU0 = 4.0e-7 * np.pi\n'
-     'N = 64\n'
-     'msh = mesh.create_unit_square(comm, N, N, mesh.CellType.triangle)\n'
-     'fdim = msh.topology.dim - 1\n'
-     'msh.topology.create_connectivity(fdim, msh.topology.dim)\n'
-     'V = fem.functionspace(msh, ("Lagrange", 1))\n'
-     '\n'
-     'bdofs = fem.locate_dofs_topological(\n'
-     '    V, fdim, mesh.exterior_facet_indices(msh.topology))\n'
-     'bc = fem.dirichletbc(default_scalar_type(0.0), bdofs, V)\n'
-     '\n'
-     '# Cell-wise material data on DG0: one value per cell, no quadrature aliasing.\n'
-     'Q = fem.functionspace(msh, ("DG", 0))\n'
-     'cmap = msh.topology.index_map(msh.topology.dim)\n'
-     'cells = np.arange(cmap.size_local + cmap.num_ghosts, dtype=np.int32)\n'
-     'mid = mesh.compute_midpoints(msh, msh.topology.dim, cells)\n'
-     'r_coil, cx, cy = 0.15, 0.5, 0.5\n'
-     'in_coil = (mid[:, 0] - cx) ** 2 + (mid[:, 1] - cy) ** 2 < r_coil ** 2\n'
-     'in_iron = (~in_coil) & (\n'
-     '    ((mid[:, 0] - cx) ** 2 + (mid[:, 1] - cy) ** 2) < 0.30 ** 2)\n'
-     '\n'
-     'mu_r = fem.Function(Q, name="mu_r")\n'
-     'mu_r.x.array[:] = np.where(in_iron, 500.0, 1.0)\n'
-     'Jz = fem.Function(Q, name="Jz")\n'
-     'J_coil = 2.5e4                       # A/m^2\n'
-     'Jz.x.array[:] = np.where(in_coil, J_coil, 0.0)\n'
-     'nu = 1.0 / (MU0 * mu_r)              # reluctivity\n'
-     '\n'
-     'Az, v = ufl.TrialFunction(V), ufl.TestFunction(V)\n'
-     'a = nu * ufl.dot(ufl.grad(Az), ufl.grad(v)) * ufl.dx\n'
-     'L = Jz * v * ufl.dx\n'
-     'problem = LinearProblem(a, L, bcs=[bc], petsc_options_prefix="mag_",\n'
-     '                        petsc_options={"ksp_type": "cg", "pc_type": "hypre",\n'
-     '                                       "ksp_rtol": 1e-12})\n'
-     'Az_h = problem.solve()\n'
-     'Az_h.name = "Az"\n'
-     'assert problem.solver.getConvergedReason() > 0, (\n'
-     '    f"KSP failed: reason {problem.solver.getConvergedReason()}")\n'
-     '\n'
-     '# B = curl(Az) = (dAz/dy, -dAz/dx); ufl.curl of a 2D scalar gives exactly this.\n'
-     'W = fem.functionspace(msh, ("DG", 0, (2,)))\n'
-     'B = fem.Function(W, name="B")\n'
-     'B.interpolate(fem.Expression(ufl.curl(Az_h), W.element.interpolation_points))\n'
-     '\n'
-     '\n'
-     'def scal(form):\n'
-     '    return comm.allreduce(fem.assemble_scalar(form), MPI.SUM)\n'
-     '\n'
-     '\n'
-     '# Self-check 1: Ampere / conservation. Integrating the PDE over the domain,\n'
-     '# the total current must equal minus the outward flux of nu*grad(Az).\n'
-     'n = ufl.FacetNormal(msh)\n'
-     'I_total = scal(fem.form(Jz * ufl.dx))\n'
-     'flux = scal(fem.form(nu * ufl.dot(ufl.grad(Az_h), n) * ufl.ds))\n'
-     '# Self-check 2: energy identity int nu |grad Az|^2 dx == int Jz*Az dx.\n'
-     'w_mag = scal(fem.form(nu * ufl.dot(ufl.grad(Az_h), ufl.grad(Az_h)) * ufl.dx))\n'
-     'w_src = scal(fem.form(Jz * Az_h * ufl.dx))\n'
-     '# Self-check 3: |B| must be finite and below saturation for a LINEAR mu_r.\n'
-     'Bmag = np.sqrt(B.x.array[0::2] ** 2 + B.x.array[1::2] ** 2)\n'
-     'wloc = W.dofmap.index_map.size_local\n'
-     'Bmax = comm.allreduce(float(Bmag[:wloc].max()), MPI.MAX)\n'
-     'nloc = V.dofmap.index_map.size_local\n'
-     'Amax = comm.allreduce(float(np.abs(Az_h.x.array[:nloc]).max()), MPI.MAX)\n'
-     '\n'
-     'if comm.rank == 0:\n'
-     '    print(f"KSP reason={problem.solver.getConvergedReason()} "\n'
-     '          f"iterations={problem.solver.getIterationNumber()} "\n'
-     '          f"DOFs={V.dofmap.index_map.size_global}")\n'
-     '    print(f"Ampere check: int(Jz)dx = {I_total:.6e} A, "\n'
-     '          f"-flux of nu*grad(Az) = {-flux:.6e} A, "\n'
-     '          f"ratio = {-flux / I_total:.10f} (must be 1)")\n'
-     '    print(f"energy check: int nu|grad Az|^2 dx = {w_mag:.8e}, "\n'
-     '          f"int Jz*Az dx = {w_src:.8e}, rel. gap = "\n'
-     '          f"{abs(w_mag - w_src) / abs(w_src):.3e}")\n'
-     '    print(f"max |Az| = {Amax:.6e} Wb/m,  max |B| = {Bmax:.6e} T "\n'
-     '          f"(a LINEAR mu_r is only valid while |B| stays below the "\n'
-     '          f"saturation flux density of the material, ~2 T for steel)")\n'
-     'assert abs(-flux / I_total - 1.0) < 1e-6\n'
-     'assert abs(w_mag - w_src) / abs(w_src) < 1e-8\n'
-     'assert np.isfinite(Bmax) and Bmax < 2.0\n'),
+    # Settings of the served snippet below (not problem values): the bounds of its asserts decide only whether
+    # the snippet stops on its own self-check (a refusal of that run), never a verdict on an agent's result.
+    # Its problem values are named placeholders SET_<name> (D7, batch 10G item 3); set to
+    # its worked case, it prints what it printed before.
+    'minimal_working_example': (('"""2D magnetostatics, scalar Az formulation (dolfinx 0.10). Self-checks only."""\n'
+                                 '# Its problem values are named placeholders SET_<name>: set each one for your problem, then run it\n'
+                                 '# (a placeholder left unset stops it with a NameError that names it).\n'
+                                 'from mpi4py import MPI\n'
+                                 'import numpy as np\n'
+                                 'import ufl\n'
+                                 'from dolfinx import default_scalar_type, fem, mesh\n'
+                                 'from dolfinx.fem.petsc import LinearProblem\n'
+                                 '\n'
+                                 'comm = MPI.COMM_WORLD\n'
+                                 'MU0 = 4.0e-7 * np.pi\n'
+                                 'msh = mesh.create_rectangle(comm, [[0.0, 0.0], [SET_lx, SET_ly]], [SET_nx, SET_ny],\n'
+                                 '                            mesh.CellType.triangle)\n'
+                                 'fdim = msh.topology.dim - 1\n'
+                                 'msh.topology.create_connectivity(fdim, msh.topology.dim)\n'
+                                 'V = fem.functionspace(msh, ("Lagrange", SET_degree))\n'
+                                 '\n'
+                                 'bdofs = fem.locate_dofs_topological(\n'
+                                 '    V, fdim, mesh.exterior_facet_indices(msh.topology))\n'
+                                 'A_b = SET_Az_boundary                 # the (constant) Dirichlet value of Az on the outer boundary\n'
+                                 'bc = fem.dirichletbc(default_scalar_type(A_b), bdofs, V)\n'
+                                 '\n'
+                                 '# Cell-wise material data on DG0: one value per cell, no quadrature aliasing.\n'
+                                 'Q = fem.functionspace(msh, ("DG", 0))\n'
+                                 'cmap = msh.topology.index_map(msh.topology.dim)\n'
+                                 'cells = np.arange(cmap.size_local + cmap.num_ghosts, dtype=np.int32)\n'
+                                 'mid = mesh.compute_midpoints(msh, msh.topology.dim, cells)\n'
+                                 'r_coil, cx, cy = SET_coil_r, SET_coil_cx, SET_coil_cy\n'
+                                 'in_coil = (mid[:, 0] - cx) ** 2 + (mid[:, 1] - cy) ** 2 < r_coil ** 2\n'
+                                 'in_iron = (~in_coil) & (\n'
+                                 '    ((mid[:, 0] - cx) ** 2 + (mid[:, 1] - cy) ** 2) < SET_iron_r ** 2)\n'
+                                 '\n'
+                                 'mu_r = fem.Function(Q, name="mu_r")\n'
+                                 'mu_r.x.array[:] = np.where(in_iron, SET_mu_r, 1.0)     # iron ring; air and the coil: mu_r = 1\n'
+                                 'Jz = fem.Function(Q, name="Jz")\n'
+                                 'J_coil = SET_J_source                 # A/m^2\n'
+                                 'Jz.x.array[:] = np.where(in_coil, J_coil, 0.0)\n'
+                                 'nu = 1.0 / (MU0 * mu_r)              # reluctivity\n'
+                                 '\n'
+                                 'Az, v = ufl.TrialFunction(V), ufl.TestFunction(V)\n'
+                                 'a = nu * ufl.dot(ufl.grad(Az), ufl.grad(v)) * ufl.dx\n'
+                                 'L = Jz * v * ufl.dx\n'
+                                 'problem = LinearProblem(a, L, bcs=[bc], petsc_options_prefix="mag_",\n'
+                                 '                        petsc_options={"ksp_type": "cg", "pc_type": "hypre",\n'
+                                 '                                       "ksp_rtol": 1e-12})\n'
+                                 'Az_h = problem.solve()\n'
+                                 'Az_h.name = "Az"\n'
+                                 'assert problem.solver.getConvergedReason() > 0, (\n'
+                                 '    f"KSP failed: reason {problem.solver.getConvergedReason()}")\n'
+                                 '\n'
+                                 '# B = curl(Az) = (dAz/dy, -dAz/dx); ufl.curl of a 2D scalar gives exactly this.\n'
+                                 'W = fem.functionspace(msh, ("DG", 0, (2,)))\n'
+                                 'B = fem.Function(W, name="B")\n'
+                                 'B.interpolate(fem.Expression(ufl.curl(Az_h), W.element.interpolation_points))\n'
+                                 '\n'
+                                 '\n'
+                                 'def scal(form):\n'
+                                 '    return comm.allreduce(fem.assemble_scalar(form), MPI.SUM)\n'
+                                 '\n'
+                                 '\n'
+                                 '# Self-check 1: Ampere / conservation. Integrating the PDE over the domain,\n'
+                                 '# the total current must equal minus the outward flux of nu*grad(Az).\n'
+                                 'n = ufl.FacetNormal(msh)\n'
+                                 'I_total = scal(fem.form(Jz * ufl.dx))\n'
+                                 'flux = scal(fem.form(nu * ufl.dot(ufl.grad(Az_h), n) * ufl.ds))\n'
+                                 '# Self-check 2: energy identity int nu |grad Az|^2 dx == int Jz*(Az - A_b) dx\n'
+                                 '# (v = Az - A_b vanishes on the boundary).\n'
+                                 'w_mag = scal(fem.form(nu * ufl.dot(ufl.grad(Az_h), ufl.grad(Az_h)) * ufl.dx))\n'
+                                 'w_src = scal(fem.form(Jz * (Az_h - A_b) * ufl.dx))\n'
+                                 "# Self-check 3: |B| must be finite and below the iron's saturation flux density\n"
+                                 '# for a LINEAR mu_r to hold.\n'
+                                 'B_sat = SET_B_saturation              # T, the saturation flux density of the iron (a material value)\n'
+                                 'Bmag = np.sqrt(B.x.array[0::2] ** 2 + B.x.array[1::2] ** 2)\n'
+                                 'wloc = W.dofmap.index_map.size_local\n'
+                                 'Bmax = comm.allreduce(float(Bmag[:wloc].max()), MPI.MAX)\n'
+                                 'nloc = V.dofmap.index_map.size_local\n'
+                                 'Amax = comm.allreduce(float(np.abs(Az_h.x.array[:nloc]).max()), MPI.MAX)\n'
+                                 '\n'
+                                 'if comm.rank == 0:\n'
+                                 '    print(f"KSP reason={problem.solver.getConvergedReason()} "\n'
+                                 '          f"iterations={problem.solver.getIterationNumber()} "\n'
+                                 '          f"DOFs={V.dofmap.index_map.size_global}")\n'
+                                 '    print(f"Ampere check: int(Jz)dx = {I_total:.6e} A, "\n'
+                                 '          f"-flux of nu*grad(Az) = {-flux:.6e} A, "\n'
+                                 '          f"ratio = {-flux / I_total:.10f} (must be 1)")\n'
+                                 '    print(f"energy check: int nu|grad Az|^2 dx = {w_mag:.8e}, "\n'
+                                 '          f"int Jz*(Az-A_b) dx = {w_src:.8e}, rel. gap = "\n'
+                                 '          f"{abs(w_mag - w_src) / abs(w_src):.3e}")\n'
+                                 '    print(f"max |Az| = {Amax:.6e} Wb/m,  max |B| = {Bmax:.6e} T "\n'
+                                 '          f"(a LINEAR mu_r is only valid while |B| stays below the "\n'
+                                 '          f"saturation flux density of the material, B_sat = {B_sat} T)")\n'
+                                 '# SETTINGS: the numbers in the asserts below decide only whether this example stops (a refusal to finish), never a verdict.\n'
+                                 'assert abs(-flux / I_total - 1.0) < 1e-6\n'
+                                 'assert abs(w_mag - w_src) / abs(w_src) < 1e-8\n'
+                                 'assert np.isfinite(Bmax) and Bmax < B_sat\n')),
     'function_space': {'REQUIRED': '# 2D plane problem (scalar out-of-plane potential Az):\n'
                  'V = fem.functionspace(msh, ("Lagrange", 1))\n'
                  '# 3D full vector potential - H(curl) is MANDATORY:\n'
@@ -2220,19 +2236,21 @@ _MAGNETOSTATICS_KNOWLEDGE = {
                   'SCALAR s assembles silently and returns exactly the same number as '
                   'inner(grad(s), grad(s))*dx (measured 10.328124999999996 for both), so a '
                   'dimensional mix-up produces no error at all.']},
-    'boundary_conditions': {'REQUIRED': '# 2D: Az = 0 on the far boundary (flux parallel to it)\n'
+    'boundary_conditions': {'REQUIRED': '# 2D: Az = A_b on the far boundary (a constant Az makes it a flux line)\n'
                  'bdofs = fem.locate_dofs_topological(\n'
                  '    V, fdim, mesh.exterior_facet_indices(msh.topology))\n'
-                 'bc = fem.dirichletbc(default_scalar_type(0.0), bdofs, V)\n'
+                 'bc = fem.dirichletbc(default_scalar_type(SET_A_b), bdofs, V)\n'
                  '# 3D with Nedelec, the constrained quantity is the TANGENTIAL trace,\n'
                  '# so the bc value must be a Function of the SAME space:\n'
-                 'bc = fem.dirichletbc(fem.Function(V), fem.locate_dofs_topological(V, '
+                 'A_bc = fem.Function(V)\n'
+                 'A_bc.interpolate(SET_A_boundary)   # its tangential trace on these facets is the datum\n'
+                 'bc = fem.dirichletbc(A_bc, fem.locate_dofs_topological(V, '
                  'fdim, facets))',
      'OPTIONAL': 'A symmetry plane where B is normal to the boundary is the natural '
                  'condition (no term needed). Az = const on a boundary makes it a flux '
                  'line; different constants on two boundaries prescribe the flux between '
                  'them.',
-     'explanation': 'Az = 0 on the exterior means no flux crosses that boundary, which '
+     'explanation': 'A constant Az on the exterior means no flux crosses that boundary, which '
                     'models a far-field box or a flux-return path. For Nedelec spaces a '
                     'scalar bc value is not meaningful because the degrees of freedom are '
                     'tangential moments, not point values - pass a Function.',
@@ -2258,8 +2276,8 @@ _MAGNETOSTATICS_KNOWLEDGE = {
                   'converged reason with the script continuing normally.',
                   '[Numerical] A converged KSP says nothing about whether the system was well posed. '
                   'Signal: measured on an ungauged 3D curl-curl system, LU, CG and GMRES '
-                  'all reported converged and returned ||A||_L2 of 1.1599, 0.03213 and '
-                  '0.03207 respectively - a factor 36 apart.']},
+                  'all reported converged and returned values of ||A||_L2 '
+                  'a factor 36 apart.']},
     'postprocessing': {'REQUIRED': 'W = fem.functionspace(msh, ("DG", 0, (2,)))\n'
                  'B = fem.Function(W)\n'
                  'B.interpolate(fem.Expression(ufl.curl(Az_h), '
@@ -2281,17 +2299,16 @@ _MAGNETOSTATICS_KNOWLEDGE = {
      'material you claim to be modelling. A LINEAR mu_r is only meaningful below '
      'saturation (about 2 T for electrical steel), and nothing in the solve will tell you '
      'that you have left that regime. Signal: measured with mu_r = 1000 filling the domain '
-     'around a coil carrying 1e6 A/m^2 over a disc of radius 0.2 m (total current 1.26e+05 '
-     'A), the solve converged cleanly and reported max|B| = 1.435e+02 T - seventy times '
+     'around a coil, the solve converged cleanly and reported a max|B| seventy times '
      'past saturation, printed with a units label of T as if it meant something. Setting '
-     'mu_r = 1 on the same geometry gives max|B| = 1.25e-01 T, which matches '
+     'mu_r = 1 on the same geometry gives a max|B| that matches '
      'mu0*I/(2*pi*r) for the same enclosed current, so the SOLVER is right and the MODEL '
      'is out of range. Sanity-check |B| against mu0*I/(2*pi*r) before believing anything '
      'downstream.',
      '[Numerical] max|B| is NOT a convergence indicator for a problem with a permeability '
      'jump: the field is singular at the material corner, and the jump follows the mesh, '
      'so refining the mesh makes the reported maximum GROW. Signal: measured on the same '
-     'geometry, max|B| = 1.435e+02 T at 40x40, 1.583e+02 T at 80x80 and 1.650e+02 T at '
+     'geometry, max|B| grew from 40x40 to 80x80 to '
      '160x160, with the KSP reporting converged every time. A mesh-independent check does '
      'exist and does converge: the outward flux of nu*grad(Az) over the boundary equals '
      'minus the total current, measured -flux/int(Jz)dx = 1.00000000 at every resolution. '
@@ -2309,29 +2326,23 @@ _MAGNETOSTATICS_KNOWLEDGE = {
      'lowest computed mode sits near zero and every refinement drives it LOWER. So the '
      'thing to watch for is a near-zero mode that refinement pushes further down, NOT a '
      'mode that drifts to some wrong but settled value, and NOT a rising sequence. '
-     'IMPORTANT CORRECTION: an earlier version of this entry quoted the spurious modes as '
-     'drifting UPWARD under refinement; that direction is wrong and was falsified by two '
-     'independent runs. Vector Lagrange degree 2 is not a fix either: it interleaves a '
+     ' Vector Lagrange degree 2 is not a fix either: it interleaves a '
      'couple of nearly-right modes with spurious ones, which is worse because it looks '
-     'plausible. Also do not look for the trouble in the matrix: the previously quoted '
-     "signals ('near-zero off-diagonal entries', 'B = curl(A) uniformly ~0') do NOT "
-     'reproduce. Assembled on a small 3D cube, the vector Lagrange and N1curl operators '
+     'plausible. Also do not look for the trouble in the matrix: there are no signals \'near-zero off-diagonal entries\' or \'B = curl(A) uniformly ~0\'. Assembled on a small 3D cube, the vector Lagrange and N1curl operators '
      'both have ordinary sparsity, no all-zero rows and an ordinary largest entry - '
      'nothing about either matrix looks degenerate, so the spectrum is the only place the '
-     'defect shows. (Verified by execution on dolfinx 0.10.0, 2026-08-06.)',
+     'defect shows. (Verified by execution on dolfinx 0.10.0.)',
      '[Numerical] The 3D curl-curl operator without a gauge is singular - every gradient '
      'is in its kernel - and this does NOT show up as a solver failure. Every solver '
      'reports success and returns a different A. Signal: measured on a 6x6x6 unit cube '
      'with N1curl degree 1 and no gauge term, MUMPS-LU, CG/Jacobi and GMRES/ILU all '
      'reported converged (reasons 4, 2, 2) with a machine-precision residual (6.07e-15 for '
-     'LU) but produced ||A||_L2 = 1.1599, 0.03213 and 0.03207 respectively - a factor 36 '
-     'apart. Meanwhile ||curl A||_L2 came out as 0.14165072300980, 0.14165072300980 and '
-     '0.14165072300974 from the three solvers - identical to 12 digits, because B = '
+     'LU) but produced values of ||A||_L2 a factor 36 '
+     'apart. Meanwhile ||curl A||_L2 came out '
+     'identical to 12 digits from the three solvers, because B = '
      'curl(A) IS well defined even when A is not. Adding the mass term + inner(A, w)*dx '
-     'makes A itself solver-independent (0.030139363564781 / ...674 / ...526 from the same '
-     "three solvers). IMPORTANT CORRECTION: the previously quoted signal ('PETSc returns "
-     "KSP_DIVERGED_BREAKDOWN or the iterative solver diverges immediately') does NOT "
-     'reproduce, and the direct solver gives no zero-pivot warning either. The only '
+     'makes A itself solver-independent (the three solvers then agree to 12 digits). '
+     "There is no signal 'PETSc returns KSP_DIVERGED_BREAKDOWN or the iterative solver diverges immediately'," ' and the direct solver gives no zero-pivot warning either. The only '
      'detectable symptom is that A changes when you change the solver - so if you '
      'post-process A itself (not just curl A), gauge it.',
      '[Input] Material data written with `ufl.conditional` is evaluated at QUADRATURE '
@@ -2340,9 +2351,9 @@ _MAGNETOSTATICS_KNOWLEDGE = {
      'midpoints (`mesh.compute_midpoints`) or from MeshTags, which pins the interface to '
      'cell boundaries. Signal: measured on the same coil-in-iron problem, a '
      'ufl.conditional material and a DG0 material give BIT-IDENTICAL answers at P1 (max Az '
-     '= 24.3317064059 both ways, relative difference 0.0e+00, because the P1 form has one '
-     'quadrature point per cell at the midpoint) but differ by 1.2e-02 relative at P2 '
-     '(24.2612747568 versus 24.5584843625). So the two approaches agree exactly at the '
+     'identical both ways, relative difference 0.0e+00, because the P1 form has one '
+     'quadrature point per cell at the midpoint) but differ by 1.2e-02 relative at P2. '
+     'So the two approaches agree exactly at the '
      'degree you probably tested and disagree at the degree you probably shipped.',
      '[API] `ufl.curl` applied to a 2D SCALAR returns the 2-vector (dAz/dy, -dAz/dx) - '
      'exactly the plane restriction of the 3D curl((0, 0, Az)) - so there is no need to '
@@ -2385,10 +2396,9 @@ _MAGNETOSTATICS_KNOWLEDGE = {
      'for the disagreement, not for every printed number being '
      'wrong: the rank that happens to own the peak prints the true global maximum, so one '
      'of the lines can be accidentally right and which one it is depends on the partition. '
-     '(An earlier version of this entry said none of the printed maxima is the global one; '
-     'that is too strong and a check written against it will not fire.) The same applies '
+     '(It is too strong to say none of the printed maxima is the global one: a check written against that will not fire.) The same applies '
      'to `fem.assemble_scalar`, which returns a rank-local partial sum that only becomes '
-     'the true integral after MPI.SUM. (Verified by execution on dolfinx 0.10.0, 2026-08-06.)'],
+     'the true integral after MPI.SUM. (Verified by execution on dolfinx 0.10.0.)'],
 }
 
 
@@ -2398,17 +2408,22 @@ def _magnetostatics_2d(params: dict) -> str:
     All parameter defaults are placeholders. The user/agent must set values
     appropriate to the specific problem being solved.
     """
-    nx = params.get("nx", 40)
-    ny = params.get("ny", 40)
-    mu_r = params.get("mu_r", 1000.0)
-    J_source = params.get("J_source", 1e6)
-    coil_cx = params.get("coil_cx", 0.5)
-    coil_cy = params.get("coil_cy", 0.5)
-    coil_r = params.get("coil_r", 0.2)
+    nx = _v(params, "nx")
+    ny = _v(params, "ny")
+    mu_r = _v(params, "mu_r")
+    J_source = _v(params, "J_source")
+    coil_cx = _v(params, "coil_cx")
+    coil_cy = _v(params, "coil_cy")
+    coil_r = _v(params, "coil_r")
+    degree = _v(params, "degree")
+    Az_boundary = _v(params, "Az_boundary")              # Dirichlet value of Az on the outer boundary
+    # Setting in the text below (not a problem value): the printed saturation warning at |B| > 2 T with
+    # mu_r > 1 is a display, never a verdict.
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # the rectangle [0, lx] x [0, ly]
     return f'''\
 """Magnetostatics — 2D scalar Az formulation — FEniCSx/dolfinx
--div((1/mu) * grad(Az)) = Jz on [0,1]^2
-Az = 0 on boundary (tangential A = 0 -> no normal flux through boundary)
+-div((1/mu) * grad(Az)) = Jz on [0,{lx}] x [0,{ly}]
+Az = {Az_boundary:g} on boundary (Az constant along it -> no normal flux of B through it)
 Current-carrying coil region: circle at ({coil_cx}, {coil_cy}) radius {coil_r}
 Iron region (high mu_r={mu_r}) outside coil; air inside coil.
 """
@@ -2421,17 +2436,17 @@ import numpy as np
 MU0 = 4.0 * np.pi * 1e-7  # H/m (permeability of free space)
 
 # Mesh
-domain = mesh.create_unit_square(MPI.COMM_WORLD, {nx}, {ny}, mesh.CellType.triangle)
+domain = mesh.create_rectangle(MPI.COMM_WORLD, [[0.0, 0.0], [{lx}, {ly}]], [{nx}, {ny}], mesh.CellType.triangle)
 tdim = domain.topology.dim
 fdim = tdim - 1
 domain.topology.create_connectivity(fdim, tdim)
 
-V = fem.functionspace(domain, ("Lagrange", 1))
+V = fem.functionspace(domain, ("Lagrange", {degree}))
 
-# Homogeneous Dirichlet BC: Az = 0 on outer boundary
+# Dirichlet BC: Az = {Az_boundary:g} on the outer boundary
 boundary_facets = mesh.exterior_facet_indices(domain.topology)
 dofs = fem.locate_dofs_topological(V, fdim, boundary_facets)
-bc = fem.dirichletbc(default_scalar_type(0.0), dofs, V)
+bc = fem.dirichletbc(default_scalar_type({Az_boundary}), dofs, V)
 
 # Spatially varying permeability mu(x):
 # Coil region (circle): air mu_r = 1

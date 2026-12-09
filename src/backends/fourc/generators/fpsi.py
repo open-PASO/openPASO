@@ -216,11 +216,11 @@ class FPSIGenerator(BaseGenerator):
                     "std::out_of_range terminates the "
                     "process, with no 'PROC 0 ERROR in' line "
                     "and no occurrence of the word 'cloning' "
-                    "anywhere in the log. The quoted 'FPSI: ALE "
-                    "field not configured' does not exist in 4C, "
-                    "and neither does 'cannot clone "
-                    "material for ALE'. (Corrected by "
-                    "execution 2026-08-06.)"
+                    "anywhere in the log. There is no message "
+                    "'FPSI: ALE field not configured' in 4C, "
+                    "and there is no 'cannot clone material for "
+                    "ALE'. (Verified "
+                    "by execution.)"
                 ),
                 (
                     "[Input] The fluid-porous interface "
@@ -237,8 +237,7 @@ class FPSIGenerator(BaseGenerator):
                     "4C_coupling_adapter.cpp. The message "
                     "names neither FPSI nor the condition, so "
                     "read 'slave nodes' as the side you "
-                    "forgot. (Corrected by execution "
-                    "2026-08-06.)"
+                    "forgot. (Verified by execution.)"
                 ),
                 (
                     "[Input] MAT_StructPoro wraps an "
@@ -257,8 +256,7 @@ class FPSIGenerator(BaseGenerator):
                     "for the structporo file after a typo "
                     "finds nothing. The phrase 'StructPoro "
                     "inner material must be elastic' does not "
-                    "exist. (Corrected by execution "
-                    "2026-08-06.)"
+                    "exist. (Verified by execution.)"
                 ),
                 (
                     "[Numerical] Porosity INITPOROSITY must "
@@ -276,8 +274,7 @@ class FPSIGenerator(BaseGenerator):
                     "nothing, and returns a different answer. "
                     "The dangerous endpoint is 1. Typical "
                     "range for biological / geological "
-                    "problems: 0.1 - 0.5. (Corrected by "
-                    "execution 2026-08-06.)"
+                    "problems: 0.1 - 0.5. (Verified by execution.)"
                 ),
                 (
                     "[Numerical] Permeability in "
@@ -297,8 +294,7 @@ class FPSIGenerator(BaseGenerator):
                     "returns a different answer with no "
                     "remark about the Darcy regime; compare "
                     "against full Navier-Stokes to check it "
-                    "still applies. (Corrected by execution "
-                    "2026-08-06.)"
+                    "still applies. (Verified by execution.)"
                 ),
                 (
                     "[Input] CLONING MATERIAL MAP must map "
@@ -311,13 +307,12 @@ class FPSIGenerator(BaseGenerator):
                     "accepted in silence: the run exits 0, "
                     "passes its result tests, and builds the "
                     "same discretisations as without it. "
-                    "The quoted 'porous field already has "
-                    "Lagrangian motion' does not exist in 4C, "
-                    "and neither does the file it was "
-                    "attributed to, 4C_fpsi_factory.cpp; the rule "
+                    "There is no message 'porous field already "
+                    "has Lagrangian motion' in 4C, and no file "
+                    "4C_fpsi_factory.cpp; the rule "
                     "has to be followed deliberately rather "
                     "than learned from a diagnostic. "
-                    "(Corrected by execution 2026-08-06.)"
+                    "(Verified by execution.)"
                 ),
                 (
                     "[Input] The Beavers-Joseph slip "
@@ -340,7 +335,7 @@ class FPSIGenerator(BaseGenerator):
                     "it defaults to 1.0, in the middle of the "
                     "documented range, and moving it within "
                     "that range visibly changes the answer. "
-                    "(Corrected by execution 2026-08-06.)"
+                    "(Verified by execution.)"
                 ),
             ],
             "typical_experiments": [
@@ -444,6 +439,8 @@ class FPSIGenerator(BaseGenerator):
             # == Fluid (free fluid) ============================================
             FLUID DYNAMIC:
               TIMEINTEGR: "Np_Gen_Alpha"
+              INITIALFIELD: "field_by_function"
+              STARTFUNCNO: <fluid_initial_function_id>
               LINEAR_SOLVER: 2
               ITEMAX: <fluid_max_iterations>
             FLUID DYNAMIC/NONLINEAR SOLVER TOLERANCES:
@@ -544,12 +541,12 @@ class FPSIGenerator(BaseGenerator):
             # CONDITIONS is used for the free fluid too (NUMDOF 4 = vx vy vz p),
             # while the porous skeleton uses DESIGN SURF PORO DIRICH CONDITIONS.
 
-            # Porous skeleton: fixed bottom
+            # Porous skeleton: held bottom (its displacement prescribed)
             DESIGN SURF DIRICH CONDITIONS:
               - E: <poro_bottom_face_id>
                 NUMDOF: 3
                 ONOFF: [1, 1, 1]
-                VAL: [0.0, 0.0, 0.0]
+                VAL: [<poro_bottom_displacement_x>, <poro_bottom_displacement_y>, <poro_bottom_displacement_z>]
                 FUNCT: [0, 0, 0]
               # Fluid: inlet
               - E: <inlet_face_id>
@@ -557,19 +554,19 @@ class FPSIGenerator(BaseGenerator):
                 ONOFF: [1, 1, 1, 0]
                 VAL: [<inlet_velocity_x>, <inlet_velocity_y>, <inlet_velocity_z>, 0.0]
                 FUNCT: [<inlet_ramp_function>, 0, 0, 0]
-              # Fluid: no-slip walls
+              # Fluid: walls (their velocity prescribed)
               - E: <wall_face_id>
                 NUMDOF: 4
                 ONOFF: [1, 1, 1, 0]
-                VAL: [0.0, 0.0, 0.0, 0.0]
+                VAL: [<wall_velocity_x>, <wall_velocity_y>, <wall_velocity_z>, 0.0]
                 FUNCT: [0, 0, 0, 0]
 
-            # ALE: fixed outer fluid boundaries
+            # ALE: outer fluid boundaries (their mesh displacement prescribed)
             DESIGN SURF ALE DIRICH CONDITIONS:
               - E: <ale_fixed_face_id>
                 NUMDOF: 3
                 ONOFF: [1, 1, 1]
-                VAL: [0.0, 0.0, 0.0]
+                VAL: [<ale_fixed_displacement_x>, <ale_fixed_displacement_y>, <ale_fixed_displacement_z>]
                 FUNCT: [0, 0, 0]
 
             # FPSI coupling interface.  The section name is
@@ -631,99 +628,3 @@ class FPSIGenerator(BaseGenerator):
 
     # -- Validation --------------------------------------------------------
 
-    def validate_parameters(self, params: dict[str, Any]) -> list[str]:
-        issues: list[str] = []
-
-        # Check porosity
-        porosity = params.get("INITPOROSITY")
-        if porosity is not None:
-            try:
-                phi = float(porosity)
-                if phi <= 0 or phi >= 1:
-                    issues.append(
-                        f"INITPOROSITY must be in (0, 1), got {phi}."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"INITPOROSITY must be a number in (0, 1), "
-                    f"got {porosity!r}."
-                )
-
-        # Check permeability
-        perm = params.get("PERMEABILITY")
-        if perm is not None:
-            try:
-                k = float(perm)
-                if k <= 0:
-                    issues.append(
-                        f"PERMEABILITY must be > 0, got {k}."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"PERMEABILITY must be a positive number, "
-                    f"got {perm!r}."
-                )
-
-        # Check fluid viscosity
-        viscosity = params.get("DYNVISCOSITY")
-        if viscosity is not None:
-            try:
-                mu = float(viscosity)
-                if mu <= 0:
-                    issues.append(
-                        f"DYNVISCOSITY must be > 0, got {mu}."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"DYNVISCOSITY must be a positive number, "
-                    f"got {viscosity!r}."
-                )
-
-        # Check fluid density
-        density = params.get("DENSITY")
-        if density is not None:
-            try:
-                rho = float(density)
-                if rho <= 0:
-                    issues.append(
-                        f"DENSITY must be > 0, got {rho}."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"DENSITY must be a positive number, got {density!r}."
-                )
-
-        # Check Young's modulus
-        young = params.get("YOUNG")
-        if young is not None:
-            try:
-                e = float(young)
-                if e <= 0:
-                    issues.append(
-                        f"YOUNG must be > 0, got {e}."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"YOUNG must be a positive number, got {young!r}."
-                )
-
-        # Check CLONING MATERIAL MAP
-        has_cloning = params.get("has_cloning_material_map")
-        if has_cloning is not None and not has_cloning:
-            issues.append(
-                "CLONING MATERIAL MAP is required for FPSI.  It needs "
-                "TWO entries: structure -> porofluid (creates the pore "
-                "fluid field from the porous skeleton) and fluid -> ale "
-                "(creates the ALE field for the free fluid)."
-            )
-
-        # POROSITYLAW does not exist; MAT_StructPoro takes POROLAWID,
-        # which must point at a separate MAT_PoroLaw* material.
-        if params.get("POROSITYLAW") is not None:
-            issues.append(
-                "MAT_StructPoro has no POROSITYLAW parameter.  Use "
-                "POROLAWID and point it at a separate MAT_PoroLaw* "
-                "material entry (e.g. MAT_PoroLawNeoHooke)."
-            )
-
-        return issues

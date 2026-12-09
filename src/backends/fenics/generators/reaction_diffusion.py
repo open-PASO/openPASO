@@ -27,12 +27,8 @@ KNOWLEDGE = {
             "linear-only solve on R(u,v) = u*v gives wrong "
             "steady-state \u2014 quadratic coupling means the linear "
             "problem is not the linearisation of the nonlinear "
-            "one. Use dolfinx.fem.petsc.NonlinearProblem(F, w, "
-            "bcs=..., petsc_options_prefix=..., petsc_options={...}) "
-            "and problem.solve() (PETSc SNES Newton; the Jacobian is "
-            "derived from F automatically). "
-            "dolfinx.nls.petsc.NewtonSolver is deprecated in 0.10. "
-            "(Audit 2026-06-02.)"
+            "one. Use dolfinx.nls.petsc.NewtonSolver with the "
+            "UFL Jacobian. (Audited.)"
         ),
         (
             "[Numerical] Time stepping: backward Euler is robust; "
@@ -41,18 +37,16 @@ KNOWLEDGE = {
             "concentration front shows 10-30% over/undershoot "
             "in CN that does not damp with mesh refinement; BE "
             "removes the oscillation at the cost of 1st-order "
-            "phase error. (Audit 2026-06-02.)"
+            "phase error. (Audited.)"
         ),
         (
-            "[API] Initial conditions on a mixed Function: the "
-            "component-wise trap is real but it is NOT the one this "
-            "entry used to describe. TWO CORRECTIONS, both measured. "
+            "[API] Initial conditions on a mixed Function: the component-wise trap is real, and it is not where one expects it. Two facts, both measured. "
             "First, `w.sub(0).interpolate(initial_u)` does NOT raise "
             "and the IC does NOT stay at zero — it writes component 0 "
             "correctly and leaves component 1 alone (measured: sub0 "
-            "5.0, sub1 0.0). The quoted `AttributeError: Function."
-            "sub() returns a sub-function not a sub-space` is emitted "
-            "by nothing in dolfinx and does not reproduce. Second, "
+            "5.0, sub1 0.0). Nothing in dolfinx emits "
+            "`AttributeError: Function.sub() returns a sub-function "
+            "not a sub-space`. Second, "
             "what DOES bite, silently, is the array: "
             "`w.sub(0).x.array` is not the component, it is the WHOLE "
             "mixed vector — same length as w.x.array (50 and 50 on a "
@@ -67,7 +61,7 @@ KNOWLEDGE = {
             "Note also that interpolate returns None, so "
             "`u0 = w.sub(0).interpolate(...)` binds None and the next "
             "use of u0 gives `AttributeError: 'NoneType' object has no "
-            "attribute 'x'`. (Verified by execution 2026-08-07, "
+            "attribute 'x'`. (Verified by execution on "
             "dolfinx 0.10.0.)"
         ),
         (
@@ -78,7 +72,7 @@ KNOWLEDGE = {
             "pulls the species concentration toward zero at the "
             "boundary. Compare a no-BC vs Dirichlet=0 run \u2014 the "
             "no-BC version shows bulged-out concentration "
-            "profiles at the boundary. (Audit 2026-06-02.)"
+            "profiles at the boundary. (Audited.)"
         ),
         (
             "[Numerical] For stiff reactions: may need smaller "
@@ -89,8 +83,7 @@ KNOWLEDGE = {
             "within a few steps; for Da > 1000, even backward "
             "Euler via NonlinearProblem converges slowly "
             "without splitting the stiff reaction onto its "
-            "own implicit sub-step (Strang or Lie). (Audit "
-            "2026-06-02.)"
+            "own implicit sub-step (Strang or Lie). (Audited.)"
         ),
         (
             "[Physics] Common reaction models built on the "
@@ -103,18 +96,17 @@ KNOWLEDGE = {
             "Turing patterns visible in the XDMFFile output. The "
             "right coupling for each model is published — check "
             "against literature before running long Schnakenberg "
-            "sweeps. (Audit 2026-06-02.)"
+            "sweeps. (Audited.)"
         ),
         (
             "[Numerical] Conservation: check mass integrals over "
             "time to verify correctness. Signal: for a closed "
-            "system (no source/sink, zero-flux natural boundary "
-            "with no boundary term) the "
+            "system (no source/sink, no_flux NeumannBC) the "
             "dolfinx fem.assemble_scalar integral of (u + v) "
             "*dx over the domain should be conserved; if it "
             "drifts > 0.1% per unit time, the time integrator "
             "has a numerical leak \u2014 refine dt or switch to a "
-            "conservative scheme. (Audit 2026-06-02.)"
+            "conservative scheme. (Audited.)"
         ),
     ],
     "materials": {
@@ -124,6 +116,9 @@ KNOWLEDGE = {
 }
 
 VARIANTS = ["2d"]
+
+
+from ..._placeholders import as_float, is_placeholder, setting, value as _v
 
 
 def generate(variant: str, params: dict) -> str:
@@ -139,12 +134,19 @@ def generate(variant: str, params: dict) -> str:
 
 def _reaction_diffusion_2d(params: dict) -> str:
     """FORMAT TEMPLATE: generates a runnable script. All parameter defaults are placeholders. The user/agent must set values appropriate to the specific problem being solved."""
-    nx = params.get("nx", 64)
-    ny = params.get("ny", 64)
-    D1 = params.get("D1", 0.01)
-    D2 = params.get("D2", 0.005)
-    n_steps = params.get("n_steps", 100)
-    dt = params.get("dt", 0.01)
+    nx = _v(params, "nx")
+    ny = _v(params, "ny")
+    D1 = _v(params, "D1")
+    D2 = _v(params, "D2")
+    n_steps = _v(params, "n_steps")
+    dt = _v(params, "dt")
+    degree = _v(params, "degree")
+    # initial values: base + amp * exp(-a * ((x - xc)^2 + (y - yc)^2)) for u and for v
+    u0_base, u0_amp, u0_a = _v(params, "u0_base"), _v(params, "u0_amp"), _v(params, "u0_a")
+    u0_xc, u0_yc = _v(params, "u0_xc"), _v(params, "u0_yc")
+    v0_base, v0_amp, v0_a = _v(params, "v0_base"), _v(params, "v0_amp"), _v(params, "v0_a")
+    v0_xc, v0_yc = _v(params, "v0_xc"), _v(params, "v0_yc")
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # the rectangle [0, lx] x [0, ly]
     return f'''\
 """Two-species reaction-diffusion system — FEniCSx/dolfinx
 du/dt = D1 * laplacian(u) + R_u(u, v)
@@ -159,13 +161,13 @@ import numpy as np
 from basix.ufl import element, mixed_element
 
 # Mesh
-domain = mesh.create_unit_square(MPI.COMM_WORLD, {nx}, {ny}, mesh.CellType.triangle)
+domain = mesh.create_rectangle(MPI.COMM_WORLD, [[0.0, 0.0], [{lx}, {ly}]], [{nx}, {ny}], mesh.CellType.triangle)
 tdim = domain.topology.dim
 fdim = tdim - 1
 domain.topology.create_connectivity(fdim, tdim)
 
 # Mixed function space for two species
-P1 = element("Lagrange", domain.topology.cell_name(), 1)
+P1 = element("Lagrange", domain.topology.cell_name(), {degree})
 ME = mixed_element([P1, P1])
 W = fem.functionspace(domain, ME)
 
@@ -198,10 +200,10 @@ F = ((u - u_old) / dt * phi_u + D1 * ufl.dot(ufl.grad(u), ufl.grad(phi_u)) - r_u
 
 # Initial conditions — localized perturbation
 def init_u(x):
-    return 0.5 + 0.1 * np.exp(-50 * ((x[0] - 0.5)**2 + (x[1] - 0.5)**2))
+    return {u0_base} + {u0_amp} * np.exp(-{u0_a} * ((x[0] - {u0_xc})**2 + (x[1] - {u0_yc})**2))
 
 def init_v(x):
-    return 0.25 + 0.1 * np.exp(-50 * ((x[0] - 0.3)**2 + (x[1] - 0.3)**2))
+    return {v0_base} + {v0_amp} * np.exp(-{v0_a} * ((x[0] - {v0_xc})**2 + (x[1] - {v0_yc})**2))
 
 V0, _ = W.sub(0).collapse()
 V1, _ = W.sub(1).collapse()

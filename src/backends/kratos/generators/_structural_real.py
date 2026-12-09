@@ -17,6 +17,8 @@ KM.VOLUME_ACCELERATION / KM.THICKNESS / KM.CONSTITUTIVE_LAW are on KM.
 """
 from __future__ import annotations
 
+from ..._placeholders import is_placeholder
+
 _REAL = '''\
 """{title}
 
@@ -58,7 +60,7 @@ prop = mp.CreateNewProperties(1)
 prop.SetValue(KM.YOUNG_MODULUS, E)
 prop.SetValue(KM.POISSON_RATIO, NU)
 prop.SetValue(KM.DENSITY, RHO)
-prop.SetValue(KM.THICKNESS, 1.0)
+prop.SetValue(KM.THICKNESS, {thickness})
 # THE CONSTITUTIVE LAW IS NOT OPTIONAL and it is not implied by the element:
 # without CONSTITUTIVE_LAW on the Properties the element has no material and
 # Initialize() fails. Plane strain and plane stress are DIFFERENT laws, not a
@@ -94,6 +96,8 @@ for i in range(len(nodes)):
         nd = mp.GetNode(i + 1)
         nd.Fix(KM.DISPLACEMENT_X)
         nd.Fix(KM.DISPLACEMENT_Y)
+        nd.SetSolutionStepValue(KM.DISPLACEMENT_X, {u_left_x})   # the support's displacement
+        nd.SetSolutionStepValue(KM.DISPLACEMENT_Y, {u_left_y})
 
 lin = KM.LinearSolverFactory().Create(
     KM.Parameters('{{"solver_type":"skyline_lu_factorization"}}'))
@@ -131,13 +135,19 @@ print("Kratos structural solve complete.")
 '''
 
 
+def _vector(v):
+    """A [tx, ty] list for the text; a placeholder stays its name (the script then stops on it)."""
+    return v if is_placeholder(v) else list(v)
+
+
 def real_structural_script(title: str, nx: int, ny: int, lx: float, ly: float,
-                           young: float, nu: float, rho: float = 0.0,
-                           traction=(0.0, -1.0),
-                           plane: str = "strain") -> str:
-    """A runnable Kratos small-displacement elasticity script."""
+                           young: float, nu: float, rho: float, traction,
+                           thickness: float, plane: str = "strain", u_left=None) -> str:
+    """A runnable Kratos small-displacement elasticity script (every problem value is the caller's;
+    u_left is the support's (x, y) displacement on the left edge)."""
     return _REAL.format(title=title, nx=nx, ny=ny, lx=lx, ly=ly, young=young,
-                        nu=nu, rho=rho, traction=list(traction), plane=plane)
+                        nu=nu, rho=rho, traction=_vector(traction), plane=plane,
+                        thickness=thickness, u_left_x=u_left[0], u_left_y=u_left[1])
 
 
 _DYN = '''\
@@ -183,7 +193,7 @@ prop = mp.CreateNewProperties(1)
 prop.SetValue(KM.YOUNG_MODULUS, E)
 prop.SetValue(KM.POISSON_RATIO, NU)
 prop.SetValue(KM.DENSITY, RHO)        # RHO must be NONZERO or there is no mass
-prop.SetValue(KM.THICKNESS, 1.0)
+prop.SetValue(KM.THICKNESS, {thickness})
 prop.SetValue(KM.CONSTITUTIVE_LAW,
               SMA.LinearElasticPlaneStrain2DLaw() if PLANE == "strain"
               else SMA.LinearElasticPlaneStress2DLaw())
@@ -206,11 +216,19 @@ for i in right:
 
 KM.VariableUtils().AddDof(KM.DISPLACEMENT_X, KM.REACTION_X, mp)
 KM.VariableUtils().AddDof(KM.DISPLACEMENT_Y, KM.REACTION_Y, mp)
+# the initial state (t = 0): every node's displacement and velocity; the supports then hold their own values
+for nd in mp.Nodes:
+    nd.SetSolutionStepValue(KM.DISPLACEMENT_X, {u_init_x})
+    nd.SetSolutionStepValue(KM.DISPLACEMENT_Y, {u_init_y})
+    nd.SetSolutionStepValue(KM.VELOCITY_X, {v_init_x})
+    nd.SetSolutionStepValue(KM.VELOCITY_Y, {v_init_y})
 for i in range(len(nodes)):
     if abs(nodes[i, 0]) < tol:
         nd = mp.GetNode(i + 1)
         nd.Fix(KM.DISPLACEMENT_X)
         nd.Fix(KM.DISPLACEMENT_Y)
+        nd.SetSolutionStepValue(KM.DISPLACEMENT_X, {u_left_x})   # the support's displacement
+        nd.SetSolutionStepValue(KM.DISPLACEMENT_Y, {u_left_y})
 
 # THE BUFFER MUST HOLD THE SCHEME'S HISTORY. Bossak reads step n-1; the default
 # buffer of 1 gives it only the current step and the response comes out
@@ -218,6 +236,8 @@ for i in range(len(nodes)):
 mp.SetBufferSize(3)
 lin = KM.LinearSolverFactory().Create(
     KM.Parameters('{{"solver_type":"skyline_lu_factorization"}}'))
+# Bossak's alpha_m = -0.3: a setting that names the method's choice (Wood, Bossak & Zienkiewicz 1980;
+# alpha_m in [-1/3, 0], -0.3 near the most numerical damping of high frequencies), not a problem value
 scheme = KM.ResidualBasedBossakDisplacementScheme(-0.3)
 conv = KM.DisplacementCriteria(1e-10, 1e-12)
 conv.SetEchoLevel(0)
@@ -258,12 +278,16 @@ print("Kratos transient solve complete.")
 
 def real_dynamics_script(title: str, nx: int, ny: int, lx: float, ly: float,
                          young: float, nu: float, rho: float, dt: float,
-                         t_end: float, traction=(0.0, -1.0),
-                         plane: str = "strain") -> str:
-    """A runnable Kratos transient structural-dynamics script."""
+                         t_end: float, traction, thickness: float,
+                         plane: str = "strain", u_left=None, u_init=None, v_init=None) -> str:
+    """A runnable Kratos transient structural-dynamics script (every problem value is the caller's;
+    u_left is the support's (x, y) displacement on the left edge, u_init and v_init the initial (x, y)
+    displacement and velocity of every node)."""
     return _DYN.format(title=title, nx=nx, ny=ny, lx=lx, ly=ly, young=young,
                        nu=nu, rho=rho, dt=dt, t_end=t_end,
-                       traction=list(traction), plane=plane)
+                       traction=_vector(traction), plane=plane, thickness=thickness,
+                       u_left_x=u_left[0], u_left_y=u_left[1], u_init_x=u_init[0], u_init_y=u_init[1],
+                       v_init_x=v_init[0], v_init_y=v_init[1])
 
 
 _NONLIN = '''\
@@ -315,7 +339,7 @@ prop = mp.CreateNewProperties(1)
 prop.SetValue(KM.YOUNG_MODULUS, E)
 prop.SetValue(KM.POISSON_RATIO, NU)
 prop.SetValue(KM.DENSITY, 0.0)
-prop.SetValue(KM.THICKNESS, 1.0)
+prop.SetValue(KM.THICKNESS, {thickness})
 prop.SetValue(KM.CONSTITUTIVE_LAW, CLA.KirchhoffSaintVenantPlaneStrain2DLaw())
 
 for i, (px, py) in enumerate(nodes):
@@ -338,6 +362,8 @@ for i in range(len(nodes)):
         nd = mp.GetNode(i + 1)
         nd.Fix(KM.DISPLACEMENT_X)
         nd.Fix(KM.DISPLACEMENT_Y)
+        nd.SetSolutionStepValue(KM.DISPLACEMENT_X, {u_left_x})   # the support's displacement
+        nd.SetSolutionStepValue(KM.DISPLACEMENT_Y, {u_left_y})
 
 lin = KM.LinearSolverFactory().Create(
     KM.Parameters('{{"solver_type":"skyline_lu_factorization"}}'))
@@ -392,9 +418,14 @@ print("Kratos nonlinear solve complete.")
 
 
 def real_nonlinear_script(title: str, nx: int, ny: int, lx: float, ly: float,
-                          young: float, nu: float, traction=(0.0, -1.0),
-                          n_steps: int = 5) -> str:
-    """A runnable Kratos geometrically-nonlinear elasticity script."""
+                          young: float, nu: float, traction, thickness: float,
+                          n_steps: int, u_left) -> str:
+    """A runnable Kratos geometrically-nonlinear elasticity script (no generator serves it; u_left is the
+    support's (x, y) displacement on the left edge).
+
+    n_steps is a setting, not a problem value: the number of load increments of this STATIC analysis; it
+    decides how the Newton continuation ramps to the full traction.
+    """
     return _NONLIN.format(title=title, nx=nx, ny=ny, lx=lx, ly=ly,
-                          young=young, nu=nu, traction=list(traction),
-                          n_steps=n_steps)
+                          young=young, nu=nu, traction=_vector(traction),
+                          n_steps=n_steps, thickness=thickness, u_left_x=u_left[0], u_left_y=u_left[1])

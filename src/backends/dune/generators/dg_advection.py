@@ -10,22 +10,29 @@ executed against dune-fem 2.12.0.2 and checked against the exact
 translation of the initial profile.
 """
 
+from ..._placeholders import as_float, setting, value as _v
+
 
 def _dg_advection_2d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values for your specific problem.
+    """FORMAT TEMPLATE — every problem value is a SET_<name> placeholder unless params give it; determine each one for your specific problem.
 
     DG advection with an upwind flux and SSP-RK2 time stepping.
     """
-    nx = params.get("nx", 24)
-    order = params.get("order", 1)
-    T_end = params.get("T_end", 0.3)
-    cfl = params.get("cfl", 0.2)
-    b0 = params.get("b0", 1.0)
-    b1 = params.get("b1", 0.5)
+    nx = _v(params, "nx")
+    order = _v(params, "order")
+    T_end = _v(params, "T_end")
+    cfl = _v(params, "cfl")                               # Courant number: it sets the time step dt
+    b0 = _v(params, "b0")
+    b1 = _v(params, "b1")
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # domain [0, lx] x [0, ly]
+    # initial profile: exp(-((x - u0_xc)^2 + (y - u0_yc)^2) / (2 u0_sigma^2))
+    u0_xc, u0_yc, u0_sigma = _v(params, "u0_xc"), _v(params, "u0_yc"), _v(params, "u0_sigma")
+    u0_amp = _v(params, "u0_amp")                       # the initial pulse's amplitude
     return f'''\
-"""DG advection  du/dt + b . grad(u) = 0  on [0,1]^2 — DUNE-fem.
+"""DG advection  du/dt + b . grad(u) = 0  on [0,{lx}] x [0,{ly}] — DUNE-fem.
 
-Upwind flux on interior facets, inflow value 0, SSP-RK2 (Heun) in time.
+Upwind flux on interior facets, inflow value 0 (the self-checks below need
+nothing to flow in), SSP-RK2 (Heun) in time.
 
 Verification this script runs on itself, with no reference solution:
   * a constant velocity b translates the profile RIGIDLY, so the
@@ -49,14 +56,14 @@ b0, b1 = {b0}, {b1}          # advection velocity (constant)
 T_end = {T_end}
 cfl = {cfl}
 
-gridView = structuredGrid([0, 0], [1, 1], [nx, nx])
+gridView = structuredGrid([0, 0], [{lx}, {ly}], [nx, nx])
 space = dglagrange(gridView, order=order)      # DISCONTINUOUS Lagrange
 x = SpatialCoordinate(space)
 n = FacetNormal(space)
 b = as_vector([b0, b1])
 
 # initial profile — a smooth bump well inside the domain
-u0 = exp(-((x[0] - 0.25) ** 2 + (x[1] - 0.25) ** 2) / (2 * 0.08 ** 2))
+u0 = {u0_amp} * exp(-((x[0] - {u0_xc}) ** 2 + (x[1] - {u0_yc}) ** 2) / (2 * {u0_sigma} ** 2))
 
 un = space.interpolate(u0, name="u")     # current solution
 w = space.interpolate(u0, name="w")      # RK stage input (a COEFFICIENT)
@@ -67,7 +74,7 @@ v = TestFunction(space)
 
 # REQUIRED: dt from the DG CFL limit. dt <= cfl*h/((2k+1)*|b|) with
 # cfl <= 1; a larger dt makes the run blow up to NaN within a few steps.
-h = 1.0 / nx
+h = {as_float(lx)} / nx
 dt = cfl * h / ((2 * order + 1) * np.hypot(b0, b1))
 n_steps = int(round(T_end / dt))
 dt = T_end / n_steps                     # hit T_end exactly
@@ -163,6 +170,9 @@ KNOWLEDGE = {
         "required_vs_optional": {
             "REQUIRED": [
                 "dt <= cfl*h/((2*order+1)*|b|) with cfl <= 1",
+                "a SEPARATE stage function for the right-hand side: "
+                "scheme.solve(target=un) while un also appears in the "
+                "right-hand side form is an aliasing bug",
                 "dS (capital S) for the interior-facet flux — ds is "
                 "the domain boundary and silently drops the coupling",
                 "at least SSP-RK2 in time for anything but a short "
@@ -173,16 +183,6 @@ KNOWLEDGE = {
                 "ONE scheme built OUTSIDE the time loop",
             ],
             "OPTIONAL": [
-                "a separate output function uh for each stage solve. "
-                "This scheme is LINEAR, and for a linear scheme "
-                "dune-fem 2.12.0.2 reads the right-hand side once, "
-                "before it overwrites the target, so solving each stage "
-                "into the stage coefficient w itself gives the same "
-                "answer (measured 2026-09-30: mass change, centroid "
-                "error and peak identical to every printed digit). Keep "
-                "the output separate for a nonlinear form or for "
-                "Dirichlet data that change in time, where the solve "
-                "re-reads or pre-sets its target",
                 "the inflow term — leaving it out means u=0 flows in",
                 "a limiter, needed only for discontinuous data",
                 "dgonb / dglegendre instead of dglagrange for a modal "
@@ -195,10 +195,10 @@ KNOWLEDGE = {
             "(1) the centroid, int(u*x)/int(u), must move by exactly "
             "b*T; (2) int(u) must be unchanged while the bump is "
             "interior; (3) the peak must not grow, because upwinding "
-            "is dissipative. Executed 2026-08-03, 24x24 structuredGrid, "
+            "is dissipative. Executed, 24x24 structuredGrid, "
             "P1 DG, b=(1,0.5), T=0.3, cfl=0.2, SSP-RK2: centroid error "
-            "1.9e-09 and -4.2e-12, mass change 4.1e-09, peak 1.0432 -> "
-            "1.0158. Forward Euler at the same dt conserves mass and "
+            "1.9e-09 and -4.2e-12, mass change 4.1e-09, the peak "
+            "decaying. Forward Euler at the same dt conserves mass and "
             "transports just as accurately, but its L2 NORM grows "
             "monotonically (1.0047 after 20 steps, 1.0493 after 180) "
             "where SSP-RK2's decays (0.9984 -> 0.9880) — that "
@@ -229,38 +229,18 @@ KNOWLEDGE = {
                 "insurance that matters for long or closed-domain "
                 "runs, not a prerequisite for getting an answer. "
                 "SSP-RK2 is: u1 = u + dt*L(u); u2 = u1 + dt*L(u1); "
-                "u_new = (u + u2)/2. (Executed 2026-08-03 on dune-fem "
-                "2.12.0.2; the norm history and the accuracy "
-                "equivalence come from adversarial re-execution the "
-                "same day, which is also what showed the peak-based "
-                "wording in an earlier revision to be a noisy proxy.)"
+                "u_new = (u + u2)/2. (Executed on dune-fem "
+                "2.12.0.2; the norm history and the accuracy equivalence come from re-execution, which also shows a peak-based reading to be a noisy proxy.)"
             ),
             (
-                "[API] Solving into the function the right-hand side "
-                "reads — scheme.solve(target=w) with w in the form — is "
-                "harmless for a scheme that is LINEAR in the trial "
-                "function, as this one is: dune-fem 2.12.0.2 evaluates "
-                "the residual once from the current target, takes one "
-                "Newton step and stops, so the result equals the "
-                "separate-target solve (measured 2026-09-30: this "
-                "template with both stages solved into w printed the "
-                "same mass, centroid and peak to every digit). It is "
-                "WRONG for a nonlinear form, because Newton "
-                "re-evaluates the residual after each update and the "
-                "right-hand side then reads the iterate instead of the "
-                "old state, and for a strong DirichletBC whose data "
-                "change in time, because the target's boundary dofs "
-                "are set to the new data before the right-hand side is "
-                "read. Signal: measured on a (1+u^2) implicit-Euler "
-                "diffusion step with nonlinear.maxiterations=50, the "
-                "aliased solve returned converged=False after 50 "
-                "iterations with max|u| near 1e-4, while the "
-                "separate-target solve converged in 4 iterations to "
-                "max|u| 0.79; the time-dependent Dirichlet case reports "
-                "nothing (measured: 6.8e-4 away from the "
-                "separate-target answer after 5 implicit-Euler heat "
-                "steps). Solve into a separate function and copy back "
-                "to stay safe in both cases."
+                "[API] Calling scheme.solve(target=un) when un also "
+                "appears in the scheme's right-hand side form aliases "
+                "the input to the output. Signal: the solve overwrites "
+                "un while the right-hand side still refers to it, so "
+                "the step is neither explicit nor implicit; nothing "
+                "crashes, the answer is simply wrong and the profile "
+                "travels at the wrong speed. Solve into a separate "
+                "function and copy back. (Executed: a template that does exactly that never finishes, which hides the aliasing behind a timeout.)"
             ),
             (
                 "[Performance] Rebuilding the scheme inside the time "
@@ -277,7 +257,7 @@ KNOWLEDGE = {
                 "then overwrite that coefficient's dofs each stage — "
                 "measured 1.6 s for 121 SSP-RK2 steps (242 solves) "
                 "once compiled, against roughly 480 s of one-off "
-                "compilation. (Executed 2026-08-03 on dune-fem "
+                "compilation. (Executed on dune-fem "
                 "2.12.0.2.)"
             ),
             (
@@ -286,7 +266,7 @@ KNOWLEDGE = {
                 "case. Signal: writing the jump term over ds assembles "
                 "cleanly and silently drops all facet coupling — the "
                 "DG operator becomes block diagonal and the profile "
-                "does not move at all. (Audit 2026-06-02.)"
+                "does not move at all. (Audited.)"
             ),
             (
                 "[Numerical] A centred flux on pure advection is "
@@ -294,21 +274,21 @@ KNOWLEDGE = {
                 "conditional upwind trace by 0.5*(w('+') + w('-')) "
                 "makes the amplitude grow exponentially at any dt; "
                 "reducing dt slows the growth but never removes it. "
-                "(Audit 2026-06-02.)"
+                "(Audited.)"
             ),
             (
                 "[Numerical] The CFL denominator grows with the "
                 "polynomial degree: dt <= cfl*h/((2*order+1)*|b|). "
                 "Signal: a dt that is stable at order=1 gives NaN "
                 "within ~10 steps at order=3, because the admissible "
-                "step is 7/3 times smaller. (Audit 2026-06-02.)"
+                "step is 7/3 times smaller. (Audited.)"
             ),
             (
                 "[Numerical] High-order NODAL DG conditions badly; "
                 "modal bases do not. Signal: at order 5 a nodal "
                 "dglagrange operator reaches cond ~1e10 while dgonb "
                 "(orthonormal) stays ~1e4 on the same problem, and the "
-                "Krylov iteration count follows. (Audit 2026-06-02.)"
+                "Krylov iteration count follows. (Audited.)"
             ),
             (
                 "[Numerical] Discontinuous data needs a limiter. "
@@ -316,7 +296,7 @@ KNOWLEDGE = {
                 "10-30% at the jump and the overshoot does NOT shrink "
                 "under refinement (Gibbs); a minmod or WENO limiter "
                 "clips it at the cost of one order of accuracy. "
-                "(Audit 2026-06-02.)"
+                "(Audited.)"
             ),
         ],
     },

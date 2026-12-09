@@ -1,6 +1,8 @@
+# Settings kept as written (not problem values; each decides how 4C solves, never the problem): TOLDISP and TOLRES (the Newton stop); MAXITER (the Newton iteration cap); the material's TOL (the return mapping's stop); SOLVER 1 UMFPACK (a direct solve); IO and IO/MONITOR STRUCTURE DBC entries and INTERVAL_STEPS (output: the reaction force on the monitored face).
+# Structure, not problem values: DESIGN VOL DIRICH holds u_z on every node: the plane-strain assumption of the one-layer HEX8 model, not data; DESIGN POINT DIRICH holds u_y at one point: it removes a rigid-body mode; the pulled face's VAL with FUNCT 1 scales FUNCT1 = t, the load ramp.
 TITLE:
   - "Small-strain (linear-kinematics) J2 elastoplasticity, plane strain."
-  - "A strip is stretched 1% in x, well past the elastic limit, so the bulk of"
+  - "A strip is stretched in x by a prescribed displacement of its pulled face; past the elastic limit"
   - "the specimen flows plastically. Reaction force is monitored on the pulled face."
 PROBLEM TYPE:
   PROBLEMTYPE: "Structure"
@@ -27,9 +29,9 @@ IO/RUNTIME VTK OUTPUT/STRUCTURE:
   GAUSS_POINT_DATA_OUTPUT_TYPE: element_center
 STRUCTURAL DYNAMIC:
   DYNAMICTYPE: "Statics"
-  TIMESTEP: 0.1
-  NUMSTEP: 10
-  MAXTIME: 1
+  TIMESTEP: <timestep>
+  NUMSTEP: <number_of_steps>
+  MAXTIME: <end_time>
   TOLDISP: 1e-10
   TOLRES: 1e-08
   MAXITER: 25
@@ -40,12 +42,12 @@ SOLVER 1:
 MATERIALS:
   - MAT: 1
     MAT_Struct_PlasticLinElast:
-      YOUNG: 210000
-      NUE: 0.3
-      DENS: 7.85e-09
-      YIELD: 250
-      ISOHARD: 2000
-      KINHARD: 0
+      YOUNG: <steel_young>
+      NUE: <steel_nue>
+      DENS: <steel_dens>
+      YIELD: <steel_yield>
+      ISOHARD: <steel_isohard>
+      KINHARD: <steel_kinhard>
       TOL: 1e-08
 FUNCT1:
   - SYMBOLIC_FUNCTION_OF_SPACE_TIME: "t"
@@ -53,12 +55,12 @@ DESIGN SURF DIRICH CONDITIONS:
   - E: 1
     NUMDOF: 3
     ONOFF: [1, 0, 0]
-    VAL: [0, 0, 0]
+    VAL: [<fixed_face_displacement_x>, 0, 0]
     FUNCT: [0, 0, 0]
   - E: 2
     NUMDOF: 3
     ONOFF: [1, 0, 0]
-    VAL: [0.1, 0, 0]
+    VAL: [<pulled_face_displacement_x>, 0, 0]
     FUNCT: [1, 0, 0]
     TAG: "monitor_reaction"
 DESIGN POINT DIRICH CONDITIONS:
@@ -74,102 +76,17 @@ DESIGN VOL DIRICH CONDITIONS:
     VAL: [0, 0, 0]
     FUNCT: [0, 0, 0]
 DNODE-NODE TOPOLOGY:
-  - "NODE 1 DNODE 1"
+  # one line per node of each set, "NODE i DNODE k"
+  <dnode_topology>
 DSURF-NODE TOPOLOGY:
-  - "NODE 1 DSURFACE 1"
-  - "NODE 7 DSURFACE 1"
-  - "NODE 13 DSURFACE 1"
-  - "NODE 19 DSURFACE 1"
-  - "NODE 25 DSURFACE 1"
-  - "NODE 31 DSURFACE 1"
-  - "NODE 6 DSURFACE 2"
-  - "NODE 12 DSURFACE 2"
-  - "NODE 18 DSURFACE 2"
-  - "NODE 24 DSURFACE 2"
-  - "NODE 30 DSURFACE 2"
-  - "NODE 36 DSURFACE 2"
+  # one line per node of each set, "NODE i DSURFACE k"
+  <dsurf_topology>
 DVOL-NODE TOPOLOGY:
-  - "NODE 1 DVOLUME 1"
-  - "NODE 2 DVOLUME 1"
-  - "NODE 3 DVOLUME 1"
-  - "NODE 4 DVOLUME 1"
-  - "NODE 5 DVOLUME 1"
-  - "NODE 6 DVOLUME 1"
-  - "NODE 7 DVOLUME 1"
-  - "NODE 8 DVOLUME 1"
-  - "NODE 9 DVOLUME 1"
-  - "NODE 10 DVOLUME 1"
-  - "NODE 11 DVOLUME 1"
-  - "NODE 12 DVOLUME 1"
-  - "NODE 13 DVOLUME 1"
-  - "NODE 14 DVOLUME 1"
-  - "NODE 15 DVOLUME 1"
-  - "NODE 16 DVOLUME 1"
-  - "NODE 17 DVOLUME 1"
-  - "NODE 18 DVOLUME 1"
-  - "NODE 19 DVOLUME 1"
-  - "NODE 20 DVOLUME 1"
-  - "NODE 21 DVOLUME 1"
-  - "NODE 22 DVOLUME 1"
-  - "NODE 23 DVOLUME 1"
-  - "NODE 24 DVOLUME 1"
-  - "NODE 25 DVOLUME 1"
-  - "NODE 26 DVOLUME 1"
-  - "NODE 27 DVOLUME 1"
-  - "NODE 28 DVOLUME 1"
-  - "NODE 29 DVOLUME 1"
-  - "NODE 30 DVOLUME 1"
-  - "NODE 31 DVOLUME 1"
-  - "NODE 32 DVOLUME 1"
-  - "NODE 33 DVOLUME 1"
-  - "NODE 34 DVOLUME 1"
-  - "NODE 35 DVOLUME 1"
-  - "NODE 36 DVOLUME 1"
+  # one line per node of each set, "NODE i DVOL k"
+  <dvol_topology>
 NODE COORDS:
-  - "NODE 1 COORD 0 0 0"
-  - "NODE 2 COORD 2 0 0"
-  - "NODE 3 COORD 4 0 0"
-  - "NODE 4 COORD 6 0 0"
-  - "NODE 5 COORD 8 0 0"
-  - "NODE 6 COORD 10 0 0"
-  - "NODE 7 COORD 0 1 0"
-  - "NODE 8 COORD 2 1 0"
-  - "NODE 9 COORD 4 1 0"
-  - "NODE 10 COORD 6 1 0"
-  - "NODE 11 COORD 8 1 0"
-  - "NODE 12 COORD 10 1 0"
-  - "NODE 13 COORD 0 2 0"
-  - "NODE 14 COORD 2 2 0"
-  - "NODE 15 COORD 4 2 0"
-  - "NODE 16 COORD 6 2 0"
-  - "NODE 17 COORD 8 2 0"
-  - "NODE 18 COORD 10 2 0"
-  - "NODE 19 COORD 0 0 1"
-  - "NODE 20 COORD 2 0 1"
-  - "NODE 21 COORD 4 0 1"
-  - "NODE 22 COORD 6 0 1"
-  - "NODE 23 COORD 8 0 1"
-  - "NODE 24 COORD 10 0 1"
-  - "NODE 25 COORD 0 1 1"
-  - "NODE 26 COORD 2 1 1"
-  - "NODE 27 COORD 4 1 1"
-  - "NODE 28 COORD 6 1 1"
-  - "NODE 29 COORD 8 1 1"
-  - "NODE 30 COORD 10 1 1"
-  - "NODE 31 COORD 0 2 1"
-  - "NODE 32 COORD 2 2 1"
-  - "NODE 33 COORD 4 2 1"
-  - "NODE 34 COORD 6 2 1"
-  - "NODE 35 COORD 8 2 1"
-  - "NODE 36 COORD 10 2 1"
+  # one line per node, "NODE i COORD x y z"
+  <node_coordinates>
 STRUCTURE ELEMENTS:
-  - "1 SOLID HEX8 1 2 8 7 19 20 26 25 MAT 1 KINEM linear"
-  - "2 SOLID HEX8 2 3 9 8 20 21 27 26 MAT 1 KINEM linear"
-  - "3 SOLID HEX8 3 4 10 9 21 22 28 27 MAT 1 KINEM linear"
-  - "4 SOLID HEX8 4 5 11 10 22 23 29 28 MAT 1 KINEM linear"
-  - "5 SOLID HEX8 5 6 12 11 23 24 30 29 MAT 1 KINEM linear"
-  - "6 SOLID HEX8 7 8 14 13 25 26 32 31 MAT 1 KINEM linear"
-  - "7 SOLID HEX8 8 9 15 14 26 27 33 32 MAT 1 KINEM linear"
-  - "8 SOLID HEX8 9 10 16 15 27 28 34 33 MAT 1 KINEM linear"
-  - "9 SOLID HEX8 10 11 17 16 28 29 35 34 MAT 1 KINEM linear"
-  - "10 SOLID HEX8 11 12 18 17 29 30 36 35 MAT 1 KINEM linear"
+  # one line per element, "e SOLID HEX8 n1 .. n8 MAT 1 KINEM linear" (one layer in z)
+  <structure_elements>

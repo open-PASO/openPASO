@@ -1,6 +1,6 @@
 """3D Poisson with MIXED Dirichlet-Neumann boundaries + MMS convergence.
 
-Extension of the Poisson family (see poisson.py): unit cube [0,1]^3,
+Extension of the Poisson family (see poisson.py): cube [0, L]^3,
 manufactured solution (MMS)
 
     u*(x,y,z) = amp * sin(a*pi*x) * sin(b*pi*y) * sin(c*pi*z) + d*x*y*z
@@ -16,9 +16,11 @@ is an OUTPUT of that run — read it off the per-cycle L2 errors rather
 than assuming it.
 
 DESIGN PRINCIPLE (project rule "no anchoring"): every problem dimension
-is a parameter with placeholder defaults — MMS coefficients/frequencies,
+is a parameter WITHOUT a default — cube edge, MMS coefficients/frequencies,
 polynomial degree, number of cycles, and which faces carry Neumann data.
-Nothing is hard-coded to a specific evaluation instance.
+A value the params do not give is rendered as its named placeholder
+SET_<key>, which stops the emitted program from compiling ('SET_<key>'
+was not declared). Nothing is hard-coded to any problem instance.
 
 Derivation of the exact data (checked with sympy 1.14.0):
 
@@ -34,38 +36,42 @@ in the template as gradient(u*) . n with the outward normal supplied by
 FEFaceValues::normal_vector(q) — no per-face sign bookkeeping, so it is
 exact for any Neumann-face subset.
 
-Boundary ids follow GridGenerator::hyper_cube(tria, 0, 1, colorize=true):
-    0: x=0   1: x=1   2: y=0   3: y=1   4: z=0   5: z=1
+Boundary ids follow GridGenerator::hyper_cube(tria, 0, L, colorize=true):
+    0: x=0   1: x=L   2: y=0   3: y=L   4: z=0   5: z=L
 """
 
 from __future__ import annotations
 
 import math
 
+from ..._placeholders import count, is_placeholder, value as _v
+
 _ALL_FACES = (0, 1, 2, 3, 4, 5)
 
-# Placeholder defaults — NOT tuned to any evaluation instance.
-_DEFAULTS: dict = {
-    "degree": 1,                 # FE_Q polynomial degree k
-    "cycles": 4,                 # global-refinement cycles
-    "initial_refinements": 1,    # refine_global before cycle 0
-    "a": 1.0,                    # frequency along x
-    "b": 1.0,                    # frequency along y
-    "c": 1.0,                    # frequency along z
-    "d": 1.0,                    # trilinear (harmonic) coefficient
-    "amp": 1.0,                  # amplitude of the sin product
-    "neumann_faces": [1, 3, 5],  # boundary ids with Neumann data
+# The family's values, each a problem value the agent sets (no defaults: a key the params do not give is
+# rendered as its SET_<key> placeholder).
+_PARAMS: dict = {
+    "L": "cube edge length: domain [0, L]^3",
+    "degree": "FE_Q polynomial degree k",
+    "cycles": "global-refinement cycles",
+    "initial_refinements": "refine_global before cycle 0",
+    "a": "frequency along x",
+    "b": "frequency along y",
+    "c": "frequency along z",
+    "d": "trilinear (harmonic) coefficient",
+    "amp": "amplitude of the sin product",
+    "neumann_faces": "boundary ids with Neumann data",
 }
 
 
 def validate_parameters(params: dict) -> list[str]:
     """Return a list of human-readable problems (empty list = OK).
 
-    Checks the merged (defaults + user) parameter set, so a partial
-    params dict is fine.
+    Checks the values the params give; a value they do not give is a
+    placeholder in the emitted program and is not checked here.
     """
     problems: list[str] = []
-    merged = {**_DEFAULTS, **(params or {})}
+    merged = {k: v for k, v in (params or {}).items() if v is not None}
 
     def _is_int(v) -> bool:
         return isinstance(v, int) and not isinstance(v, bool)
@@ -74,20 +80,26 @@ def validate_parameters(params: dict) -> list[str]:
         return (isinstance(v, (int, float)) and not isinstance(v, bool)
                 and math.isfinite(v))
 
-    degree = merged["degree"]
-    if not _is_int(degree):
+    degree = merged.get("degree")
+    if degree is None:
+        pass
+    elif not _is_int(degree):
         problems.append(f"degree must be an integer, got {degree!r}")
     elif not 1 <= degree <= 6:
         problems.append(f"degree must be in [1, 6], got {degree}")
 
-    cycles = merged["cycles"]
-    if not _is_int(cycles):
+    cycles = merged.get("cycles")
+    if cycles is None:
+        pass
+    elif not _is_int(cycles):
         problems.append(f"cycles must be an integer, got {cycles!r}")
     elif not 1 <= cycles <= 10:
         problems.append(f"cycles must be in [1, 10], got {cycles}")
 
-    init_ref = merged["initial_refinements"]
-    if not _is_int(init_ref):
+    init_ref = merged.get("initial_refinements")
+    if init_ref is None:
+        pass
+    elif not _is_int(init_ref):
         problems.append("initial_refinements must be an integer, "
                         f"got {init_ref!r}")
     elif not 0 <= init_ref <= 6:
@@ -104,20 +116,32 @@ def validate_parameters(params: dict) -> list[str]:
             f"{init_ref + cycles - 1}) cells), got "
             f"{init_ref} + {cycles}")
 
+    L = merged.get("L")
+    if L is None:
+        pass
+    elif not _is_num(L):
+        problems.append(f"L must be a finite number, got {L!r}")
+    elif L <= 0:
+        problems.append(f"L must be > 0, got {L}")
+
     for name in ("a", "b", "c", "d", "amp"):
+        if name not in merged:
+            continue
         v = merged[name]
         if not _is_num(v):
             problems.append(
                 f"coefficient {name!r} must be a finite number, got {v!r}")
 
-    if (_is_num(merged["amp"]) and _is_num(merged["d"])
+    if ("amp" in merged and "d" in merged and _is_num(merged["amp"]) and _is_num(merged["d"])
             and merged["amp"] == 0 and merged["d"] == 0):
         problems.append(
             "amp and d are both 0 — the manufactured solution is "
             "identically zero, so the convergence study is meaningless")
 
-    faces = merged["neumann_faces"]
-    if isinstance(faces, (list, tuple, set)):
+    faces = merged.get("neumann_faces")
+    if faces is None:
+        pass
+    elif isinstance(faces, (list, tuple, set)):
         face_list = list(faces)
         bad = [f for f in face_list if not _is_int(f) or f not in _ALL_FACES]
         if bad:
@@ -143,8 +167,8 @@ def validate_parameters(params: dict) -> list[str]:
 def _poisson_3d_mixed_bc(params: dict) -> str:
     """FORMAT TEMPLATE: generates a compilable deal.II C++ program.
 
-    All parameter defaults are placeholders. The user/agent must set
-    values appropriate to the specific problem being solved.
+    Every problem value is a SET_<name> placeholder unless params give
+    it; determine each one for your specific problem.
     Mixed Dirichlet-Neumann MMS convergence study (step-7 pattern).
     """
     problems = validate_parameters(params)
@@ -153,37 +177,49 @@ def _poisson_3d_mixed_bc(params: dict) -> str:
             "invalid parameters for poisson_3d_mixed_bc: "
             + "; ".join(problems))
 
-    merged = {**_DEFAULTS, **(params or {})}
-    degree = int(merged["degree"])
-    cycles = int(merged["cycles"])
-    init_ref = int(merged["initial_refinements"])
-    a_lit = repr(float(merged["a"]))
-    b_lit = repr(float(merged["b"]))
-    c_lit = repr(float(merged["c"]))
-    d_lit = repr(float(merged["d"]))
-    amp_lit = repr(float(merged["amp"]))
-    neumann = sorted(set(int(f) for f in merged["neumann_faces"]))
-    dirichlet = [f for f in _ALL_FACES if f not in neumann]
-    neumann_set_lit = "{" + ", ".join(str(f) for f in neumann) + "}"
-    neumann_comment = ", ".join(str(f) for f in neumann) if neumann \
-        else "(none)"
-    dirichlet_comment = ", ".join(str(f) for f in dirichlet)
+    def _lit(v):
+        """A C++ double literal with full round-trip precision (a placeholder stays as it is)."""
+        return v if is_placeholder(v) else repr(float(v))
+
+    L = _v(params, "L")                                   # domain [0, L]^3
+    degree = _v(params, "degree", count)
+    cycles = _v(params, "cycles", count)
+    init_ref = _v(params, "initial_refinements", count)
+    a_lit = _lit(_v(params, "a"))
+    b_lit = _lit(_v(params, "b"))
+    c_lit = _lit(_v(params, "c"))
+    d_lit = _lit(_v(params, "d"))
+    amp_lit = _lit(_v(params, "amp"))
+    faces = _v(params, "neumann_faces")
+    if is_placeholder(faces):
+        # the face split is not given: the set literal and both comments name the placeholder
+        neumann_set_lit = neumann_comment = faces
+        dirichlet_comment = f"every face id not in {faces}"
+    else:
+        neumann = sorted(set(int(f) for f in faces))
+        dirichlet = [f for f in _ALL_FACES if f not in neumann]
+        neumann_set_lit = "{" + ", ".join(str(f) for f in neumann) + "}"
+        neumann_comment = ", ".join(str(f) for f in neumann) if neumann \
+            else "(none)"
+        dirichlet_comment = ", ".join(str(f) for f in dirichlet)
 
     return f'''\
-/* Poisson equation on the unit cube [0,1]^3 with MIXED
+/* Poisson equation on the cube [0,{L:g}]^3 with MIXED
  * Dirichlet-Neumann boundary conditions and a manufactured-solution
  * (MMS) convergence study — deal.II, step-7 pattern.
  *
  *   u*(x,y,z) = amp*sin(a*pi*x)*sin(b*pi*y)*sin(c*pi*z) + d*x*y*z
  *   f = -laplacian(u*) = amp*pi^2*(a^2+b^2+c^2)*sin(a*pi*x)*sin(b*pi*y)*sin(c*pi*z)
  *
- * Boundary ids (hyper_cube colorize): 0:x=0 1:x=1 2:y=0 3:y=1 4:z=0 5:z=1
+ * Boundary ids (hyper_cube colorize): 0:x=0 1:x={L:g} 2:y=0 3:y={L:g} 4:z=0 5:z={L:g}
  * Neumann faces:   {neumann_comment}  (g = grad(u*) . n, exact)
  * Dirichlet faces: {dirichlet_comment}  (u = u*, exact)
  *
  * Expected L2 convergence order for FE_Q({degree}): {degree + 1}
  * Machine-readable per-cycle output:  cycle <c> dofs <n> L2 <err>
  */
+#include <deal.II/base/logstream.h>
+#include <deal.II/base/revision.h>
 #include <deal.II/base/function.h>
 #include <deal.II/base/geometry_info.h>
 #include <deal.II/base/quadrature_lib.h>
@@ -267,6 +303,11 @@ public:
 
 int main()
 {{
+  deallog.depth_console(2);   // and SolverControl at its defaults: a log flag adds a line per iteration
+  // the library's own line, its version and git revision from its headers, so the console shows
+  // which code ran whatever the solve (a direct one prints none)
+  deallog << DEAL_II_PACKAGE_NAME << ' ' << DEAL_II_PACKAGE_VERSION << ", git revision " << DEAL_II_GIT_REVISION
+          << std::endl;
   const unsigned int degree               = {degree};
   const unsigned int n_cycles             = {cycles};
   const unsigned int initial_refinements  = {init_ref};
@@ -277,7 +318,7 @@ int main()
   RightHandSide rhs_function;
 
   Triangulation<3> triangulation;
-  GridGenerator::hyper_cube(triangulation, 0.0, 1.0, /*colorize=*/true);
+  GridGenerator::hyper_cube(triangulation, 0.0, {L}, /*colorize=*/true);
   triangulation.refine_global(initial_refinements);
 
   FE_Q<3> fe(degree);
@@ -527,8 +568,7 @@ KNOWLEDGE = {
         "integrate_difference, not degree + 1: the lower rule "
         "under-integrates the error of higher-order elements "
         "against a trigonometric exact solution and BIASES THE "
-        "ERROR MAGNITUDE LOW. It does NOT visibly distort the "
-        "observed ORDER, which is what this entry used to claim. "
+        "ERROR MAGNITUDE LOW. It does NOT visibly distort the observed ORDER. "
         "Verified at degree 2 over four cycles, changing only the "
         "error-quadrature rule: the reported error MAGNITUDES "
         "differed by up to about a fifth, while the observed orders "

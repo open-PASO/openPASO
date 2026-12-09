@@ -1,12 +1,19 @@
 """NGSolve Maxwell equations generators and knowledge."""
 
 
+from ..._placeholders import as_float, expression, is_placeholder, setting, value as _v
+
+
 def _maxwell_3d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values for your specific problem.
+    """FORMAT TEMPLATE — every problem value is a SET_<name> placeholder unless params give it; determine each one for your specific problem.
 
     3D magnetostatics with HCurl (Nedelec) elements."""
-    order = params.get("order", 2)
-    maxh = params.get("maxh", 0.3)
+    order = _v(params, "order")
+    maxh = _v(params, "maxh")
+    a_out, a_in = _v(params, "outer_half"), _v(params, "inner_half")   # half-widths of the outer and source boxes
+    J_x, J_y, J_z = _v(params, "J_x"), _v(params, "J_y"), _v(params, "J_z")   # the source current density
+    A_outer_x, A_outer_y, A_outer_z = _v(params, "A_outer_x"), _v(params, "A_outer_y"), _v(params, "A_outer_z")   # a field whose tangential trace on "outer" is the datum
+    reg = _v(params, "reg")                              # the regularization reg/mu0 u.v (a free stabilization parameter)
     return f'''\
 """Magnetostatics: curl-curl equation — HCurl (Nedelec) — NGSolve"""
 from ngsolve import *
@@ -20,8 +27,8 @@ import json, math
 # Solid itself BEFORE passing it to Add — see pitfall on
 # CSG material tagging below.
 geo = CSGeometry()
-outer = OrthoBrick(Pnt(-1,-1,-1), Pnt(1,1,1)).bc("outer")
-inner = OrthoBrick(Pnt(-0.3,-0.3,-0.3), Pnt(0.3,0.3,0.3))
+outer = OrthoBrick(Pnt(-{a_out},-{a_out},-{a_out}), Pnt({a_out},{a_out},{a_out})).bc("outer")
+inner = OrthoBrick(Pnt(-{a_in},-{a_in},-{a_in}), Pnt({a_in},{a_in},{a_in}))
 geo.Add((outer - inner).mat("air"))
 geo.Add(inner.mat("source"))
 mesh = Mesh(geo.GenerateMesh(maxh={maxh}))
@@ -32,15 +39,22 @@ u, v = fes.TnT()
 mu0 = 4*math.pi*1e-7
 # curl-curl + regularization
 a = BilinearForm(fes)
-a += 1/mu0 * curl(u)*curl(v)*dx + 1e-8/mu0 * u*v*dx
+a += 1/mu0 * curl(u)*curl(v)*dx + {reg}/mu0 * u*v*dx
 a.Assemble()
 
-# Source current — set for your problem
-J = mesh.MaterialCF({{"source": (0, 0, 1)}}, default=(0, 0, 0))
+# Source current — set for your problem. It enters through Parameters: a zero constant collapses and
+# NGSolve refuses it ('Linearform must have TestFunction'); a Parameter assembles every value, 0 included.
+# The air carries no current (the material default).
+J = mesh.MaterialCF({{"source": CoefficientFunction((Parameter({J_x}), Parameter({J_y}), Parameter({J_z})))}},
+                    default=(0, 0, 0))
 f = LinearForm(J*v*dx).Assemble()
 
 gfu = GridFunction(fes)
-gfu.vec.data = a.mat.Inverse(fes.FreeDofs()) * f.vec
+# the tangential trace on "outer" on its dofs, then the correction on the free dofs
+gfu.Set(CoefficientFunction(({A_outer_x}, {A_outer_y}, {A_outer_z})), BND)
+r = f.vec.CreateVector()
+r.data = f.vec - a.mat * gfu.vec
+gfu.vec.data += a.mat.Inverse(fes.FreeDofs()) * r
 
 # Magnetic field B = curl(A)
 print(f"DOFs: {{fes.ndof}}, Elements: {{mesh.ne}}")
@@ -70,24 +84,19 @@ KNOWLEDGE = {
             "geo.Add(inner.mat('source')); geo.Add((outer - "
             "inner).mat('air')). Signal: TypeError from "
             "netgen.libngpy._csg.CSGeometry.Add showing the "
-            "'mat=' kwarg in the message. (Verified empirically "
-            "2026-06-01 — Layer F catch.)",
+            "'mat=' kwarg in the message. (Verified empirically.)",
             "[Numerical] For SOURCE problems (magnetostatics): use "
             "HCurl(..., nograds=True) to remove the gradient kernel, "
             "plus a 1e-8*u*v*dx regularisation. Signal: without "
             "nograds (and without regularisation), BilinearForm."
             "Assemble succeeds but BilinearForm.mat.Inverse raises "
             "NgException 'UmfpackInverse: Numeric factorization "
-            "failed.' because the gradient kernel of HCurl is in "
-            "the null space of curl-curl. UMFPACK's own line "
-            "'WARNING: matrix is singular' is not part of that "
-            "exception: it is separate C stdio output, which is "
-            "held until the process exits when stdout is a file or "
-            "a pipe. (Verified empirically 2026-06-01; the "
-            "exception text re-measured 2026-10-01 on NGSolve "
-            "6.2.2604 — older catalog text quoted the two as one "
-            "message, and before that as a bare 'matrix is "
-            "singular' / 'pivot too small' exception.)",
+            "failed. UMFPACK ... WARNING: matrix is singular' "
+            "because the gradient kernel of HCurl is in the null "
+            "space of curl-curl. (Verified empirically: the "
+            "singular-matrix text is real but it is wrapped by "
+            "UmfpackInverse; there is no bare 'matrix is singular' "
+            "or 'pivot too small' message.)",
             "[Numerical] For EIGENVALUE problems: do NOT use "
             "nograds=True — it degrades accuracy and causes "
             "eigenvalues to converge FROM BELOW. Use the full "
@@ -104,12 +113,11 @@ KNOWLEDGE = {
             "analytic (ndof 964); with nograds=False they are "
             "19.81 / 19.81 / 19.81, i.e. +0.37% / +0.38% / "
             "+0.38% ABOVE analytic (ndof 1836). Note the cavity "
-            "formula k^2 = (m*pi/Lx)^2 + (n*pi/Ly)^2 in the prior "
-            "text is the 2-D one; Maxwell here is 3-D, so use "
-            "k^2 = pi^2*(l^2+m^2+n^2). (Verified empirically "
-            "2026-08-03 on NGSolve 6.2.2604 — direction "
-            "confirmed; the successive magnitude estimates "
-            "'1-3%' then '~7%' were both understated.)",
+            "formula k^2 = (m*pi/Lx)^2 + (n*pi/Ly)^2 is the 2-D "
+            "one; Maxwell here is 3-D, so use "
+            "k^2 = pi^2*(l^2+m^2+n^2). (Verified "
+            "empirically on NGSolve 6.2.2604: the shift is "
+            "far larger than a few percent.)",
             "[Physics] B = curl(A) — magnetic field is the curl of "
             "the vector potential. Forgetting the curl gives B == A "
             "(vector potential treated as field) and Tesla units "
@@ -125,41 +133,35 @@ KNOWLEDGE = {
             "curl(v)*dx) raises NgException at BilinearForm."
             "Assemble. Signal: NgException with text 'real "
             "Evaluate called for complex ScaleCF' from 'Assemble "
-            "BilinearForm'. (Verified empirically 2026-06-01 — "
-            "prior catalog wording 'complex values cannot be "
-            "assigned to a real FESpace' does not appear in "
-            "NGSolve 6.2; the actual emitted string is the "
-            "ScaleCF one above.)",
-            "[Physics] This generator is 3D. On a 2D mesh, "
-            "HCurl(mesh) is still a vector (2-component) Nedelec "
-            "space, but curl(u) is a scalar, not a vector. "
-            "Signal: in 2D, u.dim == 2 and curl(u).dim == 1 on an "
+            "BilinearForm'. (Verified empirically: there is "
+            "no 'complex values cannot be assigned to a real "
+            "FESpace' in NGSolve 6.2; the emitted string is "
+            "the ScaleCF one above.)",
+            "[Physics] 3D only — 2D Maxwell reduces to scalar "
+            "Helmholtz, NOT to vector HCurl. Defining HCurl(mesh) "
+            "on a 2D mesh produces a 1-component space and "
+            "curl(u) is a scalar, not a vector. Signal: in 2D, "
+            "fes.dim == 1 (scalar) instead of 2 (vector) on an "
             "HCurl space, and BilinearForm += curl(u)*curl(v)*dx "
-            "assembles the 2-D in-plane curl-curl operator "
-            "without warning. fes.dim "
-            "is 1 for HCurl in both 2D and 3D (it is the block "
-            "size), so it does not tell 2D from 3D; check "
-            "u.dim / curl(u).dim instead.",
+            "assembles a scalar Helmholtz operator without "
+            "warning.",
             "[Numerical] ArnoldiSolver shift: set near expected "
             "eigenvalue range, not near zero. Estimate the lowest "
             "eigenvalue analytically first (k^2 ~ (pi/L)^2 for "
             "cavity); shift=0.5*k^2_expected works well. Signal: "
             "ArnoldiSolver with shift=0.0 on a curl-curl matrix "
             "raises NgException 'UmfpackInverse: Numeric "
-            "factorization failed.' BEFORE returning any "
-            "eigenvalues (UMFPACK's 'WARNING: matrix is singular' "
-            "line is separate output, released at process exit "
-            "when stdout is a file or a pipe) — the "
+            "factorization failed. UMFPACK ... WARNING: matrix "
+            "is singular' BEFORE returning any eigenvalues — the "
             "shifted operator A - 0*M = A has the gradient kernel "
             "in its null space, so the direct factorisation of "
             "the shift-and-invert system fails. With a small "
             "non-zero shift away from physical spectrum, the "
             "solver runs but returns eigenvalues clustered near "
             "the shift, missing the physical modes. (Verified "
-            "empirically 2026-06-01 — the prior catalog wording "
-            "'returns eigenvalues near 0' was wrong; the real "
-            "failure is the factorisation error before any "
-            "eigenvalue is returned.)",
+            "empirically: it does not return eigenvalues near "
+            "0; the failure is the factorisation error before "
+            "any eigenvalue is returned.)",
             "[API] Eigenvalue solvers return complex values even "
             "for real-symmetric problems — take .real before "
             "comparison. Signal: numpy.array(ArnoldiSolver result) "
@@ -183,11 +185,10 @@ KNOWLEDGE = {
             "NgException('Operator \"curl\" does not exist for "
             "VectorH1FESpace!') in both dimensions. Signal: grep "
             "for 'boundaryrot' in 3D, 'does not exist for "
-            "H1HighOrderFESpace' in 2D. (Verified empirically "
-            "2026-08-03 on NGSolve 6.2.2604 — the prior entry "
-            "gave only the 2-D message.)",
-            "[Syntax] grad() IS defined on HCurl — the prior "
-            "catalog reason for this pitfall was WRONG. On a 3D "
+            "H1HighOrderFESpace' in 2D. (Verified "
+            "empirically on NGSolve 6.2.2604; the 3-D and "
+            "the 2-D message differ.)",
+            "[Syntax] grad() IS defined on HCurl. On a 3D "
             "HCurl(order=1), grad(u) builds fine and returns a "
             "ProxyFunction with dim=9 / dims=(3,3), and "
             "BilinearForm += InnerProduct(grad(u), grad(v))*dx "
@@ -199,8 +200,7 @@ KNOWLEDGE = {
             "NgException('SymbolicBFI needs scalar-valued "
             "CoefficientFunction') — the message mentions "
             "neither 'grad' nor 'HCurl', so don't grep for those. "
-            "(Verified empirically 2026-08-03 on NGSolve "
-            "6.2.2604 — catalog-drift correction.)",
+            "(Verified empirically on NGSolve 6.2.2604.)",
             "[API] LinearForm += f*v*dx where f is a 3-vector "
             "and v is a scalar (H1) test function is a vector-"
             "source on a scalar form. Signal: NgException about "

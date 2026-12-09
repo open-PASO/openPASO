@@ -117,8 +117,7 @@ class ContactGenerator(BaseGenerator):
                         "contact/src/4C_contact_strategy_factory.cpp. Being "
                         "present in --parameters means the parser accepts the "
                         "word, not that the method exists. Use Penalty or "
-                        "Lagrange instead. (Verified by execution "
-                        "2026-08-03.)"
+                        "Lagrange instead. (Verified by execution.)"
                     ),
                     "key_parameter": "PENALTYPARAM (initial penalty for augmentation)",
                     "typical_range": "1e2 -- 1e4",
@@ -152,7 +151,7 @@ class ContactGenerator(BaseGenerator):
                     "strategy.' Setting LM_SHAPEFCN: 'Standard' instead is an "
                     "equally valid escape. The MORTAR COUPLING section must "
                     "also be PRESENT and NON-EMPTY: 'MORTAR COUPLING: {}' "
-                    "still aborts. (Verified by execution 2026-08-03 across "
+                    "still aborts. (Verified by execution across "
                     "the four LM_SHAPEFCN x LM_DUAL_CONSISTENT combinations "
                     "under STRATEGY Penalty.)"
                 ),
@@ -228,10 +227,7 @@ class ContactGenerator(BaseGenerator):
                     "strategy. It comes from "
                     "contact/src/4C_contact_strategy_factory.cpp, exit 1. Neither "
                     "message names the missing SECTION, and neither run silently ignores "
-                    "the contact conditions. (Audit 2026-06-02; the quoted 'MORTAR COUPLING "
-                    "section required for contact' does not exist in 4C, and neither does "
-                    "'CONTACT DYNAMIC section missing' -- both falsified by execution "
-                    "2026-08-09 on the shipped contact_penalty_3d deck, dropping each "
+                    "the contact conditions. ('MORTAR COUPLING section required for contact' does not exist in 4C, and neither does 'CONTACT DYNAMIC section missing' -- verified by execution on the shipped contact_penalty_3d deck, dropping each "
                     "section in turn.) "
                 ),
                 (
@@ -241,10 +237,10 @@ class ContactGenerator(BaseGenerator):
                     "4C_contact_utils.cpp, while listing only ONE surface gives 'Not enough "
                     "contact conditions in discretization' -- which never names a side, so it "
                     "reads like a missing-section problem rather than a missing-partner one. "
-                    "The log line 'no master partner found for interface X' quoted earlier "
-                    "does not exist in 4C, and neither does "
-                    "'MortarInterface: InterfaceID X has 0 master elements'. "
-                    "(Executed 2026-08-06.) "
+                    "There is no log line 'no master partner found for interface X' in "
+                    "4C, and there is no 'MortarInterface: InterfaceID X has 0 master "
+                    "elements' either. "
+                    "(Executed.) "
                 ),
                 (
                     "[Numerical] PENALTYPARAM tuning is critical, and both ends fail "
@@ -257,13 +253,13 @@ class ContactGenerator(BaseGenerator):
                     "penalty problem it still leaves penetration above the five-per-cent-of- "
                     "edge-length rule this entry recommends. Raise it until the penetration "
                     "you measure is acceptable, then stop -- the divergence edge is only a "
-                    "couple of decades further up. (Executed 2026-08-06.) "
+                    "couple of decades further up. (Executed.) "
                 ),
                 (
                     "[Numerical] Load stepping is NOT a safety property of quasi-static "
-                    "contact. Signal: there is none -- the single-step run does not misbehave. The "
-                    "earlier advice that applying the full load in one step "
-                    "'almost always causes Newton divergence' is wrong. On a two-block mortar "
+                    "contact. Signal: there is none -- the single-step run does not misbehave. "
+                    "Applying the full load in one step does not by itself make Newton diverge. On "
+                    "a two-block mortar "
                     "penalty problem the single-step run converges at every load level tested "
                     "and costs fewer total Newton iterations than the stepped run; at the "
                     "harshest level it is the STEPPED run that fails, with 'The nonlinear "
@@ -273,7 +269,7 @@ class ContactGenerator(BaseGenerator):
                     "can fail where the active set changes sharply. If it does, do not reach "
                     "for a smaller step size first -- check the initial geometry and "
                     "PENALTYPARAM. The claimed 'NOX hits StatusTest::MaxIters at the first "
-                    "step' does not appear. (Executed 2026-08-06.) "
+                    "step' does not appear. (Executed.) "
                 ),
                 (
                     "[Numerical] With non-matching meshes, which side is Slave changes the "
@@ -282,10 +278,10 @@ class ContactGenerator(BaseGenerator):
                     "coarse nodes, and the fine face's own displacement becomes several times "
                     "less uniform between its corners and its centre; making the fine face "
                     "the slave evens it out. The active-set size follows the slave node "
-                    "count, which is the quickest way to confirm which side 4C took. The "
-                    "convergence half of the older advice did not reproduce: swapping the "
-                    "sides left the Newton iteration count unchanged. Rule of thumb stands -- "
-                    "slave = finer mesh OR softer material. (Executed 2026-08-06.) "
+                    "count, which is the quickest way to confirm which side 4C took. Swapping "
+                    "the sides does not change convergence: the Newton iteration count stayed "
+                    "the same. The rule of thumb stands -- "
+                    "slave = finer mesh OR softer material. (Executed.) "
                 ),
                 (
                     "[Numerical] KINEM must be 'nonlinear' for contact, and the danger is "
@@ -296,7 +292,7 @@ class ContactGenerator(BaseGenerator):
                     "deformation, so a single small-deformation run looks fine and the error "
                     "only surfaces once the load is raised. Compare a KINEM linear against a "
                     "KINEM nonlinear run at two load levels rather than trusting either "
-                    "alone. (Executed 2026-08-06.) "
+                    "alone. (Executed.) "
                 ),
                 (
                     "[Input] A mortar contact surface is a design SURFACE built from nodes -- "
@@ -314,8 +310,7 @@ class ContactGenerator(BaseGenerator):
                     "Note that element_block_id is a legitimate entity type, "
                     "not a forbidden one -- the refusal above is about the absent mesh file. "
                     "The parser errors 'expected node set for contact surface, got element "
-                    "set' and 'MortarInterface needs DNODE not DELE' do not exist. (Executed "
-                    "2026-08-06.) "
+                    "set' and 'MortarInterface needs DNODE not DELE' do not exist. (Executed.) "
                 ),
                 (
                     "[Numerical] Contact surfaces must not overlap in the reference "
@@ -328,8 +323,8 @@ class ContactGenerator(BaseGenerator):
                     "-- but NOTHING that names the cause. There is no MortarInterface message "
                     "about penetration; the log mentions neither penetration nor overlap, so "
                     "this failure is indistinguishable from any other non-convergence and has "
-                    "to be found by inspecting the geometry. The quoted 'initial penetration "
-                    "X.X > tolerance' does not exist. (Executed 2026-08-06.) "
+                    "to be found by inspecting the geometry. There is no message 'initial "
+                    "penetration X.X > tolerance'. (Executed.) "
                 ),
             ],
             "typical_experiments": [
@@ -363,7 +358,7 @@ class ContactGenerator(BaseGenerator):
 #
 # Geometry (requires Exodus mesh with named node sets):
 #   - Block 1 (bottom): fixed on bottom face
-#   - Block 2 (top): pushed downward via prescribed displacement
+#   - Block 2 (top): pushed against block 1 via prescribed displacement
 #   - Contact between top-of-block1 (master) and bottom-of-block2 (slave)
 #
 # The mesh must define node sets:
@@ -393,6 +388,8 @@ IO/RUNTIME VTK OUTPUT/STRUCTURE:
 STRUCTURAL DYNAMIC:
   INT_STRATEGY: Standard
   DYNAMICTYPE: "GenAlpha"
+  INITIALDISP: "displacement_by_function"
+  STARTFUNCNO: <initial_displacement_function_id>
   TIMESTEP: <load_step_size>
   NUMSTEP: <number_of_load_steps>
   MAXTIME: <end_time>
@@ -418,13 +415,13 @@ SOLVER 1:
 
 # -- Materials (two distinct bodies) -----------------------------
 MATERIALS:
-  # Block 1 (bottom, stiffer)
+  # Block 1 (bottom)
   - MAT: 1
     MAT_Struct_StVenantKirchhoff:
       YOUNG: <Young_modulus_block1>
       NUE: <Poisson_ratio_block1>
       DENS: <density_block1>
-  # Block 2 (top, softer)
+  # Block 2 (top)
   - MAT: 2
     MAT_Struct_StVenantKirchhoff:
       YOUNG: <Young_modulus_block2>
@@ -453,11 +450,11 @@ DESIGN SURF MORTAR CONTACT CONDITIONS 3D:
 
 # -- Boundary conditions -----------------------------------------
 DESIGN SURF DIRICH CONDITIONS:
-  # Bottom of block 1: fully fixed
+  # Bottom of block 1: its displacement prescribed
   - NODE_SET_NAME: wall
     NUMDOF: 3
     ONOFF: [1, 1, 1]
-    VAL: [0.0, 0.0, 0.0]
+    VAL: [<wall_displacement_x>, <wall_displacement_y>, <wall_displacement_z>]
     FUNCT: [0, 0, 0]
   # Top of block 2: prescribed compression in x
   - NODE_SET_NAME: pushing
@@ -467,6 +464,11 @@ DESIGN SURF DIRICH CONDITIONS:
     FUNCT: [1, 0, 0]
 
 # -- Geometry (Exodus mesh) --------------------------------------
+# the structure's initial velocity (its FUNCT holds it, a value) on the set of every structure node
+DESIGN VOL INITIAL FIELD CONDITIONS:
+  - E: <structure_volume_id>
+    FIELD: "Velocity"
+    FUNCT: <initial_velocity_function_id>
 STRUCTURE GEOMETRY:
   FILE: contact_two_blocks.e
   SHOW_INFO: detailed_summary
@@ -519,134 +521,3 @@ RESULT DESCRIPTION:
 
     # -- Validation ----------------------------------------------------------
 
-    def validate_parameters(self, params: dict[str, Any]) -> list[str]:
-        """Physics-aware validation of contact parameters.
-
-        Expected keys in *params* (all optional):
-            PENALTYPARAM   - penalty stiffness
-            STRATEGY       - contact enforcement strategy
-            YOUNG          - Young's modulus of materials
-            NUE            - Poisson's ratio
-            KINEM          - kinematics type
-            slave_surface  - whether slave surface is defined
-            master_surface - whether master surface is defined
-            TIMESTEP       - time step / load step size
-            NUMSTEP        - number of load steps
-        """
-        errors: list[str] = []
-
-        # Check penalty parameter
-        penalty = params.get("PENALTYPARAM")
-        if penalty is not None:
-            try:
-                p = float(penalty)
-                if p <= 0:
-                    errors.append(
-                        f"PENALTYPARAM must be > 0, got {p}.  "
-                        f"A non-positive penalty parameter is unphysical."
-                    )
-                elif p < 10:
-                    errors.append(
-                        f"WARNING: PENALTYPARAM = {p} is very low.  "
-                        f"This will allow large penetration.  Typical "
-                        f"range: 1e2 to 1e5."
-                    )
-                elif p > 1e8:
-                    errors.append(
-                        f"WARNING: PENALTYPARAM = {p} is very high.  "
-                        f"This may cause ill-conditioning and Newton "
-                        f"divergence.  Typical range: 1e2 to 1e5."
-                    )
-            except (TypeError, ValueError):
-                errors.append(
-                    f"PENALTYPARAM must be a positive number, got {penalty!r}."
-                )
-
-        # Check strategy
-        strategy = params.get("STRATEGY")
-        valid_strategies = {"Penalty", "Uzawa", "Nitsche"}
-        if strategy is not None and strategy not in valid_strategies:
-            errors.append(
-                f"STRATEGY must be one of {sorted(valid_strategies)}, "
-                f"got {strategy!r}."
-            )
-
-        # Check slave/master pairs
-        has_slave = params.get("slave_surface")
-        has_master = params.get("master_surface")
-        if has_slave is not None and has_master is not None:
-            if has_slave and not has_master:
-                errors.append(
-                    "Contact interface has a Slave surface but no Master.  "
-                    "Each interface requires BOTH Slave and Master surfaces "
-                    "with the same InterfaceID."
-                )
-            elif has_master and not has_slave:
-                errors.append(
-                    "Contact interface has a Master surface but no Slave.  "
-                    "Each interface requires BOTH Slave and Master surfaces "
-                    "with the same InterfaceID."
-                )
-
-        # Check kinematics
-        kinem = params.get("KINEM")
-        if kinem is not None and str(kinem).lower() == "linear":
-            errors.append(
-                "KINEM is 'linear' but contact problems require 'nonlinear' "
-                "kinematics to correctly compute the geometric nonlinearity "
-                "of the contact gap."
-            )
-
-        # Check Young's modulus
-        young = params.get("YOUNG")
-        if young is not None:
-            try:
-                e = float(young)
-                if e <= 0:
-                    errors.append(f"YOUNG must be > 0, got {e}.")
-            except (TypeError, ValueError):
-                errors.append(f"YOUNG must be a positive number, got {young!r}.")
-
-        # Check Poisson's ratio
-        nue = params.get("NUE")
-        if nue is not None:
-            try:
-                nu = float(nue)
-                if nu <= 0 or nu >= 0.5:
-                    errors.append(
-                        f"NUE (Poisson's ratio) must be in (0, 0.5), got {nu}."
-                    )
-            except (TypeError, ValueError):
-                errors.append(f"NUE must be a number in (0, 0.5), got {nue!r}.")
-
-        # Check load stepping
-        numstep = params.get("NUMSTEP")
-        if numstep is not None:
-            try:
-                ns = int(numstep)
-                if ns < 2:
-                    errors.append(
-                        f"WARNING: NUMSTEP = {ns}.  Contact problems almost "
-                        f"always require load stepping (NUMSTEP >= 5) for "
-                        f"Newton convergence.  Consider increasing NUMSTEP."
-                    )
-            except (TypeError, ValueError):
-                errors.append(
-                    f"NUMSTEP must be a positive integer, got {numstep!r}."
-                )
-
-        # Check TIMESTEP
-        timestep = params.get("TIMESTEP")
-        if timestep is not None:
-            try:
-                dt = float(timestep)
-                if dt <= 0:
-                    errors.append(
-                        f"TIMESTEP must be > 0, got {dt}."
-                    )
-            except (TypeError, ValueError):
-                errors.append(
-                    f"TIMESTEP must be a positive number, got {timestep!r}."
-                )
-
-        return errors

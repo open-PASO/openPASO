@@ -1,22 +1,26 @@
 """scikit-fem Poisson equation generators and knowledge."""
-import math
+
+
+from ..._placeholders import as_float, expression, is_placeholder, setting, value as _v
 
 
 def _poisson_2d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values for your specific problem.
+    """FORMAT TEMPLATE — every problem value is a SET_<name> placeholder unless params give it; determine each one for your specific problem.
 
-    Poisson -Δu = f on [0,1]² with Q1 quads, u=0 on boundary."""
-    nx = params.get("nx", 32)
-    f_val = params.get("f", 1.0)
+    Poisson -Δu = f on [0, lx] x [0, ly] with Q1 quads, u = u_boundary on the boundary."""
+    nx = _v(params, "nx")
+    f_val = _v(params, "f")
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # the square [0,lx] x [0,ly]
+    u_boundary = _v(params, "u_boundary")                # the Dirichlet value on the boundary
     return f'''\
-"""Poisson -Δu = {f_val} on [0,1]², Q1 quads, u=0 on boundary — scikit-fem"""
+"""Poisson -Δu = {f_val} on [0, {lx}] x [0, {ly}], Q1 quads, u = {u_boundary} on the boundary — scikit-fem"""
 from skfem import *
 from skfem.models.poisson import laplace, unit_load
 import numpy as np
 import json
 
-# Mesh: structured quad mesh on [0,1]²
-m = MeshQuad.init_tensor(np.linspace(0, 1, {nx + 1}), np.linspace(0, 1, {nx + 1}))
+# Mesh: structured quad mesh on [0, {lx}] x [0, {ly}]
+m = MeshQuad.init_tensor(np.linspace(0, {lx}, {nx + 1}), np.linspace(0, {ly}, {nx + 1}))
 e = ElementQuad1()
 ib = Basis(m, e)
 
@@ -25,9 +29,11 @@ K = laplace.assemble(ib)
 f = ib.zeros()
 f += {f_val} * unit_load.assemble(ib)
 
-# Dirichlet BC: u=0 on all boundaries
+# Dirichlet BC: u = {u_boundary} on all boundaries
 D = ib.get_dofs().flatten()
-u = solve(*condense(K, f, D=D))
+x = ib.zeros()
+x[D] = {u_boundary}
+u = solve(*condense(K, f, x=x, D=D))
 
 max_val = u.max()
 print(f"max(u) = {{max_val:.10f}}")
@@ -54,20 +60,21 @@ print("Poisson solve complete.")
 
 
 def _poisson_2d_tri(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values for your specific problem.
+    """FORMAT TEMPLATE — every problem value is a SET_<name> placeholder unless params give it; determine each one for your specific problem.
 
-    Poisson -Δu = f on [0,1]² with P1 triangles."""
-    nx = params.get("nx", 32)
-    f_val = params.get("f", 1.0)
-    refine_level = max(int(math.log2(nx)), 3) if nx > 1 else 3
+    Poisson -Δu = f on [0, lx] x [0, ly] with P1 triangles, u = u_boundary on the boundary."""
+    nx = _v(params, "nx")                                 # the cells per side, as given
+    f_val = _v(params, "f")
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # the rectangle [0, lx] x [0, ly]
+    u_boundary = _v(params, "u_boundary")                # the Dirichlet value on the boundary
     return f'''\
-"""Poisson -Δu = {f_val} on [0,1]², P1 triangles — scikit-fem"""
+"""Poisson -Δu = {f_val} on [0, {lx}] x [0, {ly}], P1 triangles — scikit-fem"""
 from skfem import *
 from skfem.models.poisson import laplace, unit_load
 import numpy as np
 import json
 
-m = MeshTri.init_symmetric().refined({refine_level})
+m = MeshTri.init_tensor(np.linspace(0, {lx}, {nx + 1}), np.linspace(0, {ly}, {nx + 1}))
 e = ElementTriP1()
 ib = Basis(m, e)
 
@@ -75,8 +82,11 @@ K = laplace.assemble(ib)
 f = ib.zeros()
 f += {f_val} * unit_load.assemble(ib)
 
+# Dirichlet BC: u = {u_boundary} on all boundaries
 D = ib.get_dofs().flatten()
-u = solve(*condense(K, f, D=D))
+x = ib.zeros()
+x[D] = {u_boundary}
+u = solve(*condense(K, f, x=x, D=D))
 
 max_val = u.max()
 print(f"max(u) = {{max_val:.10f}}")
@@ -87,7 +97,7 @@ import meshio
 # WriteError 'Unexpected cells array shape (n, 3) for quad
 # cells. Expected shape [:, 4]'. Same class of typo fixed
 # in _poisson_3d (hexahedron); this 2d_tri row was missed
-# until the 2026-06-02 Layer-F coverage audit.
+# until a coverage audit.
 cells = [("triangle", m.t.T)]
 points = np.column_stack([m.p.T, np.zeros(m.p.shape[1])]) if m.p.shape[0] == 2 else m.p.T
 mio = meshio.Mesh(points, cells, point_data={{"phi": u}})
@@ -100,19 +110,21 @@ with open("results_summary.json", "w") as _f:
 
 
 def _poisson_3d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values for your specific problem.
+    """FORMAT TEMPLATE — every problem value is a SET_<name> placeholder unless params give it; determine each one for your specific problem.
 
-    Poisson on [0,1]³ with hex elements."""
-    nx = params.get("nx", 8)
-    f_val = params.get("f", 1.0)
+    Poisson on [0, lx] x [0, ly] x [0, lz] with hex elements, u = u_boundary on the boundary."""
+    nx = _v(params, "nx")
+    f_val = _v(params, "f")
+    lx, ly, lz = _v(params, "lx"), _v(params, "ly"), _v(params, "lz")   # the cube [0,lx] x [0,ly] x [0,lz]
+    u_boundary = _v(params, "u_boundary")                # the Dirichlet value on the boundary
     return f'''\
-"""Poisson -Δu = {f_val} on [0,1]³, Hex1 — scikit-fem"""
+"""Poisson -Δu = {f_val} on [0, {lx}] x [0, {ly}] x [0, {lz}], Hex1 — scikit-fem"""
 from skfem import *
 from skfem.models.poisson import laplace, unit_load
 import numpy as np
 import json
 
-m = MeshHex.init_tensor(np.linspace(0,1,{nx+1}), np.linspace(0,1,{nx+1}), np.linspace(0,1,{nx+1}))
+m = MeshHex.init_tensor(np.linspace(0,{lx},{nx+1}), np.linspace(0,{ly},{nx+1}), np.linspace(0,{lz},{nx+1}))
 e = ElementHex1()
 ib = Basis(m, e)
 
@@ -120,8 +132,11 @@ K = laplace.assemble(ib)
 f = ib.zeros()
 f += {f_val} * unit_load.assemble(ib)
 
+# Dirichlet BC: u = {u_boundary} on all boundaries
 D = ib.get_dofs().flatten()
-u = solve(*condense(K, f, D=D))
+x = ib.zeros()
+x[D] = {u_boundary}
+u = solve(*condense(K, f, x=x, D=D))
 print(f"3D Poisson max(u) = {{u.max():.10f}}")
 
 import meshio
@@ -166,8 +181,8 @@ KNOWLEDGE = {
             "WriteError 'Unexpected cells array shape (n, 8) for "
             "quad cells. Expected shape [:, 4].' emitted from "
             "mio.write(...). Same pattern: MeshTet -> 'tetra', "
-            "MeshLine -> 'line'. (Verified empirically 2026-06-01 "
-            "— Layer F poisson_3d catch.)",
+            "MeshLine -> 'line'. (Verified empirically; "
+            "caught in the poisson_3d template.)",
             "[API] scikit-fem is an ASSEMBLY library — laplace/"
             "unit_load build the K matrix and load vector, then "
             "you call solve(*condense(K, f, D=D)) yourself. "
@@ -183,7 +198,7 @@ KNOWLEDGE = {
             "and spsolve, factorized and cg on the SAME condensed "
             "system agree, which is what makes swapping the "
             "solver a single-line user-level change. (Verified "
-            "empirically 2026-08-06 on skfem 12.0.1 — previously "
+            "empirically on skfem 12.0.1 — previously "
             "carried as an inherited claim.)",
             "[API] basis.get_dofs(name) only works on a mesh "
             "where m.boundaries contains the name — and "
@@ -200,14 +215,13 @@ KNOWLEDGE = {
             "the call returns a DofsView whose flatten() length "
             "matches the number of edge nodes (5 for a 5x5 "
             "ElementQuad1 mesh's left edge). (Verified "
-            "empirically 2026-06-01 — Tier-2 fixture "
+            "empirically — fixture "
             "poisson_get_dofs_named_boundary in scripts/"
             "tier2_fixtures/skfem/.)",
             "[API] VTU output in scikit-fem 12.x is via "
             "skfem.io.meshio.to_meshio(mesh, point_data=...) — "
-            "the function is NOT removed in v12+; it lives in "
-            "skfem.io.meshio and is not (and never was) "
-            "re-exported at the TOP-LEVEL skfem namespace. "
+            "the function is NOT removed in v12+, it has only "
+            "been removed from the TOP-LEVEL skfem namespace. "
             "(hasattr(skfem, 'to_meshio') is False; "
             "hasattr(skfem.io.meshio, 'to_meshio') is True.) "
             "skfem.io.meshio.to_meshio handles cell-type "
@@ -216,9 +230,7 @@ KNOWLEDGE = {
             ".write('result.vtu'). Signal: import path "
             "skfem.io.meshio.to_meshio resolves; "
             "to_meshio(mesh).cells[0].type matches the source "
-            "mesh element ('quad' for MeshQuad). (Catalog-drift "
-            "correction verified empirically 2026-06-01 — same "
-            "Tier-2 fixture as #1.)",
+            "mesh element ('quad' for MeshQuad). (Verified empirically — same fixture as #1.)",
             "[API] Dirichlet elimination is handled by passing "
             "the constrained DOFs to condense(K, f, D=D); "
             "solve(*condense(K, f, D=D)) returns the full "
@@ -228,18 +240,13 @@ KNOWLEDGE = {
             "non-homogeneous BCs use condense(K, f, D=D, x=g) "
             "where g is the full-length BC vector. Signal: "
             "condense's call signature accepts D as positional or "
-            "keyword. CORRECTION 2026-08-03: passing the "
-            "DofsView object itself (instead of .flatten()) does "
+            "keyword. Passing the DofsView object itself (instead of .flatten()) does "
             "NOT produce wrong results on skfem 12.0.1 — "
             "solve(*condense(K, f, D=basis.get_dofs())) returns "
             "a vector bit-identical to the .flatten() version "
-            "(both max|u| = 7.0312e-02 on MeshTri().refined(2) "
-            "with unit_load). .flatten() remains the documented "
-            "and portable spelling, but the earlier warning "
-            "about silently wrong results was stale and would "
-            "have sent an "
-            "agent hunting a non-existent bug. (Verified "
-            "empirically 2026-08-03 on skfem 12.0.1.)",
+            "(the same max|u| on MeshTri().refined(2) "
+            "with unit_load). .flatten() is the documented and portable spelling, and there is no silently-wrong-results bug to hunt. (Verified "
+            "empirically on skfem 12.0.1.)",
             "[API] Element catalog by cell type: ElementTriP1/P2/"
             "P3 for triangles, ElementQuad1/Quad2 for quads, "
             "ElementTetP1/P2 for tetrahedra, ElementHex1/Hex2 "
@@ -247,11 +254,8 @@ KNOWLEDGE = {
             "/ ElementTetMini / etc. for mixed methods. Signal: "
             "skfem.ElementTriP1, skfem.ElementQuad1, "
             "skfem.ElementHex1 are all attributes; "
-            "type(ElementTriP1()).__bases__ is (ElementH1,), "
-            "and ElementH1 subclasses skfem.element.Element (a "
-            "plain base class, not an abc.ABC). (Catalog claim "
-            "inherited; not separately "
-            "Tier-2 falsified this iteration.)",
+            "type(ElementTriP1()).__bases__ shows the Element "
+            "ABC. (Not verified by execution.)",
             "[API] skfem.quadrature.get_quadrature has a hard "
             "norder ceiling per reference domain: TRIANGLE order "
             "<= 19, TETRAHEDRON order <= 9. Tabulated rules stop "
@@ -274,9 +278,8 @@ KNOWLEDGE = {
             "NotImplementedError('The given reference domain type "
             "\\'triangle\\' is not supported!'), which is easy to "
             "mistake for the ceiling error. (File walk "
-            "skfem/quadrature.py + live re-probe 2026-06-04; "
-            "re-verified 2026-08-03 on skfem 12.0.1 — the "
-            "tetrahedron ceiling was WRONG, it is 9 not 8.)",
+            "skfem/quadrature.py and a live probe on skfem "
+            "12.0.1: the tetrahedron ceiling is 9, not 8.)",
             "[Numerical] Element order vs L2 convergence rate "
             "was measured on this install for ElementTriP1, P2 "
             "and P3 with a manufactured solution and homogeneous "
@@ -304,9 +307,7 @@ KNOWLEDGE = {
             "order is short of deg+1, look at the assembly "
             "quadrature and the mesh sequence rather than at the "
             "error functional's own quadrature. (Verified "
-            "empirically 2026-08-06 on skfem 12.0.1 — the "
-            "'default intorder can cost you an apparent order' "
-            "signal is falsified.)",
+            "empirically on skfem 12.0.1 : the default intorder does not cost an apparent order.)",
         ],
     },
 }

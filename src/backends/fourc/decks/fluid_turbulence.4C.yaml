@@ -1,5 +1,7 @@
+# Settings kept as written (not problem values; each decides how 4C solves, never the problem): TIMEINTEGR Af_Gen_Alpha with ALPHA_M 0.83333333333333, ALPHA_F 0.66666666666666 and GAMMA 0.66666666666666 (the generalized-alpha method for first-order systems with rho_inf = 1/2, Jansen, Whiting & Hulbert 2000); ITEMAX 3 (the Newton iteration cap); CHARELELENGTH_U, DEFINITION_TAU and EVALUATION_TAU (the stabilization's definition); CANONICAL_FLOW, HOMDIR, CHA_NUMSUBDIVISIONS, SAMPLING_START, SAMPLING_STOP and DUMPING_PERIOD (the statistics 4C samples and when); RESULTSEVERY, RESTARTEVERY and INTERVAL_STEPS (output); ABSTREETOL (the periodic node search's tolerance); SOLVER 1 UMFPACK (a direct solve).
+# Structure, not problem values: the periodic conditions pair the x and z faces (ANGLE 0, LAYER 1); DESIGN VOL MODE FOR KRYLOV SPACE PROJECTION removes the pressure's constant mode (a gauge); the named SIDE and VOLUME entities select parts of the generated fluid box.
 TITLE:
-  - "Large-eddy simulation of turbulent channel flow (Smagorinsky, height 2)"
+  - "Large-eddy simulation of turbulent channel flow (Smagorinsky)"
 PROBLEM TYPE:
   PROBLEMTYPE: "Fluid"
 FLUID DYNAMIC:
@@ -8,9 +10,9 @@ FLUID DYNAMIC:
   ALPHA_M: 0.83333333333333
   ALPHA_F: 0.66666666666666
   GAMMA: 0.66666666666666
-  TIMESTEP: 0.005
-  NUMSTEP: 10
-  MAXTIME: 100
+  TIMESTEP: <timestep>
+  NUMSTEP: <number_of_steps>
+  MAXTIME: <end_time>
   ITEMAX: 3
   INITIALFIELD: "field_by_function"
   STARTFUNCNO: 1
@@ -30,7 +32,7 @@ FLUID DYNAMIC/TURBULENCE MODEL:
   SAMPLING_STOP: 10
   DUMPING_PERIOD: 0
 FLUID DYNAMIC/SUBGRID VISCOSITY:
-  C_SMAGORINSKY: 0.1
+  C_SMAGORINSKY: <smagorinsky_constant>
 SOLVER 1:
   SOLVER: "UMFPACK"
   NAME: "Fluid_Solver"
@@ -43,27 +45,27 @@ IO/RUNTIME VTK OUTPUT/FLUID:
 MATERIALS:
   - MAT: 1
     MAT_fluid:
-      DYNVISCOSITY: 0.002531646
-      DENSITY: 1
+      DYNVISCOSITY: <fluid_dynviscosity>
+      DENSITY: <fluid_density>
 FUNCT1:
   - COMPONENT: 0
-    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "(1-y*y)*21.3*(1.0+0.2*cos(10*y+3*z))"
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_velocity_x>"
   - COMPONENT: 1
-    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "0"
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_velocity_y>"
   - COMPONENT: 2
-    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "(1-y*y)*0.5*(1.0+cos(17*y+3+11*x))"
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_velocity_z>"
   - COMPONENT: 3
-    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "0"
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_pressure>"
 DESIGN SURF DIRICH CONDITIONS:
   - E: 3
     NUMDOF: 4
     ONOFF: [1, 1, 1, 0]
-    VAL: [0, 0, 0, 0]
+    VAL: [<lower_wall_velocity_x>, <lower_wall_velocity_y>, <lower_wall_velocity_z>, 0]
     FUNCT: [0, 0, 0, 0]
   - E: 4
     NUMDOF: 4
     ONOFF: [1, 1, 1, 0]
-    VAL: [0, 0, 0, 0]
+    VAL: [<upper_wall_velocity_x>, <upper_wall_velocity_y>, <upper_wall_velocity_z>, 0]
     FUNCT: [0, 0, 0, 0]
 DESIGN SURF PERIODIC BOUNDARY CONDITIONS:
   - E: 1
@@ -98,7 +100,7 @@ DESIGN VOL NEUMANN CONDITIONS:
   - E: 1
     NUMDOF: 4
     ONOFF: [1, 0, 0, 0]
-    VAL: [1, 0, 0, 0]
+    VAL: [<body_force_x>, 0, 0, 0]
     FUNCT: [0, 0, 0, 0]
     TYPE: "Dead"
 DESIGN VOL MODE FOR KRYLOV SPACE PROJECTION:
@@ -117,9 +119,9 @@ DSURF-NODE TOPOLOGY:
 DVOL-NODE TOPOLOGY:
   - "VOLUME fluid DVOL 1"
 FLUID DOMAIN:
-  bottom_corner_point: [0, -1, 0]
-  top_corner_point: [2, 1, 1]
-  subdivisions: [8, 8, 8]
+  bottom_corner_point: <channel_box_bottom_corner>
+  top_corner_point: <channel_box_top_corner>
+  subdivisions: <channel_box_subdivisions>
   elements:
     FLUID:
       HEX8:

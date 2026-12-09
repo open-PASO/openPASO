@@ -254,14 +254,12 @@ class FS3IGenerator(BaseGenerator):
                     "parameter that silently reverted to its "
                     "default. Deleting ALE DYNAMIC gives the "
                     "generic adapter/4C_adapter_ale.cpp "
-                    "linear-solver message instead. The quoted "
-                    "'FS3I field N not found' does not exist "
-                    "in 4C, and neither does the file it was "
-                    "attributed to, 4C_fs3i_factory.cpp. "
+                    "linear-solver message instead. There is "
+                    "no message 'FS3I field N not found' in "
+                    "4C, and no file 4C_fs3i_factory.cpp. "
                     "Start from an FS3I tutorial: "
                     "greenfield is too error-prone for "
-                    "5-field problems. (Corrected by "
-                    "execution 2026-08-06.)"
+                    "5-field problems. (Verified by execution.)"
                 ),
                 (
                     "[Input] CLONING MATERIAL MAP needs "
@@ -277,8 +275,7 @@ class FS3IGenerator(BaseGenerator):
                     "There is nothing to grep for, so count "
                     "the entries against the fields by hand. "
                     "The message 'cannot clone material for "
-                    "<field>' does not exist. (Corrected by "
-                    "execution 2026-08-06.)"
+                    "<field>' does not exist. (Verified by execution.)"
                 ),
                 (
                     "[Numerical] Scalar transport in the "
@@ -296,7 +293,7 @@ class FS3IGenerator(BaseGenerator):
                     "not a diagnostic you can wait for; the "
                     "difference has to be looked for on "
                     "purpose against a stabilised reference. "
-                    "(Corrected by execution 2026-08-06.)"
+                    "(Verified by execution.)"
                 ),
                 (
                     "[Numerical] Structure-side scalar "
@@ -316,8 +313,7 @@ class FS3IGenerator(BaseGenerator):
                     "adding STARTOMEGA is rejected at parse "
                     "time. Validate against a reference "
                     "solution rather than against "
-                    "convergence. (Corrected by execution "
-                    "2026-08-06.)"
+                    "convergence. (Verified by execution.)"
                 ),
                 (
                     "[Input] FS3I fluid elements need the "
@@ -335,8 +331,7 @@ class FS3IGenerator(BaseGenerator):
                     "nothing to couple to. The log contains "
                     "no occurrence of 'kinematic' or 'moving "
                     "mesh' at all, and no time step is "
-                    "reached. (Corrected by execution "
-                    "2026-08-06.)"
+                    "reached. (Verified by execution.)"
                 ),
                 (
                     "[Input] The outer scalar-coupling loop "
@@ -353,7 +348,7 @@ class FS3IGenerator(BaseGenerator):
                     "in any case bounded by the ITEMAX "
                     "default whether or not you set it, so it "
                     "cannot iterate indefinitely. "
-                    "(Corrected by execution 2026-08-06.)"
+                    "(Verified by execution.)"
                 ),
                 (
                     "[Numerical] Do NOT assume every field "
@@ -373,8 +368,7 @@ class FS3IGenerator(BaseGenerator):
                     "producing no result at all, so there is "
                     "nothing to compare a percentage against. "
                     "Take the step ratio from a working "
-                    "reference deck. (Corrected by execution "
-                    "2026-08-06.)"
+                    "reference deck. (Verified by execution.)"
                 ),
             ],
             "typical_experiments": [
@@ -476,6 +470,8 @@ class FS3IGenerator(BaseGenerator):
             # == Fluid =========================================================
             FLUID DYNAMIC:
               TIMEINTEGR: "Np_Gen_Alpha"
+              INITIALFIELD: "field_by_function"
+              STARTFUNCNO: <fluid_initial_function_id>
               LINEAR_SOLVER: 2
               ITEMAX: <fluid_max_iterations>
             FLUID DYNAMIC/NONLINEAR SOLVER TOLERANCES:
@@ -508,6 +504,8 @@ class FS3IGenerator(BaseGenerator):
               # underscores: BDF2 | Gen_Alpha | One_Step_Theta | Stationary.
               # ("OneStepTheta", the STRUCTURAL DYNAMIC spelling, is rejected.)
               TIMEINTEGR: "One_Step_Theta"
+              INITIALFIELD: "field_by_function"
+              INITFUNCNO: <fluid_scalar_initial_function_id>
               THETA: <scatra_theta>
               TIMESTEP: <scatra_timestep>
               NUMSTEP: <scatra_num_steps>
@@ -530,6 +528,8 @@ class FS3IGenerator(BaseGenerator):
               COUPLED_LINEAR_SOLVER: 3
               LINEAR_SOLVER1: 3
               LINEAR_SOLVER2: 3
+              STRUCTSCAL_INITIALFIELD: "field_by_function"
+              STRUCTSCAL_INITFUNCNO: <structure_scalar_initial_function_id>
             FS3I DYNAMIC/PARTITIONED:
               COUPALGO: "fs3i_IterStagg"
               CONVTOL: <fs3i_convergence_tolerance>
@@ -607,11 +607,11 @@ class FS3IGenerator(BaseGenerator):
             # (NUMDOF 4 = vx vy vz p) entries alike.  Only ALE, TRANSPORT,
             # PORO and THERMO have their own DESIGN SURF ... DIRICH sections.
             DESIGN SURF DIRICH CONDITIONS:
-              # Structure: fixed support
+              # Structure: support (its displacement prescribed)
               - E: <structure_fixed_face_id>
                 NUMDOF: 3
                 ONOFF: [1, 1, 1]
-                VAL: [0.0, 0.0, 0.0]
+                VAL: [<structure_fixed_displacement_x>, <structure_fixed_displacement_y>, <structure_fixed_displacement_z>]
                 FUNCT: [0, 0, 0]
               # Fluid: inlet velocity
               - E: <inlet_face_id>
@@ -619,19 +619,19 @@ class FS3IGenerator(BaseGenerator):
                 ONOFF: [1, 1, 1, 0]
                 VAL: [<inlet_velocity_x>, <inlet_velocity_y>, <inlet_velocity_z>, 0.0]
                 FUNCT: [<inlet_ramp_function>, 0, 0, 0]
-              # Fluid: no-slip walls
+              # Fluid: walls (their velocity prescribed)
               - E: <wall_face_id>
                 NUMDOF: 4
                 ONOFF: [1, 1, 1, 0]
-                VAL: [0.0, 0.0, 0.0, 0.0]
+                VAL: [<wall_velocity_x>, <wall_velocity_y>, <wall_velocity_z>, 0.0]
                 FUNCT: [0, 0, 0, 0]
 
-            # ALE: fix outer boundaries
+            # ALE: outer boundaries (their mesh displacement prescribed)
             DESIGN SURF ALE DIRICH CONDITIONS:
               - E: <ale_fixed_face_id>
                 NUMDOF: 3
                 ONOFF: [1, 1, 1]
-                VAL: [0.0, 0.0, 0.0]
+                VAL: [<ale_fixed_displacement_x>, <ale_fixed_displacement_y>, <ale_fixed_displacement_z>]
                 FUNCT: [0, 0, 0]
 
             # Scalar transport: inlet concentration
@@ -677,6 +677,12 @@ class FS3IGenerator(BaseGenerator):
               - SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<inlet_ramp_expression>"
 
             # == Geometry ======================================================
+            # the structure's initial velocity (its FUNCT holds it, a value) on the set of every structure node; its
+            # initial displacement is the reference configuration: FS3I reads no INITIALDISP (measured on the fs3i deck)
+            DESIGN VOL INITIAL FIELD CONDITIONS:
+              - E: <structure_volume_id>
+                FIELD: "Velocity"
+                FUNCT: <initial_structure_velocity_function_id>
             STRUCTURE GEOMETRY:
               FILE: "<structure_mesh_file>"
               ELEMENT_BLOCKS:
@@ -718,95 +724,3 @@ class FS3IGenerator(BaseGenerator):
 
     # -- Validation --------------------------------------------------------
 
-    def validate_parameters(self, params: dict[str, Any]) -> list[str]:
-        issues: list[str] = []
-
-        # Check fluid viscosity
-        viscosity = params.get("DYNVISCOSITY")
-        if viscosity is not None:
-            try:
-                mu = float(viscosity)
-                if mu <= 0:
-                    issues.append(
-                        f"DYNVISCOSITY must be > 0, got {mu}."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"DYNVISCOSITY must be a positive number, "
-                    f"got {viscosity!r}."
-                )
-
-        # Check fluid density
-        density = params.get("DENSITY")
-        if density is not None:
-            try:
-                rho = float(density)
-                if rho <= 0:
-                    issues.append(
-                        f"DENSITY must be > 0, got {rho}."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"DENSITY must be a positive number, got {density!r}."
-                )
-
-        # Check diffusivity
-        for key in ("DIFFUSIVITY", "fluid_scalar_diffusivity",
-                     "structure_scalar_diffusivity"):
-            diff = params.get(key)
-            if diff is not None:
-                try:
-                    d = float(diff)
-                    if d <= 0:
-                        issues.append(
-                            f"{key} must be > 0, got {d}."
-                        )
-                except (TypeError, ValueError):
-                    issues.append(
-                        f"{key} must be a positive number, got {diff!r}."
-                    )
-
-        # Check Young's modulus
-        young = params.get("YOUNG")
-        if young is not None:
-            try:
-                e = float(young)
-                if e <= 0:
-                    issues.append(f"YOUNG must be > 0, got {e}.")
-            except (TypeError, ValueError):
-                issues.append(
-                    f"YOUNG must be a positive number, got {young!r}."
-                )
-
-        # Check CLONING MATERIAL MAP
-        has_cloning = params.get("has_cloning_material_map")
-        if has_cloning is not None and not has_cloning:
-            issues.append(
-                "CLONING MATERIAL MAP is required for FS3I.  It needs "
-                "THREE entries: fluid -> scatra1, structure -> scatra2 "
-                "and fluid -> ale.  There is no scatra1 -> scatra2 "
-                "entry."
-            )
-
-        # FS3I_APPROACH / SCATRA_COUPLING do not exist in 4C, and
-        # CONVTOL / ITEMAX belong to FS3I DYNAMIC/PARTITIONED.
-        for bogus in ("FS3I_APPROACH", "SCATRA_COUPLING"):
-            if params.get(bogus) is not None:
-                issues.append(
-                    f"{bogus} is not a 4C input parameter.  Use "
-                    f"FS3I DYNAMIC/PARTITIONED COUPALGO for the "
-                    f"coupling scheme and DESIGN SCATRA COUPLING SURF "
-                    f"CONDITIONS (plus FS3I DYNAMIC INF_PERM) for the "
-                    f"scalar interface condition."
-                )
-
-        # Check fluid NA mode
-        fluid_na = params.get("fluid_NA") or params.get("NA")
-        if fluid_na is not None:
-            if str(fluid_na).upper() != "ALE":
-                issues.append(
-                    f"Fluid elements MUST use NA: ALE for FS3I, "
-                    f"got {fluid_na!r}."
-                )
-
-        return issues

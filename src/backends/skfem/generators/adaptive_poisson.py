@@ -1,9 +1,8 @@
 """scikit-fem adaptive Poisson (h-adaptive) generator and knowledge.
 
-Mirrors scikit-fem upstream ex22 (adaptive Poisson on an L-shaped domain
-with a residual estimator). The backend previously had `poisson` (uniform
-mesh) but no adaptive h-refinement loop, leaving a clear gap relative to
-upstream.
+Mirrors scikit-fem upstream ex11 (adaptive Poisson) and ex22 (residual
+estimator). The backend previously had `poisson` (uniform mesh) but no
+adaptive h-refinement loop, leaving a clear gap relative to upstream.
 
 The residual error estimator (Babuška-Rheinboldt) for -Δu = f on P1 is
 
@@ -15,16 +14,24 @@ repeat until a target DOF budget is reached.
 """
 
 
+from ..._placeholders import as_float, expression, is_placeholder, setting, value as _v
+
+
 def _adaptive_poisson_2d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate
-    values for your specific problem.
+    """FORMAT TEMPLATE — every problem value is a SET_<name> placeholder
+    unless params give it; determine each one for your specific problem.
 
     h-adaptive Poisson with Babuška-Rheinboldt residual estimator,
     L-shaped re-entrant-corner mesh as a canonical test (the
     singular gradient at the corner drives refinement)."""
-    n_iters = params.get("n_iters", 5)
-    theta = params.get("theta", 0.5)
-    dof_budget = params.get("dof_budget", 20000)
+    # settings (not problem values): the number of solve-estimate-mark-refine cycles, the marking fraction and
+    # the DOF cap; they decide when and where the adaptive loop refines, not the problem
+    n_iters = setting(params, "n_iters", 5)
+    theta = setting(params, "theta", 0.5)
+    dof_budget = setting(params, "dof_budget", 20000)
+    a = _v(params, "a")                                  # the L-domain [-a,a]^2 minus [0,a]x[0,a]
+    f_val = _v(params, "f")                              # the constant source
+    u_boundary = _v(params, "u_boundary")                # the Dirichlet value on the boundary
     return f'''\
 """h-adaptive Poisson with residual estimator — scikit-fem"""
 from skfem import (MeshTri, Basis, ElementTriP1, solve, condense,
@@ -35,17 +42,17 @@ from skfem.assembly import asm
 import numpy as np
 import json
 
-# L-shaped domain by removing the (0,1)x(0,1) quadrant from
-# (-1,1)x(-1,1). The re-entrant corner at (0,0) drives the
-# refinement: solution gradient is unbounded there for f=1.
+# L-shaped domain by removing the (0,{a:g})x(0,{a:g}) quadrant from
+# (-{a:g},{a:g})x(-{a:g},{a:g}). The re-entrant corner at (0,0) drives the
+# refinement: the solution gradient is unbounded there for generic data.
 def _build_lshape():
     # Build by manually specifying nodes + triangles.  Six
-    # quadrants of the [-1,1]^2 square, minus the upper-right one,
+    # quadrants of the [-{a:g},{a:g}]^2 square, minus the upper-right one,
     # cut into right triangles.
     p = np.array([
-        [-1.0, -1.0], [0.0, -1.0], [1.0, -1.0],
-        [-1.0,  0.0], [0.0,  0.0], [1.0,  0.0],
-        [-1.0,  1.0], [0.0,  1.0],
+        [-{a}, -{a}], [0.0, -{a}], [{a}, -{a}],
+        [-{a},  0.0], [0.0,  0.0], [{a},  0.0],
+        [-{a},  {a}], [0.0,  {a}],
     ]).T
     t = np.array([
         [0, 1, 4], [0, 4, 3],
@@ -73,16 +80,18 @@ for k in range(n_iters):
         break
 
     K = laplace.assemble(ib)
-    f = unit_load.assemble(ib)
-    # Homogeneous Dirichlet on the whole boundary.
+    f = {f_val} * unit_load.assemble(ib)
+    # Dirichlet u = {u_boundary} on the whole boundary.
     D = ib.get_dofs().flatten()
-    u = solve(*condense(K, f, D=D))
+    x = ib.zeros()
+    x[D] = {u_boundary}
+    u = solve(*condense(K, f, x=x, D=D))
 
     # ── Residual error estimator (Babuska-Rheinboldt) ─────────
     # eta_K^2 = h_K^2 * int_K f^2 dx
     #          + 0.5 * sum_{{e in dK \\ bnd}} h_e * int_e [du/dn]^2 ds
     # For P1, Delta(u_h) = 0 inside elements, so the volume term
-    # reduces to h_K^2 * ||f||^2_K with f = 1.
+    # reduces to h_K^2 * ||f||^2_K with the constant f = {f_val}.
 
     # Element diameter h_K ~ max edge length.
     p_t = m.p[:, m.t]                              # (2, 3, nE)
@@ -97,8 +106,8 @@ for k in range(n_iters):
     # Element area via 2D cross-product (oriented).
     area = 0.5 * np.abs(e01[0] * e20[1] - e01[1] * e20[0])
 
-    # Volume residual term (f=1 here): eta_vol^2 = h_K^2 * area.
-    eta_vol2 = (h_K ** 2) * area
+    # Volume residual term (constant f = {f_val}): eta_vol^2 = h_K^2 * area * f^2.
+    eta_vol2 = (h_K ** 2) * area * {f_val} ** 2
 
     # Jump term across interior facets:
     # For P1, grad(u) is constant on each element.  On each
@@ -156,9 +165,11 @@ for k in range(n_iters):
 e = ElementTriP1()
 ib = Basis(m, e)
 K = laplace.assemble(ib)
-f = unit_load.assemble(ib)
+f = {f_val} * unit_load.assemble(ib)
 D = ib.get_dofs().flatten()
-u = solve(*condense(K, f, D=D))
+x = ib.zeros()
+x[D] = {u_boundary}
+u = solve(*condense(K, f, x=x, D=D))
 
 import meshio
 points = np.column_stack([m.p.T, np.zeros(m.p.shape[1])])
@@ -188,9 +199,8 @@ KNOWLEDGE: dict = {
             "h-adaptive Poisson with the Babuška-Rheinboldt "
             "residual estimator on triangular P1, driven by an "
             "L-shaped re-entrant-corner test case. Matches "
-            "scikit-fem upstream ex22 (adaptive Poisson on an "
-            "L-shaped domain with a residual estimator) — the "
-            "backend previously had "
+            "scikit-fem upstream ex11 (adaptive Poisson) + ex22 "
+            "(residual estimator) — the backend previously had "
             "only uniform Poisson, so this fills the canonical "
             "h-adaptive gap."
         ),
@@ -231,8 +241,7 @@ KNOWLEDGE: dict = {
             "the gradient does not vary inside a P1 element, so "
             "the interior Laplacian is identically zero. For "
             "P2+, where it is not, the omission is a genuine "
-            "missing term. (Verified 2026-08-06 on skfem 12.0.1 "
-            "— the order-loss and plateau signal is falsified.)",
+            "missing term. (Verified on skfem 12.0.1.)",
             "[API] scikit-fem ≥ 8 expects "
             "`MeshTri.refined(element_indices)` for adaptive "
             "refinement; an index array and a boolean mask of "
@@ -256,9 +265,7 @@ KNOWLEDGE: dict = {
             "That is the shape a mask/index mix-up most easily "
             "takes. Guard by asserting the element count after "
             "refinement against what the marking step selected. "
-            "(Verified 2026-08-06 on skfem 12.0.1 — the quoted "
-            "'axis 0' wording corrected and the silent scalar "
-            "overload added.)",
+            "(Verified on skfem 12.0.1.)",
             "[API] `Basis.interpolate(u).grad` returns shape "
             "`(spatial_dim, n_elements, n_qpoints)`. For P1 the "
             "gradient is constant per element so taking "
@@ -283,10 +290,8 @@ KNOWLEDGE: dict = {
             "assertion to WRITE, not text anything prints. "
             "Downstream, η_K comes out O(1) where it should be "
             "O(h) and refinement targets scattered elements "
-            "rather than the re-entrant corner. (Verified "
-            "2026-08-06 on skfem 12.0.1 — the previously quoted "
-            "broadcast ValueError is not produced by the axis "
-            "mix-up.)",
+            "rather than the re-entrant corner. (Verified"
+            " on skfem 12.0.1 — the axis mix-up produces no broadcast ValueError.)",
             "[Mesh] `m.f2t` has shape (2, n_facets); the second "
             "row is -1 for boundary facets, and those -1 entries "
             "are exactly `m.boundary_facets()`. Select interior "
@@ -308,9 +313,8 @@ KNOWLEDGE: dict = {
             "len(m.boundary_facets()). Downstream, η_K is "
             "elevated along the boundary even on a uniform mesh "
             "with a smooth solution and refinement preferentially "
-            "refines boundary elements. (Verified 2026-08-06 on "
-            "skfem 12.0.1 — the previously quoted IndexError "
-            "'index -1 is out of bounds' never fires.)",
+            "refines boundary elements. (Verified on "
+            "skfem 12.0.1 — the IndexError 'index -1 is out of bounds' never appears.)",
             "[Numerical] Dorfler and the max-strategy are TWO "
             "DIFFERENT marking rules and their θ runs in "
             "OPPOSITE directions — 'Dorfler / max-strategy with "
@@ -337,9 +341,7 @@ KNOWLEDGE: dict = {
             "The check that discriminates is to evaluate BOTH "
             "rules on the SAME indicator field and confirm the "
             "marked-set size moves the way your rule says it "
-            "should as θ is varied. (Verified 2026-08-06 on "
-            "skfem 12.0.1 — the conflated θ convention and the "
-            "DOF-growth rule of thumb are both falsified.)",
+            "should as θ is varied. (Verified on skfem 12.0.1.)",
             "[Numerical] L-shape re-entrant corner gives a "
             "u ~ r^(2/3) singularity at (0,0); uniform "
             "refinement converges at H^1 rate 2/3 (sub-optimal), "
@@ -353,8 +355,8 @@ KNOWLEDGE: dict = {
             "refined-mesh region does not cluster around (0,0).",
         ],
         "references": [
-            "scikit-fem examples: ex22 (adaptive Poisson, "
-            "residual estimator)",
+            "scikit-fem examples: ex11 (adaptive Poisson), "
+            "ex22 (residual estimator)",
             "Babuška, I. & Rheinboldt, W. (1978) — "
             "'Error estimates for adaptive finite element "
             "computations'",

@@ -3,21 +3,27 @@
 from ._common import output_idioms
 
 
+from ..._placeholders import as_float, is_placeholder, markup_value as _v, setting
+
+
 def _axisymmetric_body_2d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values for
-    your specific problem.
+    """FORMAT TEMPLATE — every problem value is a <name> placeholder unless
+    params give it; determine each one for your specific problem.
 
     Axisymmetric flow past a body. The x axis is the axis of symmetry; the
     lower y face carries the axisymmetric boundary style and ylo must be 0.
     """
-    nx = params.get("nx", 20)
-    ny = params.get("ny", 10)
-    vstream = params.get("vstream", 3472.0)
-    temp = params.get("temp", 300.0)
-    nrho = params.get("nrho", 1.0e20)
-    fnum = params.get("fnum", 1.0e17)
-    dt = params.get("dt", 1.0e-6)
-    nsteps = params.get("nsteps", 500)
+    nx = _v(params, "nx")
+    ny = _v(params, "ny")
+    vstream = _v(params, "vstream")
+    temp = _v(params, "temp")
+    nrho = _v(params, "nrho")
+    fnum = _v(params, "fnum")
+    dt = _v(params, "dt")
+    nsteps = _v(params, "nsteps")
+    xlo, xhi, yhi = _v(params, "xlo"), _v(params, "xhi"), _v(params, "yhi")   # the box (ylo is 0 on the axis)
+    body_scale = _v(params, "body_scale")                # the scale of data.circle's body
+    vstream_y = _v(params, "vstream_y")                  # the inflow's y velocity (z: the 2d plane reduction)
     return f"""\
 # 2d axisymmetric flow past a body - SPARTA DSMC
 # The axisymmetric style 'a' is legal ONLY on the LOWER y face, so the y
@@ -28,16 +34,16 @@ dimension        2
 global           gridcut 0.0
 boundary         o ar p
 # ylo MUST be exactly 0.0 for an axisymmetric model
-create_box       -0.25 0.25 0.0 0.25 -0.5 0.5
+create_box       {xlo} {xhi} 0.0 {yhi} -0.5 0.5
 create_grid      {nx} {ny} 1
 # radial cell weighting keeps the particles-per-cell count roughly uniform
 # in a revolved domain; it is REJECTED unless the model is axisymmetric
 global           nrho {nrho} fnum {fnum} weight cell radius
 species          air.species N2
-mixture          air N2 vstream {vstream} 0.0 0.0 temp {temp}
+mixture          air N2 vstream {vstream} {vstream_y} 0.0 temp {temp}
 fix              in emit/face air xlo
 collide          vss air air.vss
-read_surf        data.circle origin 5 5 0 trans -5 -5 0 scale 0.05 0.05 1 clip
+read_surf        data.circle origin 5 5 0 trans -5 -5 0 scale {body_scale} {body_scale} 1 clip
 surf_collide     wall specular
 surf_modify      all collide wall
 timestep         {dt}
@@ -72,7 +78,7 @@ KNOWLEDGE = {
             "[Syntax] Axisymmetry is a BOUNDARY style, not a global option. "
             "There is no 'global ... axisymmetric yes' — that form does not "
             "exist in the parser at all. "
-            "Signal: 'ERROR: Illegal global command (../update.cpp:1805)' (line 2187 in 27Aug2026). "
+            "Signal: 'ERROR: Illegal global command (../update.cpp:1805)'. "
             "Write 'boundary o ar p' instead.",
 
             "[Syntax] The single-letter form of a boundary entry sets BOTH "
@@ -80,7 +86,7 @@ KNOWLEDGE = {
             "on the LOWER y face — so 'boundary p a p' is always an error. Use "
             "the two-letter form for y. "
             "Signal: 'ERROR: Only ylo boundary can be axi-symmetric "
-            "(../domain.cpp:176)' (line 175 in 27Aug2026).",
+            "(../domain.cpp:176)'.",
 
             "[Setup] An axisymmetric model requires ylo exactly 0.0, a 2d "
             "simulation, and a non-periodic yhi — but the three checks fire at "
@@ -90,17 +96,17 @@ KNOWLEDGE = {
             "0 and a validation-only pass will not catch it. "
             "Signal: 'ERROR: Box ylo must be 0.0 for axi-symmetric model "
             "(../create_box.cpp:56)'; 'ERROR: Y cannot be periodic for "
-            "axi-symmetric (../domain.cpp:181)' (line 180 in 27Aug2026); and, only once a run starts, "
+            "axi-symmetric (../domain.cpp:181)'; and, only once a run starts, "
             "'ERROR: Axi-symmetry only allowed for 2d simulation "
-            "(../domain.cpp:80)' (line 79 in 27Aug2026).",
+            "(../domain.cpp:80)'.",
 
             "[Setup] 'global weight cell radius' has TWO ordering "
             "constraints, each with its own message: the model must already be "
             "axisymmetric (so the boundary command comes first) and the grid "
             "must already exist (so create_grid comes first too). "
             "Signal: 'ERROR: Cannot use weight cell radius unless "
-            "axisymmetric (../grid.cpp:1997)' (line 2219 in 27Aug2026); 'ERROR: Cannot weight cells "
-            "before grid is defined (../grid.cpp:1983)' (line 2205 in 27Aug2026).",
+            "axisymmetric (../grid.cpp:1997)'; 'ERROR: Cannot weight cells "
+            "before grid is defined (../grid.cpp:1983)'.",
 
             "[Physics] In an axisymmetric run the cell volume grows linearly "
             "with radius, so with uniform weighting the cells near the axis "
@@ -109,21 +115,14 @@ KNOWLEDGE = {
             "the case radial weighting exists for. The size of the imbalance "
             "is set by the grid, not by a universal figure — occupancy tracks "
             "radius, so on an N-cell radial grid the outer/inner ratio is of "
-            "order 2N, and an earlier wording's 'a hundred times' was this "
-            "mechanism frozen at one grid. "
+            "order 2N, so 'a hundred times' holds for one grid only. "
             "'global weight cell radius' IS NOT FREE, and this is the part "
-            "that bites. For an axisymmetric run with 'global weight cell "
-            "radius', grid.cpp sets the weight to the cell's MEAN RADIUS "
-            "TIMES ITS X-WIDTH IN RUN LENGTH UNITS, "
-            "0.5*(hi[1]+lo[1])*(hi[0]-lo[0]) (line 2028 in SPARTA 24Sep2025, "
-            "2250 in 27Aug2026) — an absolute size, not a ratio against a "
-            "reference radius. (The mean radius alone, grid.cpp:2032 in "
-            "24Sep2025 and 2254 in 27Aug2026, is the 'radius/only' "
-            "variant.) "
+            "that bites. For an axisymmetric run grid.cpp:2032 sets the weight "
+            "to the cell's MEAN RADIUS IN RUN LENGTH UNITS, 0.5*(hi[1]+lo[1]) "
+            "— an absolute length, not a ratio against a reference radius. "
             "create_particles divides each cell's volume by that weight, so on "
             "any sub-metre domain every weight is far below 1 and the "
-            "requested particle count is inflated by roughly 1/(r*dx). "
-            "Measured on "
+            "requested particle count is inflated by roughly 1/r. Measured on "
             "a millimetre box, create_particles does not complete at all. "
             "Measured on a metre box whose fnum cannot meet the inflated "
             "request, it does something worse than failing: it WARNS, creates "

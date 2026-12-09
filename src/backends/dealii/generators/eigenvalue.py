@@ -11,13 +11,17 @@ result is verifiable against the analytic spectrum
 lambda_mn = pi^2 (m^2 + n^2): 2pi^2, 5pi^2 (x2), 8pi^2, 10pi^2 (x2).
 """
 
+from ..._placeholders import value as _v
+
 
 def _eigenvalue_2d(params: dict) -> str:
-    """FORMAT TEMPLATE: generates a runnable script. All parameter defaults are placeholders. The user/agent must set values appropriate to the specific problem being solved."""
-    refinements = params.get("refinements", 5)
-    n_eigenvalues = params.get("n_eigenvalues", 5)
+    """FORMAT TEMPLATE: generates a runnable script. Every problem value is a SET_<name> placeholder unless params give it; determine each one for your specific problem."""
+    refinements = _v(params, "refinements")
+    n_eigenvalues = _v(params, "n_eigenvalues")          # number of eigenpairs the problem asks for
+    L = _v(params, "L")                                   # domain [0, L]^2
+    degree = _v(params, "degree")                         # FE_Q degree
     return f'''\
-/* Eigenvalue problem: Laplacian on unit square — deal.II
+/* Eigenvalue problem: Laplacian on [0,{L}]^2 — deal.II
  * Find lambda, u such that: -laplacian(u) = lambda * u, u = 0 on boundary.
  *
  * Solver: deflated INVERSE POWER ITERATION on the generalized problem
@@ -26,9 +30,11 @@ def _eigenvalue_2d(params: dict) -> str:
  * Each iteration solves K y = M x with CG + SSOR, M-normalizes, and
  * M-orthogonalizes against already-converged modes (deflation).
  *
- * Verification: exact eigenvalues are lambda_mn = pi^2 (m^2 + n^2);
- * the smallest is 2 pi^2 ~ 19.7392 (FE values converge from above).
+ * Verification: exact eigenvalues are lambda_mn = pi^2 (m^2 + n^2) / L^2;
+ * the smallest is 2 pi^2 / L^2 (FE values converge from above).
  */
+#include <deal.II/base/logstream.h>
+#include <deal.II/base/revision.h>
 #include <deal.II/grid/tria.h>
 #include <deal.II/grid/grid_generator.h>
 #include <deal.II/dofs/dof_handler.h>
@@ -57,12 +63,17 @@ using namespace dealii;
 
 int main()
 {{
+  deallog.depth_console(2);   // and SolverControl at its defaults: a log flag adds a line per iteration
+  // the library's own line, its version and git revision from its headers, so the console shows
+  // which code ran whatever the solve (a direct one prints none)
+  deallog << DEAL_II_PACKAGE_NAME << ' ' << DEAL_II_PACKAGE_VERSION << ", git revision " << DEAL_II_GIT_REVISION
+          << std::endl;
   const int dim = 2;
   Triangulation<dim> triangulation;
-  GridGenerator::hyper_cube(triangulation, 0, 1);
+  GridGenerator::hyper_cube(triangulation, 0, {L});
   triangulation.refine_global({refinements});
 
-  FE_Q<dim> fe(1);
+  FE_Q<dim> fe({degree});
   DoFHandler<dim> dof_handler(triangulation);
   dof_handler.distribute_dofs(fe);
 
@@ -186,8 +197,9 @@ int main()
       eigenvalues.push_back(lambda);
     }}
 
-  std::cout << "Eigenvalues found (analytic: 2pi^2=19.7392, 5pi^2=49.348 x2, 8pi^2=78.957):"
-            << std::endl;
+  const double pi2_L2 = numbers::PI * numbers::PI / ({L} * {L});
+  std::cout << "Eigenvalues found (analytic pi^2 (m^2 + n^2) / L^2: " << 2 * pi2_L2 << ", "
+            << 5 * pi2_L2 << " x2, " << 8 * pi2_L2 << "):" << std::endl;
   for (unsigned int i = 0; i < eigenvalues.size(); ++i)
     std::cout << "  lambda_" << i << " = " << eigenvalues[i] << std::endl;
 
@@ -218,9 +230,7 @@ KNOWLEDGE = {
     "function_space": "FE_Q<dim>(1)",
     "solver": ("Template: deflated inverse power iteration "
                "(CG + SSOR inner solves). With SLEPc available: "
-               "Krylov-Schur (default), Arnoldi, Lanczos, Power, Generalized "
-               "Davidson, Jacobi-Davidson or LAPACK (the SLEPcWrappers "
-               "classes; deal.II has no LOBPCG wrapper)"),
+               "Krylov-Schur (default), Arnoldi, Lanczos, LOBPCG"),
     "elements": {
         "FE_Q":
             "degree=1 for Laplace eigenproblems on a unit square / "
@@ -250,11 +260,11 @@ KNOWLEDGE = {
         "cheese": "Domain with holes; spectrum exhibits localised modes.",
     },
     "solvers": [
-        "SLEPcWrappers::SolverKrylovSchur     — default; robust for the largest or smallest few eigenpairs",
-        "SLEPcWrappers::SolverArnoldi         — fallback when Krylov-Schur stalls (rare; usually a sign of ill-conditioning)",
-        "SLEPcWrappers::SolverLanczos         — symmetric problems only; faster than Krylov-Schur for SPD A and M",
-        "SLEPcWrappers::SolverPower, SolverJacobiDavidson, SolverLAPACK — the remaining wrappers; deal.II has no LOBPCG wrapper",
-        "SLEPcWrappers::SolverGeneralizedDavidson — for interior eigenvalues without an explicit shift-and-invert factorisation",
+        "SLEPc::SolverKrylovSchur     — default; robust for the largest or smallest few eigenpairs",
+        "SLEPc::SolverArnoldi         — fallback when Krylov-Schur stalls (rare; usually a sign of ill-conditioning)",
+        "SLEPc::SolverLanczos         — symmetric problems only; faster than Krylov-Schur for SPD A and M",
+        "SLEPc::SolverLOBPCG          — block locally-optimal CG; competitive for many eigenpairs of SPD problems",
+        "SLEPc::SolverGeneralizedDavidson — for interior eigenvalues without an explicit shift-and-invert factorisation",
     ],
     "preconditioners": [
         "ST (spectral transform) shift-and-invert — required for interior eigenvalues; combine with direct solver inside the shift",
@@ -265,24 +275,28 @@ KNOWLEDGE = {
         "[Integration] conda-forge deal.II ships WITHOUT PETSc and "
         "WITHOUT SLEPc in every version (verified on 9.1.1 and 9.3.2, "
         "config.h has '#undef DEAL_II_WITH_PETSC' and "
-        "'#undef DEAL_II_WITH_SLEPC'). SLEPcWrappers code cannot "
-        "compile there, although the slepc_solver.h include itself "
-        "succeeds (see below). Use the catalog template's deflated inverse power "
+        "'#undef DEAL_II_WITH_SLEPC'). SLEPcWrappers code cannot even "
+        "compile there — the slepc_solver.h include fails before any "
+        "link step. Use the catalog template's deflated inverse power "
         "iteration (built-in SparseMatrix + SolverCG, works on every "
         "build) or compile deal.II from source with "
         "-DDEAL_II_WITH_PETSC=ON -DDEAL_II_WITH_SLEPC=ON for the "
         "SLEPc path. Signal: grep "
         "$DEAL_II_DIR/include/deal.II/base/config.h for "
-        "'/* #undef DEAL_II_WITH_SLEPC */'. The COMPILER error is "
-        "the same on a conda-forge PACKAGE (the 9.1.1 and 9.3.2 "
-        "packages ship slepc_solver.h, and it includes cleanly) and "
-        "on a SOURCE build configured without SLEPc: the "
+        "'/* #undef DEAL_II_WITH_SLEPC */'. The COMPILER error "
+        "depends on how deal.II was installed, and the two differ: "
+        "(a) on a conda-forge PACKAGE the "
+        "header is absent -> 'fatal error: "
+        "deal.II/lac/slepc_solver.h: No such file or directory'; "
+        "(b) on a SOURCE build configured without SLEPc (the case "
+        "here) the header IS installed and includes cleanly — the "
         "whole file body sits behind `#ifdef DEAL_II_WITH_SLEPC`, "
         "so the failure only appears when you name a class: "
         "\"error: 'dealii::SLEPcWrappers' has not been declared\". "
-        "Verified on deal.II 9.1.1 and 9.3.2 (conda-forge headers), "
-        "9.7.1 and 9.8. Do not expect a header-not-found "
-        "compiler error; grep "
+        "Verified on deal.II 9.8. Do not use a header-not-found "
+        "compiler error as the availability test — that text would "
+        "come from the preprocessor, not from deal.II, and on a "
+        "source install it never appears; grep "
         "$DEAL_II_DIR/include/deal.II/base/config.h for "
         "'/* #undef DEAL_II_WITH_SLEPC */' instead.",
         "[Numerical] Inverse-power-iteration deflation must "
@@ -306,29 +320,29 @@ KNOWLEDGE = {
         "A = stiffness and M = mass. Using the standard eigenvalue "
         "form (no mass matrix) gives WRONG eigenvalues — Laplace "
         "eigenvalues come out scaled by element size, not lambda_mn "
-        "= pi^2*(m^2+n^2). Signal: SLEPcWrappers::SolverKrylovSchur reports "
+        "= pi^2*(m^2+n^2). Signal: SLEPc::SolverKrylovSchur reports "
         "the smallest eigenvalue on the unit square as O(h) or "
         "O(h^{-2}) — orders of magnitude off from the analytic "
-        "2*pi^2 ≈ 19.74; the eigenvalues vector filled by solve() scales with "
+        "2*pi^2 ≈ 19.74; the EPS::get_eigenvalue result scales with "
         "1/h instead of being mesh-independent.",
         "[API] Use AffineConstraints<double> for Dirichlet BCs and "
         "distribute the constraints to BOTH the stiffness and the "
         "mass matrix. Applying constraints to A only leaves M "
         "with non-zero rows on Dirichlet DoFs, producing spurious "
         "eigenmodes at lambda = 0 (one per Dirichlet DoF). Signal: "
-        "the eigenvalues vector filled by SLEPcWrappers::Solver*::solve "
+        "the EPS::get_eigenvalue spectrum returned by SLEPc "
         "contains exactly `boundary_dofs.size()` near-zero "
         "eigenvalues (magnitude < 1e-10) preceding the physical "
         "Laplace eigenvalues; AffineConstraints::distribute applied "
         "to M as well removes them.",
         "[Syntax] PETSc matrices: PETScWrappers::SparseMatrix, NOT "
-        "dealii::SparseMatrix — SLEPc operates on PETSc objects: "
-        "SLEPcWrappers::Solver*::solve takes const "
-        "PETScWrappers::MatrixBase references. Signal: passing a "
-        "dealii::SparseMatrix does not compile — the compiler "
-        "reports no matching function for "
-        "SLEPcWrappers::SolverKrylovSchur::solve with the "
-        "dealii::SparseMatrix<double> arguments.",
+        "dealii::SparseMatrix — SLEPc operates on PETSc objects. "
+        "Mixing the types compiles but the solver silently "
+        "operates on a default-constructed empty matrix. Signal: "
+        "SLEPc::SolverKrylovSchur returns every requested "
+        "eigenvalue as exactly 0.0 (not just small — bit-exact 0); "
+        "EPS::get_eigenvalue(i) for i=0..n_requested all read 0.0 "
+        "with eigenvectors of zero norm.",
         "[Integration] MPI initialisation is REQUIRED via "
         "Utilities::MPI::MPI_InitFinalize, even for a serial run, "
         "because PETSc / SLEPc internally assume MPI_COMM_WORLD "
@@ -337,22 +351,22 @@ KNOWLEDGE = {
         "the program aborts. Signal: program crashes inside the "
         "EPS constructor with an MPI_ERR_COMM error.",
         "[Numerical] For interior eigenvalues use shift-and-invert "
-        "(SLEPcWrappers::TransformationShiftInvert) — Krylov-Schur targets "
+        "(SLEPc::TransformationShiftInvert) — Krylov-Schur targets "
         "extreme eigenvalues by default. Without the transform, "
         "asking for eigenvalues near lambda = 100 on a problem "
         "whose smallest eigenvalue is 0.1 returns the smallest "
-        "ones. Signal: SLEPcWrappers::SolverKrylovSchur returns "
-        "eigenvalues all in the lower "
+        "ones. Signal: SLEPc::SolverKrylovSchur returns "
+        "eigenvalues from EPS::get_eigenvalue all in the lower "
         "spectrum (e.g. [0.1, 5]) even though "
-        "set_which_eigenpairs(EPS_TARGET_REAL) and "
-        "set_target_eigenvalue(100) were called (deal.II has no "
-        "getter for the target).",
+        "EPS::set_which_eigenpairs(EPS_TARGET_REAL) was set with "
+        "target=100; the get_target_value query confirms target=100 "
+        "was registered but ignored.",
         "[Physics] RE-VERIFIED by execution on deal.II 9.8: the "
         "catalog template (deflated inverse power iteration, built-in "
-        "SparseMatrix + SolverCG, 1089 DoFs) returns lambda = "
-        "19.7551, 49.4829, 49.4829, 79.2108, 99.3479 against the "
-        "analytic 2pi^2 = 19.7392, 5pi^2 = 49.3480 (double), "
-        "8pi^2 = 78.9568 — discretization error < 0.4%, and the "
+        "SparseMatrix + SolverCG, 1089 DoFs) returns the five lowest "
+        "eigenvalues against the "
+        "analytic 2pi^2, 5pi^2 (double), "
+        "8pi^2, 10pi^2 with a discretization error < 0.4%, and the "
         "degenerate 5pi^2 pair is recovered to bit-identical "
         "values, which is exactly the M-orthogonal-deflation and "
         "spurious-mode behaviour the next three entries describe. "
@@ -364,7 +378,7 @@ KNOWLEDGE = {
         "BCs are lambda_mn = pi^2*(m^2 + n^2); the first few "
         "are 2 pi^2, 5 pi^2, 5 pi^2 (double), 8 pi^2. Use these "
         "as the regression-test reference. Signal: SLEPc returns "
-        "|eigenvalues[1] - eigenvalues[2]| > 1e-6 "
+        "|EPS::get_eigenvalue(1) - EPS::get_eigenvalue(2)| > 1e-6 "
         "on a fine mesh (which should agree to machine epsilon for "
         "the degenerate 5*pi^2 pair); the missing-degenerate-modes "
         "diagnostic is the early-warning that the EPS is not "

@@ -3,27 +3,36 @@
 Based on deal.II tutorial step-27 (hp-adaptive with smoothness estimation).
 """
 
+from ..._placeholders import setting, value as _v
+
 
 def _hp_adaptive_2d(params: dict) -> str:
     """FORMAT TEMPLATE: generates a compilable deal.II C++ program.
-    All parameter defaults are placeholders.
+    Every problem value is a SET_<name> placeholder unless params give it;
+    determine each one for your specific problem.
     hp-adaptive FEM with smoothness estimation — based on step-27 pattern.
     """
-    max_degree = params.get("max_degree", 7)
-    min_degree = params.get("min_degree", 1)
+    max_degree = _v(params, "max_degree")
+    min_degree = _v(params, "min_degree")
     # The p-adaptation block in the template is version-guarded to
     # deal.II >= 9.4 (the 9.3.x hp pipeline corrupts the heap under
     # repeated p-refinement — see the pitfall entry); on 9.3 the
     # template degrades to h-only refinement, which is stable for
     # the full cycle budget.
-    n_cycles = params.get("n_cycles", 5)
-    refinements = params.get("refinements", 2)
-    rhs_value = params.get("rhs_value", 1.0)
+    # setting (not a problem value): the number of solve-estimate-refine cycles; it decides when the
+    # adaptive loop stops
+    n_cycles = setting(params, "n_cycles", 5)
+    refinements = _v(params, "refinements")
+    rhs_value = _v(params, "rhs_value")
+    x_min, x_max = _v(params, "x_min"), _v(params, "x_max")   # domain [x_min, x_max]^2
+    u_boundary = _v(params, "u_boundary")                # the Dirichlet value of u on the boundary
     return f'''\
-/* hp-adaptive FEM on unit square — based on deal.II step-27 pattern
+/* hp-adaptive FEM on [{x_min},{x_max}]^2 — based on deal.II step-27 pattern
  * Solves -laplacian(u) = f with hp-adaptivity using smoothness estimation.
  * Higher polynomial degree in smooth regions, h-refinement near singularities.
  */
+#include <deal.II/base/logstream.h>
+#include <deal.II/base/revision.h>
 #include <deal.II/base/quadrature_lib.h>
 #include <deal.II/base/function.h>
 #include <deal.II/base/utilities.h>
@@ -73,12 +82,17 @@ public:
 
 int main()
 {{
+  deallog.depth_console(2);   // and SolverControl at its defaults: a log flag adds a line per iteration
+  // the library's own line, its version and git revision from its headers, so the console shows
+  // which code ran whatever the solve (a direct one prints none)
+  deallog << DEAL_II_PACKAGE_NAME << ' ' << DEAL_II_PACKAGE_VERSION << ", git revision " << DEAL_II_GIT_REVISION
+          << std::endl;
   const unsigned int dim = 2;
   const unsigned int min_degree = {min_degree};
   const unsigned int max_degree = {max_degree};
 
   Triangulation<dim> triangulation;
-  GridGenerator::hyper_cube(triangulation, -1.0, 1.0);
+  GridGenerator::hyper_cube(triangulation, {x_min}, {x_max});
   triangulation.refine_global({refinements});
 
   // Build hp FE collection with polynomial degrees min_degree..max_degree
@@ -120,7 +134,7 @@ int main()
       DoFTools::make_hanging_node_constraints(dof_handler, constraints);
       VectorTools::interpolate_boundary_values(dof_handler,
                                                 0,
-                                                Functions::ZeroFunction<dim>(),
+                                                Functions::ConstantFunction<dim>({u_boundary}),
                                                 constraints);
       constraints.close();
 
@@ -383,12 +397,11 @@ KNOWLEDGE = {
         "with an active FE index of <N>, but the finite element "
         "collection only has <M> elements'; in Release, a SIGSEGV "
         "(exit 139) inside distribute_dofs with no output at all. "
-        "(This entry used to quote ExcMessage('Index in "
-        "FECollection out of range'); no such string exists.)",
+        "(There is no ExcMessage('Index in FECollection out of range').)",
         "[Numerical] hp::QCollection must carry one rule per element "
         "in the FECollection, each sized for ITS element: FE_Q(p) "
         "wants QGauss(p+1) for a Laplace-type form. Pushing a single "
-        "low-order rule is the usual bug, and the damage is graded, "
+        "low-order rule is the usual bug, and the damage is gradual, "
         "not binary. Verified on an hp mesh mixing FE_Q(1..4) with a "
         "variable coefficient, comparing a single rule against the "
         "matched collection: a rule far too coarse for the highest "
@@ -418,14 +431,9 @@ KNOWLEDGE = {
         "it was coarse enough to make the operator singular.",
         "[API] Smoothness estimator needs FESeries::Fourier or "
         "FESeries::Legendre object — the smoothness decay rate "
-        "drives p- vs h-refinement choice. Without it there is no "
-        "smoothness indicator to pass to "
-        "hp::Refinement::p_adaptivity_from_relative_threshold "
-        "(step-27): deal.II has no p_adaptivity_from_smoothness, "
-        "and SmoothnessEstimator::{Fourier,Legendre}::"
-        "coefficient_decay needs the FESeries object as an "
-        "argument. So no future FE indices are set and the cycle "
-        "does h-refinement only. Signal: dof_handler.n_dofs() grows "
+        "drives p- vs h-refinement choice. Without it, "
+        "p_adaptivity_from_smoothness silently falls back to "
+        "uniform refinement. Signal: dof_handler.n_dofs() grows "
         "as O(N) instead of O(log N) on a smooth solution; "
         "VectorTools::integrate_difference against analytic "
         "reference shows pure h-convergence rate instead of "
@@ -438,8 +446,7 @@ KNOWLEDGE = {
         "where the neighbours have different FE_Q degree; "
         "VectorTools::integrate_difference reports O(1) error "
         "along those interfaces and ~O(h^p) elsewhere.",
-        "[API] Matrix-free DOES support hp — this entry used to say "
-        "the opposite and it is false on deal.II 9.x. "
+        "[API] Matrix-free DOES support hp — the opposite is false on deal.II 9.x. "
         "MatrixFree<dim, Number>::reinit(mapping, dof_handler, "
         "constraints, hp::QCollection<1>, additional_data) accepts a "
         "DoFHandler with hp capabilities and a MIXED set of "

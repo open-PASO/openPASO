@@ -17,6 +17,8 @@ produced.
 """
 from string import Template
 
+from ..._placeholders import value as _v
+
 
 _CHANNEL = Template(r"""
 '''$title
@@ -74,10 +76,13 @@ for n in mp.Nodes:
     if abs(n.X) < tol:                                   # inlet
         n.Fix(KM.VELOCITY_X); n.Fix(KM.VELOCITY_Y)
         n.SetSolutionStepValue(KM.VELOCITY_X, U_IN)
-    elif abs(n.Y) < tol or abs(n.Y - LY) < tol:          # no-slip walls
+        n.SetSolutionStepValue(KM.VELOCITY_Y, $u_inlet_y)
+    elif abs(n.Y) < tol or abs(n.Y - LY) < tol:          # walls: the wall velocity
         n.Fix(KM.VELOCITY_X); n.Fix(KM.VELOCITY_Y)
+        n.SetSolutionStepValue(KM.VELOCITY_X, $u_wall_x)
+        n.SetSolutionStepValue(KM.VELOCITY_Y, $u_wall_y)
     elif abs(n.X - LX) < tol:                            # outlet
-        n.Fix(KM.PRESSURE); n.SetSolutionStepValue(KM.PRESSURE, 0.0)
+        n.Fix(KM.PRESSURE); n.SetSolutionStepValue(KM.PRESSURE, $p_out)
 print("BUILT dofs set")
 
 # ---- solve: steady VMS via the fluid application's own steady scheme -----
@@ -132,11 +137,14 @@ def _fluid_dynamics_channel_2d(params: dict) -> str:
     """Plane channel flow: uniform inlet, no-slip walls, pressure outlet."""
     return _CHANNEL.substitute(
         title=params.get("title", "Plane channel flow (Kratos VMS)"),
-        nx=params.get("nx", 12), ny=params.get("ny", 6),
-        lx=params.get("lx", 2.0), ly=params.get("ly", 1.0),
-        rho=params.get("density", 1.0),
-        mu=params.get("viscosity", 0.05),
-        u_in=params.get("inlet_velocity", 1.0),
+        nx=_v(params, "nx"), ny=_v(params, "ny"),
+        lx=_v(params, "lx"), ly=_v(params, "ly"),
+        rho=_v(params, "density"),
+        mu=_v(params, "viscosity"),
+        u_in=_v(params, "inlet_velocity"),
+        p_out=_v(params, "p_out"),                        # pressure prescribed on the outlet x = LX
+        u_inlet_y=_v(params, "u_inlet_y"),                # the inflow's y velocity
+        u_wall_x=_v(params, "u_wall_x"), u_wall_y=_v(params, "u_wall_y"),   # the wall velocity
     )
 
 
@@ -162,7 +170,7 @@ KNOWLEDGE = {
             "NO law classes to Python -- GeoMechanicsApplication has zero "
             "'*Law' names in dir(), so the usual "
             "SMA.LinearElasticPlaneStrain2DLaw() pattern has no equivalent "
-            "and cloning is the only route. (Measured 2026-09-19, Kratos "
+            "and cloning is the only route. (Measured on Kratos "
             "10.3.0.) Signal: the pybind message names a C++ holder type "
             "and no Kratos concept at all, so it reads as an internal bug "
             "rather than as a missing .Clone().",

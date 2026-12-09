@@ -11,6 +11,9 @@ a bulk modulus <k>.
 """
 
 
+from ..._placeholders import MARKUP, count, derived, is_placeholder, setting, markup_value as _v
+
+
 def _hex_block(nx, ny, nz):
     """Structured hex8 unit cube. Returns (nodes, elems, nid)."""
     def nid(i, j, k):
@@ -35,26 +38,35 @@ def _hex_block(nx, ny, nz):
 def _hyperelasticity_3d_cube(params: dict) -> str:
     """Resolved 3D cube under prescribed-displacement uniaxial loading.
 
-    Default: 4x4x4 hex8, neo-Hookean, 30% nominal compression applied
-    over 10 equal load steps. params: E, nu, displacement, n (elements
-    per edge), time_steps, material, material_params.
+    Every problem value is a <name> placeholder unless params give it:
+    E, nu, displacement, n (elements per edge), density; time_steps (load
+    increments, a solver setting), material, material_params.
     """
-    E = params.get("E", 1000.0)
-    nu = params.get("nu", 0.3)
-    dz = params.get("displacement", -0.3)
-    n = int(params.get("n", 4))
-    nsteps = int(params.get("time_steps", 10))
+    E = _v(params, "E")
+    nu = _v(params, "nu")
+    dz = _v(params, "displacement")
+    n = _v(params, "n", count)
+    # setting (not a problem value): the number of load increments of the STATIC solve; it decides how the
+    # prescribed displacement is ramped, not the problem
+    nsteps = count(setting(params, "time_steps", 10))
     mat = params.get("material", "neo-Hookean")
     matp = params.get("material_params", f"<E>{E}</E><v>{nu}</v>")
+    density = _v(params, "density")
 
-    nodes, elems, nid = _hex_block(n, n, n)
-    xn = "\n".join(f'      <node id="{i}">{x:.10g},{y:.10g},{z:.10g}</node>'
-                   for i, x, y, z in nodes)
-    xe = "\n".join(f'      <elem id="{i}">' + ",".join(str(c) for c in cc) + "</elem>"
-                   for i, cc in elems)
-    bot = ",".join(str(nid(i, j, 0)) for j in range(n + 1) for i in range(n + 1))
-    top = ",".join(str(nid(i, j, n)) for j in range(n + 1) for i in range(n + 1))
+    if is_placeholder(n):
+        # the mesh is derived from n: without it the listings are placeholders too
+        xn, xe = (f"      {derived(s, MARKUP)}" for s in ("node_list_from_n", "element_list_from_n"))
+        bot, top = derived("bottom_node_ids_from_n", MARKUP), derived("top_node_ids_from_n", MARKUP)
+    else:
+        nodes, elems, nid = _hex_block(n, n, n)
+        xn = "\n".join(f'      <node id="{i}">{x:.10g},{y:.10g},{z:.10g}</node>'
+                       for i, x, y, z in nodes)
+        xe = "\n".join(f'      <elem id="{i}">' + ",".join(str(c) for c in cc) + "</elem>"
+                       for i, cc in elems)
+        bot = ",".join(str(nid(i, j, 0)) for j in range(n + 1) for i in range(n + 1))
+        top = ",".join(str(nid(i, j, n)) for j in range(n + 1) for i in range(n + 1))
 
+    u_bottom_x, u_bottom_y, u_bottom_z = _v(params, "u_bottom_x"), _v(params, "u_bottom_y"), _v(params, "u_bottom_z")   # the bottom face's displacement (its support)
     return f'''\
 <?xml version="1.0" encoding="ISO-8859-1"?>
 <febio_spec version="4.0">
@@ -70,7 +82,7 @@ def _hyperelasticity_3d_cube(params: dict) -> str:
   </Control>
   <Material>
     <material id="1" name="Material1" type="{mat}">
-      <density>1.0</density>{matp}
+      <density>{density}</density>{matp}
     </material>
   </Material>
   <Mesh>
@@ -87,8 +99,17 @@ def _hyperelasticity_3d_cube(params: dict) -> str:
     <SolidDomain name="Part1" mat="Material1"/>
   </MeshDomains>
   <Boundary>
-    <bc name="fix" type="zero displacement" node_set="fix_bottom">
-      <x_dof>1</x_dof><y_dof>1</y_dof><z_dof>1</z_dof>
+    <bc name="fix_x" type="prescribed displacement" node_set="fix_bottom">
+      <dof>x</dof>
+      <value>{u_bottom_x}</value>
+    </bc>
+    <bc name="fix_y" type="prescribed displacement" node_set="fix_bottom">
+      <dof>y</dof>
+      <value>{u_bottom_y}</value>
+    </bc>
+    <bc name="fix_z" type="prescribed displacement" node_set="fix_bottom">
+      <dof>z</dof>
+      <value>{u_bottom_z}</value>
     </bc>
     <bc name="load" type="prescribed displacement" node_set="load_top">
       <dof>z</dof>
@@ -178,7 +199,7 @@ KNOWLEDGE = {
                 "type=\"Holmes-Mow\" with <E>1000.0</E><v>0.3</v>"
                 "<beta>1.5</beta>. "
                 "Signal: `K must be a positive number.` and exit 1. "
-                "(Executed 2026-08-03, FEBio 4.12.0.86045466d.)"
+                "(Executed on FEBio 4.12.0.86045466d.)"
             ),
             (
                 "[Numerical] Splitting the load into more steps is the "
@@ -214,7 +235,7 @@ KNOWLEDGE = {
                 "then `E R R O R   T E R M I N A T I O N` and exit 1. "
                 "`Number of time steps completed` reports how far it "
                 "got before the failure. "
-                "(Executed 2026-08-03, FEBio 4.12.0.86045466d.)"
+                "(Executed on FEBio 4.12.0.86045466d.)"
             ),
             (
                 "[Input] <density> is OPTIONAL on every FEBio solid "
@@ -240,7 +261,7 @@ KNOWLEDGE = {
                 "`N O R M A L   T E R M I N A T I O N` with exit 0 and "
                 "all steps completed either way. Always write <density> "
                 "explicitly for any dynamic or body-loaded model. "
-                "(Executed 2026-08-03, FEBio 4.12.0.86045466d.)"
+                "(Executed on FEBio 4.12.0.86045466d.)"
             ),
             (
                 "[Numerical] Choose STATIC for quasi-static loading and "
@@ -266,9 +287,8 @@ KNOWLEDGE = {
                 "effect. That sign reversal is the unmistakable "
                 "symptom; the percentage errors above it are a "
                 "gradient, not a cliff, so do not look for a "
-                "threshold. An earlier catalogued claim of a roughly "
-                "50% displacement overshoot at the load-onset step was "
-                "not reproduced at any ramp rate. "
+                "threshold. There is no displacement overshoot of "
+                "roughly 50% at the load-onset step, at any ramp rate. "
                 "WRONG: <analysis>DYNAMIC</analysis> with a load ramp "
                 "shorter than the wave transit time, for a problem where "
                 "equilibrium was wanted. "
@@ -281,7 +301,7 @@ KNOWLEDGE = {
                 "under both analyses and comparing a free-surface node "
                 "out of <Output><logfile><node_data data=\"x;y;z\" "
                 "file=\"pos.txt\"/></logfile></Output>. "
-                "(Executed 2026-08-03, FEBio 4.12.0.86045466d.)"
+                "(Executed on FEBio 4.12.0.86045466d.)"
             ),
             (
                 "[Input] FINAL TIME = time_steps x step_size, not a step "
@@ -304,7 +324,7 @@ KNOWLEDGE = {
                 "`*Time` block in the logfile CSV reads 10 for the first "
                 "and 1 for the second. Always compare the final `*Time` "
                 "against time_steps x step_size. "
-                "(Executed 2026-08-03, FEBio 4.12.0.86045466d.)"
+                "(Executed on FEBio 4.12.0.86045466d.)"
             ),
             (
                 "[Solver] <max_ups>, the number of quasi-Newton updates "
@@ -329,7 +349,7 @@ KNOWLEDGE = {
                 "the parameter; an unregistered strategy name gives "
                 "tag \"qn_method\" (line N) : `invalid value for "
                 "attribute \"type\"` instead. "
-                "(Executed 2026-08-03, FEBio 4.12.0.86045466d.)"
+                "(Executed on FEBio 4.12.0.86045466d.)"
             ),
         ],
     },

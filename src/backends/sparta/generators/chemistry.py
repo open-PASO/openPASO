@@ -3,21 +3,28 @@
 from ._common import output_idioms
 
 
+from ..._placeholders import as_float, is_placeholder, markup_value as _v, setting
+
+
 def _hot_air_box_3d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values for
-    your specific problem.
+    """FORMAT TEMPLATE — every problem value is a <name> placeholder unless
+    params give it; determine each one for your specific problem.
 
     Hot five-species air in a 3d box with TCE gas-phase chemistry. Starts as
     80/20 N2/O2 and dissociates; the species counts make the chemistry visible
     in the stats table.
     """
-    n = params.get("n", 10)
-    lx = params.get("lx", 1.0e-4)
-    temp = params.get("temp", 20000.0)
-    nrho = params.get("nrho", 7.07043e22)
-    fnum = params.get("fnum", 7.07043e7)
-    dt = params.get("dt", 1.0e-9)
-    nsteps = params.get("nsteps", 500)
+    n = _v(params, "n")
+    lx = _v(params, "lx")
+    temp = _v(params, "temp")
+    nrho = _v(params, "nrho")
+    fnum = _v(params, "fnum")
+    dt = _v(params, "dt")
+    nsteps = _v(params, "nsteps")
+    # the initial composition (mole fractions)
+    frac_N2, frac_O2, frac_N, frac_O, frac_NO = (_v(params, k) for k in (
+        "frac_N2", "frac_O2", "frac_N", "frac_O", "frac_NO"))
+    v_init_x, v_init_y, v_init_z = _v(params, "v_init_x"), _v(params, "v_init_y"), _v(params, "v_init_z")   # the gas's initial bulk velocity
     return f"""\
 # Hot air in a 3d box with TCE gas-phase chemistry - SPARTA DSMC
 seed             12345
@@ -29,12 +36,12 @@ create_grid      {n} {n} {n}
 # and the collide mixture must contain every declared species.
 species          air.species N O N2 O2 NO
 mixture          air N O N2 O2 NO
-mixture          air N2 frac 0.8
-mixture          air O2 frac 0.2
-mixture          air N frac 0.0
-mixture          air O frac 0.0
-mixture          air NO frac 0.0
-mixture          air vstream 0.0 0.0 0.0 temp {temp}
+mixture          air N2 frac {frac_N2}
+mixture          air O2 frac {frac_O2}
+mixture          air N frac {frac_N}
+mixture          air O frac {frac_O}
+mixture          air NO frac {frac_NO}
+mixture          air vstream {v_init_x} {v_init_y} {v_init_z} temp {temp}
 global           nrho {nrho} fnum {fnum}
 collide          vss air air.vss
 react            tce air.tce
@@ -83,9 +90,9 @@ KNOWLEDGE = {
             "the 'Gas reaction tallies:' block, printed after a run — that is "
             "the only place SPARTA states how many reactions it parsed. The "
             "loud forms are 'ERROR: Invalid reaction formula in file "
-            "(../react_bird.cpp:641)' (line 672 in 27Aug2026), 'ERROR: Invalid reaction type in file "
-            "(../react_bird.cpp:659)' (line 690 in 27Aug2026) and, for an unreadable path, 'ERROR on "
-            "proc 0: Cannot open reaction file <f> (../react_bird.cpp:552)' (line 583 in 27Aug2026). "
+            "(../react_bird.cpp:641)', 'ERROR: Invalid reaction type in file "
+            "(../react_bird.cpp:659)' and, for an unreadable path, 'ERROR on "
+            "proc 0: Cannot open reaction file <f> (../react_bird.cpp:552)'. "
             "Do NOT use the end-of-run 'Gas reactions' counter as the test: "
             "SPARTA prints it in EVERY run, including runs with no react "
             "command at all.",
@@ -108,13 +115,12 @@ KNOWLEDGE = {
             "unset share it equally, AND the LAST species listed in the mixture "
             "absorbs whatever is still missing even when its own fraction was "
             "set explicitly, because init_fraction clamps the last entry of the "
-            "cumulative array to 1.0 (mixture.cpp:278) (line 279 in 27Aug2026). So 0.1/0.1 over two "
+            "cumulative array to 1.0 (mixture.cpp:278). So 0.1/0.1 over two "
             "species does not give 0.1/0.1 and does not give 0.5/0.5 — it gives "
-            "roughly 0.09/0.91. An earlier wording said only that the remainder "
-            "goes to the species you left unset, which does not explain the "
+            "roughly 0.09/0.91. That the remainder goes to the species you left unset does not explain the "
             "entry's own 0.1/0.1 example, where nothing is unset. "
             "Signal: 'ERROR: Mixture <ID> fractions exceed 1.0 "
-            "(../mixture.cpp:225)' (line 226 in 27Aug2026) for the over-1 case, and nothing at all for "
+            "(../mixture.cpp:225)' for the over-1 case, and nothing at all for "
             "the under-1 case — verify the realised composition with 'compute "
             "<ID> count <species...>' on step 0.",
 
@@ -149,7 +155,7 @@ KNOWLEDGE = {
             "#-of-reactions <N>' shows the reactions WERE parsed, and yet the "
             "'Gas reaction tallies:' block carries no per-reaction lines at "
             "all and Np is flat. Compare against the same deck with 'react "
-            "tce' before believing a tce/qk result. (Verified 2026-08-07)",
+            "tce' before believing a tce/qk result. (Verified)",
 
             "[Setup] 'react tce/qk' refuses two things the other reaction "
             "styles accept, and both checks fire at the START OF THE FIRST "
@@ -168,7 +174,7 @@ KNOWLEDGE = {
             "be used with collide vss (../react_tce_qk.cpp:40)'. The escape "
             "for the first is 'react_modify recomb no', which marks the "
             "recombination entries inactive and lets the run proceed. "
-            "(Verified 2026-08-07)",
+            "(Verified)",
 
             "[Output] The four tally computes — surf/collision/tally, "
             "surf/reaction/tally, gas/collision/tally, gas/reaction/tally — "
@@ -183,11 +189,11 @@ KNOWLEDGE = {
             "instead; use the tally computes when you need the individual "
             "events (which element, which species, when, where). "
             "Signal: 'ERROR: Stats compute does not compute scalar "
-            "(../stats.cpp:678)' (line 787 in 27Aug2026) from stats_style and 'ERROR: Dump surf "
+            "(../stats.cpp:678)' from stats_style and 'ERROR: Dump surf "
             "compute does not compute per-surf info (../dump_surf.cpp:567)' "
             "from dump surf; in a valid dump tally file, compare 'ITEM: NUMBER "
             "OF TALLIES' against the per-step counter in the stats table — "
-            "they are equal. (Verified 2026-08-07)",
+            "they are equal. (Verified)",
         ],
     },
 }

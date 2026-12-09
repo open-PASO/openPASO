@@ -1,3 +1,5 @@
+# Settings kept as written (not problem values; each decides how 4C solves, never the problem): MESHTYING_DISCRETIZATION mortar, CONSTRAINT_STRATEGY penalty and MORTAR_SHAPE_FUNCTION line3 (the coupling method); SEARCH_RADIUS (which fluid elements are searched for coupling: it must cover a fluid element diagonal); CONVTOL, COUPVARIABLE Force and ITEMAX (the partitioned coupling loop); GenAlphaLieGroup with LOADLIN and MASSLIN rotations (the beam's time scheme); THETA 0.5 (the fluid's One-Step-Theta: Crank-Nicolson, Crank & Nicolson 1947), PREDICTOR, ITEMAX and TOL_* (the fluid Newton); CHARELELENGTH_PC (the stabilization's element length); SOLVER 1 UMFPACK (a direct solve); INTERVAL_STEPS 1 (output every step).
+# Structure, not problem values: the named EDGE and SIDE entities select parts of the generated fluid box; the DESIGN SURF DIRICH entry E 4 has ONOFF 0: the outlet is left free; INITIALFIELD field_by_function with STARTFUNCNO 2 names the FUNCT that holds the fluid's initial velocity and pressure (values); the beam starts at its reference geometry at rest (a Reissner beam's rotations have no initial-field form and a Velocity field would act on the rotation dofs of HERMITE_CENTERLINE's internal nodes).
 # FBI: fluid-beam interaction. A slender Simo-Reissner beam is embedded in a
 # 3-D incompressible flow and tied to it with a mortar (penalty) constraint,
 # so the fluid drags the beam and the beam adds a distributed force back to
@@ -13,14 +15,14 @@ FLUID BEAM INTERACTION:
 FLUID BEAM INTERACTION/BEAM TO FLUID MESHTYING:
   MESHTYING_DISCRETIZATION: mortar
   CONSTRAINT_STRATEGY: penalty
-  PENALTY_PARAMETER: 0.1
+  PENALTY_PARAMETER: <coupling_penalty>
   SEARCH_RADIUS: 0.2
   MORTAR_SHAPE_FUNCTION: line3
 # Time loop of the partitioned fluid-structure scheme.
 FSI DYNAMIC:
-  MAXTIME: 0.05
-  NUMSTEP: 5
-  TIMESTEP: 0.01
+  MAXTIME: <end_time>
+  NUMSTEP: <number_of_steps>
+  TIMESTEP: <timestep>
 FSI DYNAMIC/PARTITIONED SOLVER:
   CONVTOL: 1e-08
   COUPVARIABLE: "Force"
@@ -50,6 +52,8 @@ FLUID DYNAMIC:
   PREDICTOR: "explicit_second_order_midpoint"
   ITEMAX: 50
   THETA: 0.5
+  INITIALFIELD: "field_by_function"
+  STARTFUNCNO: 2
 FLUID DYNAMIC/NONLINEAR SOLVER TOLERANCES:
   TOL_VEL_RES: 1e-08
   TOL_VEL_INC: 1e-15
@@ -66,64 +70,73 @@ FLUID BEAM INTERACTION/BEAM TO FLUID MESHTYING/RUNTIME VTK OUTPUT:
 MATERIALS:
   - MAT: 1
     MAT_fluid:
-      DYNVISCOSITY: 0.004
-      DENSITY: 1
+      DYNVISCOSITY: <fluid_dynviscosity>
+      DENSITY: <fluid_density>
   - MAT: 2
     MAT_BeamReissnerElastHyper:
-      YOUNG: 1e+08
-      POISSONRATIO: 0
-      DENS: 0.1
-      CROSSAREA: 0.12566370614359174
-      SHEARCORR: 0.75
-      MOMINPOL: 0.002513274122871835
-      MOMIN2: 0.0012566370614359175
-      MOMIN3: 0.0012566370614359175
-# Smooth start-up of the free stream: 0 -> 1 over the 0.05 s of the run.
+      YOUNG: <beam_young>
+      POISSONRATIO: <beam_poissonratio>
+      DENS: <beam_dens>
+      CROSSAREA: <beam_crossarea>
+      SHEARCORR: <beam_shearcorr>
+      MOMINPOL: <beam_mominpol>
+      MOMIN2: <beam_momin2>
+      MOMIN3: <beam_momin3>
+# The free stream's start-up profile in time (FUNCT1).
 FUNCT1:
-  - SYMBOLIC_FUNCTION_OF_SPACE_TIME: "0.5*(1.0-cos((t*pi)/0.05))"
+  - SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<free_stream_profile>"
+FUNCT2:
+  - COMPONENT: 0
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_fluid_velocity_x>"
+  - COMPONENT: 1
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_fluid_velocity_y>"
+  - COMPONENT: 2
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_fluid_velocity_z>"
+  - COMPONENT: 3
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_fluid_pressure>"
 # Free-stream velocity vx = VAL[0]*FUNCT1(t) on every face except the outlet
 # (DSURFACE 4 = x+, left free). NUMDOF 4 = (vx, vy, vz, p).
 DESIGN LINE DIRICH CONDITIONS:
   - E: 1
     NUMDOF: 4
     ONOFF: [1, 1, 1, 0]
-    VAL: [1, 0, 0, 0]
+    VAL: [<free_stream_velocity_x>, <free_stream_velocity_y>, <free_stream_velocity_z>, 0]
     FUNCT: [1, 0, 0, 0]
   - E: 2
     NUMDOF: 4
     ONOFF: [1, 1, 1, 0]
-    VAL: [1, 0, 0, 0]
+    VAL: [<free_stream_velocity_x>, <free_stream_velocity_y>, <free_stream_velocity_z>, 0]
     FUNCT: [1, 0, 0, 0]
   - E: 3
     NUMDOF: 4
     ONOFF: [1, 1, 1, 0]
-    VAL: [1, 0, 0, 0]
+    VAL: [<free_stream_velocity_x>, <free_stream_velocity_y>, <free_stream_velocity_z>, 0]
     FUNCT: [1, 0, 0, 0]
   - E: 4
     NUMDOF: 4
     ONOFF: [1, 1, 1, 0]
-    VAL: [1, 0, 0, 0]
+    VAL: [<free_stream_velocity_x>, <free_stream_velocity_y>, <free_stream_velocity_z>, 0]
     FUNCT: [1, 0, 0, 0]
   - E: 5
     NUMDOF: 4
     ONOFF: [1, 1, 1, 0]
-    VAL: [1, 0, 0, 0]
+    VAL: [<free_stream_velocity_x>, <free_stream_velocity_y>, <free_stream_velocity_z>, 0]
     FUNCT: [1, 0, 0, 0]
 DESIGN SURF DIRICH CONDITIONS:
   - E: 1
     NUMDOF: 4
     ONOFF: [1, 1, 1, 0]
-    VAL: [1, 0, 0, 0]
+    VAL: [<free_stream_velocity_x>, <free_stream_velocity_y>, <free_stream_velocity_z>, 0]
     FUNCT: [1, 0, 0, 0]
   - E: 2
     NUMDOF: 4
     ONOFF: [1, 1, 1, 0]
-    VAL: [1, 0, 0, 0]
+    VAL: [<free_stream_velocity_x>, <free_stream_velocity_y>, <free_stream_velocity_z>, 0]
     FUNCT: [1, 0, 0, 0]
   - E: 3
     NUMDOF: 4
     ONOFF: [1, 1, 1, 0]
-    VAL: [1, 0, 0, 0]
+    VAL: [<free_stream_velocity_x>, <free_stream_velocity_y>, <free_stream_velocity_z>, 0]
     FUNCT: [1, 0, 0, 0]
   - E: 4
     NUMDOF: 4
@@ -151,24 +164,22 @@ DSURF-NODE TOPOLOGY:
   - "SIDE fluid y- DSURFACE 2"
   - "SIDE fluid x- DSURFACE 3"
   - "SIDE fluid x+ DSURFACE 4"
-# Inline fluid mesh: 4 x 4 x 4 HEX8 over the unit box. Refine by raising
-# subdivisions (cost grows as the cube).
+# Inline fluid mesh: subdivisions HEX8 cells over the box between the two corner
+# points. Refine by raising subdivisions (cost grows as the cube).
 FLUID DOMAIN:
-  bottom_corner_point: [-0.5, -0.5, -0.5]
-  top_corner_point: [0.5, 0.5, 0.5]
-  subdivisions: [4, 4, 4]
+  bottom_corner_point: <fluid_box_bottom_corner>
+  top_corner_point: <fluid_box_top_corner>
+  subdivisions: <fluid_box_subdivisions>
   elements:
     FLUID:
       HEX8:
         MAT: 1
         NA: Euler
   auto_partition: false
-# The beam: one quadratic BEAM3R element with Hermite centreline, running
-# from (0,-0.5,0) to (0,0,0) inside the fluid box.
+# The beam: quadratic BEAM3R elements with Hermite centreline inside the fluid box.
 NODE COORDS:
-  - "NODE 1 COORD 0.0 -0.5 0"
-  - "NODE 2 COORD 0.0 0.0 0"
-  - "NODE 3 COORD 0.0 -0.25 0.0"
+  # one line per node, "NODE i COORD x y z"
+  <node_coordinates>
 STRUCTURE ELEMENTS:
-  - "1 BEAM3R LINE3 1 2 3 MAT 2 TRIADS 1.20919957616 1.20919957616 1.20919957616 1.20919957616 1.20919957616
-    1.20919957616 1.20919957616 1.20919957616 1.20919957616 HERMITE_CENTERLINE true"
+  # one line per element, "e BEAM3R LINE3 n1 n2 n3 MAT 2 TRIADS t1 .. t9 HERMITE_CENTERLINE true" (TRIADS: the nodes' reference triads as rotation vectors)
+  <structure_elements>

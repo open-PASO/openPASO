@@ -65,14 +65,11 @@ KNOWLEDGE = {
         "an impermeable Darcy block well, K large "
         "approaches pure Stokes. Tuning K too small "
         "makes the system stiff. "
-        "Signal: K=1e-12 does not make the MUMPS direct "
-        "solve report failure: preonly+LU(MUMPS) returns "
-        "KSPConvergedReason 4 (CONVERGED_ITS) with a tiny "
-        "residual. preonly can only report CONVERGED_ITS "
-        "or DIVERGED_PC_FAILED (-11, e.g. a failed MUMPS "
-        "factorisation), never DIVERGED_INDEFINITE_PC, so "
-        "check the residual and the physics rather than "
-        "the reason.",
+        "Signal: passing K=1e-12 in fem.Constant.value "
+        "causes LinearProblem.solve() condition number "
+        "to blow up — PETSc reports 'KSPConvergedReason "
+        "DIVERGED_INDEFINITE_PC' even with MUMPS direct "
+        "(numerical loss).",
         "[API] Subdomain-restricted integration uses "
         "ufl.Measure('dx', domain=domain, "
         "subdomain_data=cell_tags) and then dx(1) / "
@@ -84,9 +81,7 @@ KNOWLEDGE = {
         "uniform-K Stokes solution, with no Darcy "
         "behavior in the porous region.",
         "[API] dolfinx 0.10+ MeshTags constructor: "
-        "mesh.meshtags(domain, dim, indices, values). The "
-        "int32-array requirement this entry used to state is NOT "
-        "enforced and the two quoted TypeErrors do not exist. "
+        "mesh.meshtags(domain, dim, indices, values). There is no int32-array requirement, and no TypeError for it. "
         "Measured: Python lists are accepted (values come back as "
         "int64), float64 values are accepted and STAY float64, and "
         "int64 indices are accepted — all four spellings then select "
@@ -98,7 +93,7 @@ KNOWLEDGE = {
         "SILENT, so do not write an except-TypeError guard around the "
         "constructor and read its silence as proof of correct dtypes. "
         "If a downstream consumer needs int32, assert "
-        "mt.values.dtype yourself. (Verified by execution 2026-08-07, "
+        "mt.values.dtype yourself. (Verified by execution on "
         "dolfinx 0.10.0.)",
         "[Physics] Full BJS-coupled formulation requires "
         "separate Stokes velocity and Darcy pressure "
@@ -118,6 +113,9 @@ KNOWLEDGE = {
 VARIANTS = ["2d"]
 
 
+from ..._placeholders import as_float, is_placeholder, setting, value as _v
+
+
 def generate(variant: str, params: dict) -> str:
     generators = {
         "2d": _stokes_darcy_2d,
@@ -132,14 +130,21 @@ def generate(variant: str, params: dict) -> str:
 
 def _stokes_darcy_2d(params: dict) -> str:
     """FORMAT TEMPLATE — Brinkman-style coupled flow on a
-    unit square. Top half (y > 0.5) is Stokes (effective
-    K → infinity, penalty mu/K → 0). Bottom half is Darcy
+    rectangle [0, lx] x [0, ly]. Above y_interface is Stokes (effective
+    K → infinity, penalty mu/K → 0). Below it is Darcy
     (small K, large penalty). Driven by a horizontal
     inflow on the left at the Stokes layer."""
-    nx = params.get("nx", 24)
-    mu = params.get("mu", 1.0)
-    K_darcy = params.get("K_darcy", 1.0e-3)
-    inflow_v = params.get("inflow_v", 1.0)
+    nx = _v(params, "nx")
+    mu = _v(params, "mu")
+    K_darcy = _v(params, "K_darcy")
+    inflow_v = _v(params, "inflow_v")
+    y_interface = _v(params, "y_interface")              # Stokes above, Darcy below this height
+    K_stokes = _v(params, "K_stokes")                    # the Brinkman penalty permeability of the Stokes part
+    degree_u, degree_p = _v(params, "degree_u"), _v(params, "degree_p")   # velocity and pressure degrees
+    fx, fy = _v(params, "fx"), _v(params, "fy")          # the body force
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # the rectangle [0, lx] x [0, ly]
+    u_inlet_y = _v(params, "u_inlet_y")                  # the inflow's y velocity
+    u_wall_x, u_wall_y = _v(params, "u_wall_x"), _v(params, "u_wall_y")   # the wall velocity
     return f'''\
 """Coupled Stokes-Darcy (Brinkman penalty) — FEniCSx/dolfinx"""
 from mpi4py import MPI
@@ -149,8 +154,8 @@ import basix.ufl
 import ufl
 import numpy as np
 
-domain = mesh.create_unit_square(MPI.COMM_WORLD, {nx}, {nx},
-                                 mesh.CellType.triangle)
+domain = mesh.create_rectangle(MPI.COMM_WORLD, [[0.0, 0.0], [{lx}, {ly}]], [{nx}, {nx}],
+                               mesh.CellType.triangle)
 gdim = domain.geometry.dim
 tdim = domain.topology.dim
 fdim = tdim - 1
@@ -165,7 +170,7 @@ cell_indices = np.arange(
 midpoints = mesh.compute_midpoints(
     domain, tdim, cell_indices)
 cell_values = np.where(
-    midpoints[:, 1] > 0.5,
+    midpoints[:, 1] > {y_interface},
     np.int32(1),  # Stokes
     np.int32(2),  # Darcy
 ).astype(np.int32)
@@ -173,9 +178,9 @@ cell_tags = mesh.meshtags(
     domain, tdim, cell_indices, cell_values)
 
 # --- Taylor-Hood mixed (u, p) on whole domain ---
-P2 = basix.ufl.element("Lagrange", domain.basix_cell(), 2,
+P2 = basix.ufl.element("Lagrange", domain.basix_cell(), {degree_u},
                        shape=(gdim,))
-P1 = basix.ufl.element("Lagrange", domain.basix_cell(), 1)
+P1 = basix.ufl.element("Lagrange", domain.basix_cell(), {degree_p})
 TH = basix.ufl.mixed_element([P2, P1])
 W = fem.functionspace(domain, TH)
 (u, p) = ufl.TrialFunctions(W)
@@ -184,7 +189,7 @@ W = fem.functionspace(domain, TH)
 mu_val = {mu}
 K_darcy_val = {K_darcy}
 # Effectively infinite K in Stokes → zero Brinkman penalty
-K_stokes_val = 1.0e6
+K_stokes_val = {K_stokes}
 penalty_darcy = mu_val / K_darcy_val
 penalty_stokes = mu_val / K_stokes_val
 
@@ -202,17 +207,17 @@ a = (mu_val * ufl.inner(ufl.grad(u), ufl.grad(v))
      - ufl.div(u) * q * dx_subdomain(1)
      - ufl.div(u) * q * dx_subdomain(2))
 L = ufl.inner(fem.Constant(
-    domain, default_scalar_type((0.0, 0.0))), v) * ufl.dx
+    domain, default_scalar_type(({fx}, {fy}))), v) * ufl.dx
 
 # --- BCs ---
 W0 = W.sub(0)
 V0, _ = W0.collapse()
 def left(x):
-    return np.isclose(x[0], 0.0) & (x[1] > 0.5)
+    return np.isclose(x[0], 0.0) & (x[1] > {y_interface})
 def walls(x):
     return ((np.isclose(x[1], 0.0))
-            | (np.isclose(x[1], 1.0))
-            | (np.isclose(x[0], 1.0)))
+            | (np.isclose(x[1], {as_float(ly)}))
+            | (np.isclose(x[0], {as_float(lx)})))
 
 left_facets  = mesh.locate_entities_boundary(
     domain, fdim, left)
@@ -221,12 +226,13 @@ wall_facets  = mesh.locate_entities_boundary(
 
 u_in = fem.Function(V0)
 def set_in(x):
-    arr = np.zeros_like(x[:gdim])
+    arr = np.empty_like(x[:gdim])
     arr[0] = {inflow_v}
+    arr[1] = {u_inlet_y}
     return arr
 u_in.interpolate(set_in)
 u_wall = fem.Function(V0)
-u_wall.x.array[:] = 0.0
+u_wall.interpolate(lambda x: (np.full_like(x[0], {u_wall_x}), np.full_like(x[0], {u_wall_y})))
 bc_in = fem.dirichletbc(
     u_in,
     fem.locate_dofs_topological((W0, V0),

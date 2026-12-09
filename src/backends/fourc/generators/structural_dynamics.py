@@ -180,9 +180,7 @@ class StructuralDynamicsGenerator(BaseGenerator):
                     "[Physics] DENS (density) in the MAT material is "
                     "CRITICAL for dynamics: DENS = 0 makes the mass matrix "
                     "zero and the dynamic operator singular. It does NOT "
-                    "quietly degrade to a quasi-static answer under an "
-                    "implicit scheme — an earlier version of this entry said "
-                    "it would. Both families die at step 0, and with the same "
+                    "quietly degrade to a quasi-static answer under an implicit scheme. Both families die at step 0, and with the same "
                     "message: GenAlpha and ExplicitEuler each abort on 'You "
                     "are about to invert a singular matrix!' from "
                     "structure_new/4C_structure_new_integrator.cpp, exit 1, "
@@ -192,8 +190,7 @@ class StructuralDynamicsGenerator(BaseGenerator):
                     "The diagnostic never contains the substring 'densit' in "
                     "either case, so grepping for the material parameter finds "
                     "nothing — verify DENS > 0 in the MAT block by inspection. "
-                    "(Claim inherited 2026-06-02; corrected by execution "
-                    "2026-08-06.)"
+                    "(Verified by execution.)"
                 ),
                 (
                     "[Numerical] Explicit time stepping (DYNAMICTYPE: "
@@ -210,8 +207,7 @@ class StructuralDynamicsGenerator(BaseGenerator):
                     "shell exit status 136 and only the MPI runtime's "
                     "signal block to show for it, "
                     "part-way through the requested steps. Read the ||dx|| "
-                    "sequence, not the exit code. (Claim inherited; confirmed "
-                    "and given its real signal by execution 2026-08-06.)"
+                    "sequence, not the exit code. (Confirmed by execution, with its real signal.)"
                 ),
                 (
                     "[API] For beam elements (BEAM3R, BEAM3K) DYNAMICTYPE: "
@@ -229,8 +225,7 @@ class StructuralDynamicsGenerator(BaseGenerator):
                     "Beam3r::calc_inertia_force_and_mass_matrix, shell exit "
                     "status 139, before any step. Signal: a beam dynamics deck "
                     "that segfaults during setup is missing MASSLIN: "
-                    "rotations. (Claim inherited; given its real signals by "
-                    "execution 2026-08-06.)"
+                    "rotations. (Its signals are from execution.)"
                 ),
                 (
                     "[Numerical] RHO_INF is the high-frequency dissipation "
@@ -246,8 +241,7 @@ class StructuralDynamicsGenerator(BaseGenerator):
                     "lines of the form 'rho = ', 'beta = ', 'gamma = ', "
                     "'alpha_f = ', 'alpha_m = '; writing RHO_INF: 1.0 "
                     "explicitly reproduces the default set bit for bit. "
-                    "(Claim inherited; section placement and signal added by "
-                    "execution 2026-08-06.)"
+                    "(Section placement and signal are from execution.)"
                 ),
                 (
                     "[Numerical] Rayleigh damping needs THREE keys in "
@@ -263,14 +257,11 @@ class StructuralDynamicsGenerator(BaseGenerator):
                     "damping parameter K_DAMP not explicitly given.' from "
                     "adapter/4C_adapter_str_structure_new.cpp. The physics is "
                     "unchanged — M_DAMP damps low frequencies, K_DAMP high, so "
-                    "calibrate the pair at two target frequencies. (Claim "
-                    "inherited; the silently-inert failure mode found by "
-                    "execution 2026-08-06.)"
+                    "calibrate the pair at two target frequencies. (The silently-inert failure mode is from execution.)"
                 ),
                 (
                     "[API] The STRUCTURAL DYNAMIC.PREDICT default is "
-                    "ConstDis, not ConstDisVelAcc, and an earlier version of "
-                    "this entry had the cost ordering backwards as well: on a "
+                    "ConstDis, not ConstDisVelAcc, and the cost ordering is the reverse of what one might expect: on a "
                     "transient HEX8 cantilever, TangDis converged in FEWER "
                     "total Newton iterations than ConstDisVelAcc, not more. "
                     "All predictors reached the same answer, so this is a cost "
@@ -282,8 +273,7 @@ class StructuralDynamicsGenerator(BaseGenerator):
                     "straight from the log. The enum is validated, so a "
                     "near-miss such as ConstDisVelAccel is rejected with "
                     "'Could not match this input' rather than silently "
-                    "defaulting. (Falsified and corrected by execution "
-                    "2026-08-06.)"
+                    "defaulting. (Verified by execution.)"
                 ),
                 (
                     "[Syntax] STRUCTURAL DYNAMIC.DYNAMICTYPE validates "
@@ -298,8 +288,7 @@ class StructuralDynamicsGenerator(BaseGenerator):
                     "core/io/src/4C_io_input_spec_builders.cpp, with the "
                     "STRUCTURAL DYNAMIC block echoed. Signal: stderr "
                     "contains 'Could not match this input' + 'STRUCTURAL "
-                    "DYNAMIC' + 'DYNAMICTYPE'. (Verified empirically "
-                    "2026-06-01.)"
+                    "DYNAMIC' + 'DYNAMICTYPE'. (Verified empirically.)"
                 ),
                 (
                     "[Physics] DENS: 0.0 in a transient run does NOT "
@@ -320,7 +309,7 @@ class StructuralDynamicsGenerator(BaseGenerator):
                     "a couple of steps in an otherwise well-posed "
                     "deck should send you to check the sign of DENS "
                     "before touching TOLRES or MAXITER. (Verified by "
-                    "execution 2026-08-03, HEX8 unit cube, "
+                    "execution, HEX8 unit cube, "
                     "DYNAMICTYPE GenAlpha, dt 0.05: DENS 1.0 "
                     "completed 4/4 steps with exit 0; DENS 0.0 "
                     "aborted at step 0 with the singular-matrix "
@@ -346,7 +335,7 @@ class StructuralDynamicsGenerator(BaseGenerator):
                     "and no error is the MAXTIME clip; the complete "
                     "ABSENCE of any 'Finalised step' line together "
                     "with exit 0 is MAXTIME <= 0. (Verified by "
-                    "execution 2026-08-03: TIMESTEP 0.1 / NUMSTEP "
+                    "execution: TIMESTEP 0.1 / NUMSTEP "
                     "100 / MAXTIME 0.3 printed Finalised step 3 / "
                     "100 and exited 0; TIMESTEP 0.1 / NUMSTEP 3 / "
                     "MAXTIME 100 printed Finalised step 3 / 3; "
@@ -371,7 +360,7 @@ class StructuralDynamicsGenerator(BaseGenerator):
                     "restarts; on the restart attempt, \"No restart "
                     "entry for discretization 'structure' step N in "
                     "control file. Control file corrupt?\" from "
-                    "io_control. (Verified by execution 2026-08-03, "
+                    "io_control. (Verified by execution, "
                     "4-step deck: RESTARTEVERY: 2 under IO produced "
                     "only .control and .mesh.structure.s0 and the "
                     "restart failed; the same key under STRUCTURAL "
@@ -413,9 +402,9 @@ class StructuralDynamicsGenerator(BaseGenerator):
                     "returning a visibly different displacement, and "
                     "deleting LINEAR_SOLVER instead exited 1 with the "
                     "solver-factory message. The measured values live "
-                    "in the Tier-2 fixture "
+                    "in the fixture "
                     "structural_dynamics_dynamictype_default_is_transient, "
-                    "not here. Re-confirmed 2026-08-06.)"
+                    "not here. Re-confirmed.)"
                 ),
             ],
             "typical_experiments": [
@@ -446,9 +435,6 @@ class StructuralDynamicsGenerator(BaseGenerator):
     _TEMPLATES: dict[str, str] = {
         "genalpha_2d": """\
 # FORMAT TEMPLATE — all numerical values are placeholders.
-# Written in the input grammar of 4C before 2026.2.0 (the WALL element); from
-# 4C 2026.2.0 on a 2-D solid is SOLID with THICKNESS and PLANE_ASSUMPTION. The decks openPASO runs are served in the grammar of the
-# 4C it finds.
 TITLE:
   - "Structural dynamics -- 2D impact with GenAlpha time integration"
 PROBLEM SIZE:
@@ -467,6 +453,8 @@ IO/RUNTIME VTK OUTPUT/STRUCTURE:
 STRUCTURAL DYNAMIC:
   INT_STRATEGY: Standard
   DYNAMICTYPE: "GenAlpha"
+  INITIALDISP: "displacement_by_function"
+  STARTFUNCNO: <initial_displacement_function_id>
   PREDICT: "ConstDisVelAcc"
   TIMESTEP: <timestep>
   NUMSTEP: <number_of_steps>
@@ -496,7 +484,7 @@ DESIGN LINE DIRICH CONDITIONS:
     ENTITY_TYPE: node_set_id
     NUMDOF: 2
     ONOFF: [1, 1]
-    VAL: [0.0, 0.0]
+    VAL: [<fixed_edge_displacement_x>, <fixed_edge_displacement_y>]
     FUNCT: [0, 0]
 DESIGN LINE NEUMANN CONDITIONS:
   - E: 2
@@ -505,6 +493,11 @@ DESIGN LINE NEUMANN CONDITIONS:
     ONOFF: [1, 0, 0, 0, 0, 0]
     VAL: [<applied_load>, 0.0, 0.0, 0.0, 0.0, 0.0]
     FUNCT: [1, 0, 0, 0, 0, 0]
+# the structure's initial velocity (its FUNCT holds it, a value) on the set of every structure node
+DESIGN SURF INITIAL FIELD CONDITIONS:
+  - E: <structure_surface_id>
+    FIELD: "Velocity"
+    FUNCT: <initial_velocity_function_id>
 STRUCTURE GEOMETRY:
   ELEMENT_BLOCKS:
     - ID: 1
@@ -552,172 +545,3 @@ RESULT DESCRIPTION:
 
     # ── Validation ────────────────────────────────────────────────────
 
-    def validate_parameters(self, params: dict[str, Any]) -> list[str]:
-        errors: list[str] = []
-
-        # Check TIMESTEP
-        timestep = params.get("TIMESTEP")
-        if timestep is not None:
-            try:
-                dt = float(timestep)
-                if dt <= 0:
-                    errors.append(
-                        f"TIMESTEP must be > 0 for dynamic analysis, got {dt}."
-                    )
-            except (TypeError, ValueError):
-                errors.append(
-                    f"TIMESTEP must be a positive number, got {timestep!r}."
-                )
-
-        # Check DENS -- mandatory for dynamics
-        dens = params.get("DENS")
-        if dens is not None:
-            try:
-                d = float(dens)
-                if d <= 0:
-                    errors.append(
-                        f"DENS (density) must be > 0 for structural dynamics, "
-                        f"got {d}.  Zero or negative density means zero or "
-                        f"invalid mass matrix -- the dynamic solve will fail."
-                    )
-            except (TypeError, ValueError):
-                errors.append(
-                    f"DENS must be a positive number, got {dens!r}."
-                )
-        else:
-            errors.append(
-                "DENS (density) is not specified.  It is MANDATORY for "
-                "structural dynamics -- the mass matrix cannot be assembled "
-                "without it."
-            )
-
-        # Check RHO_INF (GenAlpha spectral radius)
-        rho_inf = params.get("RHO_INF")
-        if rho_inf is not None:
-            try:
-                r = float(rho_inf)
-                if r < 0 or r > 1:
-                    errors.append(
-                        f"RHO_INF must be in [0, 1], got {r}.  "
-                        f"0 = maximum high-frequency damping, "
-                        f"1 = energy-conserving (no numerical damping)."
-                    )
-            except (TypeError, ValueError):
-                errors.append(
-                    f"RHO_INF must be a number in [0, 1], got {rho_inf!r}."
-                )
-
-        # Check GenAlpha sub-parameters if provided
-        for coeff_name in ("BETA", "GAMMA", "ALPHA_M", "ALPHA_F"):
-            val = params.get(coeff_name)
-            if val is not None:
-                try:
-                    c = float(val)
-                    if c < 0 or c > 1:
-                        errors.append(
-                            f"{coeff_name} should be in [0, 1], got {c}."
-                        )
-                except (TypeError, ValueError):
-                    errors.append(
-                        f"{coeff_name} must be a number, got {val!r}."
-                    )
-
-        # Check Rayleigh damping coefficients
-        m_damp = params.get("M_DAMP")
-        if m_damp is not None:
-            try:
-                md = float(m_damp)
-                if md < 0:
-                    errors.append(
-                        f"M_DAMP (mass-proportional damping) must be >= 0, "
-                        f"got {md}."
-                    )
-            except (TypeError, ValueError):
-                errors.append(
-                    f"M_DAMP must be a non-negative number, got {m_damp!r}."
-                )
-
-        k_damp = params.get("K_DAMP")
-        if k_damp is not None:
-            try:
-                kd = float(k_damp)
-                if kd < 0:
-                    errors.append(
-                        f"K_DAMP (stiffness-proportional damping) must be >= 0, "
-                        f"got {kd}."
-                    )
-                elif kd > 0.01:
-                    errors.append(
-                        f"K_DAMP = {kd} is unusually large.  High stiffness-"
-                        f"proportional damping over-damps high frequencies and "
-                        f"makes the problem very stiff.  Typical range: "
-                        f"1e-6 to 1e-3."
-                    )
-            except (TypeError, ValueError):
-                errors.append(
-                    f"K_DAMP must be a non-negative number, got {k_damp!r}."
-                )
-
-        # Check Poisson's ratio if provided
-        nue = params.get("NUE")
-        if nue is not None:
-            try:
-                nu = float(nue)
-                if nu <= 0 or nu >= 0.5:
-                    errors.append(
-                        f"NUE (Poisson's ratio) must be in (0, 0.5), got {nu}."
-                    )
-            except (TypeError, ValueError):
-                errors.append(
-                    f"NUE must be a number in (0, 0.5), got {nue!r}."
-                )
-
-        # Check Young's modulus if provided
-        young = params.get("YOUNG")
-        if young is not None:
-            try:
-                e = float(young)
-                if e <= 0:
-                    errors.append(
-                        f"YOUNG (Young's modulus) must be > 0, got {e}."
-                    )
-            except (TypeError, ValueError):
-                errors.append(
-                    f"YOUNG must be a positive number, got {young!r}."
-                )
-
-        # Check DYNAMICTYPE
-        dyntype = params.get("DYNAMICTYPE")
-        # The full STRUCTURAL DYNAMIC/DYNAMICTYPE enum this build
-        # accepts, taken from `4C --parameters`. It is 'ExplicitEuler',
-        # spelled out: the earlier set here listed 'ExplEuler', so this
-        # validator ACCEPTED a value 4C rejects and REJECTED the valid
-        # one. Verified by execution 2026-08-03 -- ExplEuler aborts with
-        # 'Could not match this input', ExplicitEuler runs.
-        valid_types = {"Statics", "GenAlpha", "GenAlphaLieGroup",
-                       "OneStepTheta", "ExplicitEuler", "CentrDiff",
-                       "AdamsBashforth2", "AdamsBashforth4"}
-        if dyntype is not None and dyntype not in valid_types:
-            errors.append(
-                f"DYNAMICTYPE must be one of {sorted(valid_types)}, "
-                f"got {dyntype!r}.  Use 'GenAlpha' for implicit dynamics "
-                f"(recommended) or 'ExplicitEuler' for explicit -- note it "
-                f"is spelled out; 'ExplEuler' is rejected by 4C."
-            )
-
-        # Warn about CFL for explicit
-        if dyntype in ("ExplicitEuler", "CentrDiff") and timestep is not None:
-            try:
-                dt = float(timestep)
-                if dt > 1e-6:
-                    errors.append(
-                        f"{dyntype} with TIMESTEP = {dt}: explicit methods "
-                        f"typically require very small time steps to satisfy "
-                        f"the CFL condition (dt < h_min / c_wave).  Verify "
-                        f"that this time step is small enough for your mesh "
-                        f"and material."
-                    )
-            except (TypeError, ValueError):
-                pass  # Already caught above
-
-        return errors

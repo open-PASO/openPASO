@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.server import Context
-from core.backend import detect_template_language, error_excerpt
+from core.backend import detect_template_language
 from core.registry import get_backend, available_backends, all_backends
 from core.fabrication_gate import inspect_result_artefacts, result_content_findings
 from core.critic_gate import (CriticRegistry, CriticGateError,
@@ -77,14 +77,71 @@ _PATHLIKE = re.compile(
 )
 _LOCAL_IMPORT = re.compile(r"^\s*(?:from|import)\s+([A-Za-z_]\w*)", re.M)
 _SYSPATH = re.compile(r"""sys\.path\.\w+\(\s*\d*\s*,?\s*["']([^"'\n]+)["']""")
+# a line that starts a bullet ("* ", "- ", "1. " after its indent) or a heading ("# ")
+_BLOCK_HEAD = re.compile(r"[ \t]*(?:\* |- |\d+\. )|#{1,6} ")
+
+
+def _block_cuts(text: str, end: int) -> list:
+    """THE ONE RULE OF EVERY CAP ON SERVED TEXT: the newlines of `text` before `end` after which a new block begins --
+    a paragraph (the line before or after the newline is blank), a bullet or a heading (_BLOCK_HEAD) -- outside every
+    ``` fence. A reply cut at one never stops inside a bullet or a sentence. Measured on the coupling core, cut at its
+    last line end: the first reply stopped mid-sentence ("... with a clean residual history, to the" | "wrong
+    answer."), the second reply and signal='full' inside the bullet on the convergence interval."""
+    out, fence, start = [], False, 0
+    while True:
+        nl = text.find("\n", start)
+        if nl < 0 or nl >= end:
+            return out
+        line = text[start:nl]
+        if line.lstrip().startswith("```"):
+            fence = not fence
+        if not fence:
+            j = text.find("\n", nl + 1)
+            after = text[nl + 1:] if j < 0 else text[nl + 1:j]
+            if not line.strip() or not after.strip() or _BLOCK_HEAD.match(after):
+                out.append(nl)
+        start = nl + 1
+
+
+def _before_bare_heading(text: str, cut: int) -> int:
+    """`cut`, or, while the kept head text[:cut] ends on a heading (a line _BLOCK_HEAD reads as one, '#'..'######'
+    and a space, with only blank lines after it: its content is not in the head), the newline before that heading.
+    -1 when no line but headings is left. Each pass moves the cut back by at least one line, so it ends within the
+    number of lines of the head. Measured: the session's first coupling reply ended on '## 3a. THE ONE BUG THAT
+    CONVERGES TO THE WRONG ANSWER' with nothing under it."""
+    while cut > 0:
+        head = text[:cut].rstrip()
+        start = head.rfind("\n") + 1
+        if not (head.startswith("#", start) and _BLOCK_HEAD.match(head, start)):
+            return cut
+        cut = start - 1
+    return -1
+
+
+def _cap_cut(text: str, end: int, floor: int) -> int:
+    """Where a cap cuts `text` to keep fewer than `end` characters: the last block start before `end` (_block_cuts)
+    whose head does not end on a heading (_before_bare_heading). Only a text with no such block start before `end`
+    (JSON, one long paragraph) is cut at its last line end after `floor`, as every cap cut before (each of its old
+    markers began with a newline), never on a heading either. -1 when there is neither."""
+    cuts = [c for c in _block_cuts(text, end) if c > 0]
+    cut = _before_bare_heading(text, cuts[-1]) if cuts else -1
+    if cut > 0:
+        return cut
+    cut = _before_bare_heading(text, text.rfind("\n", 0, max(end, 0)))
+    return cut if cut > floor else -1
 
 
 def _at_sentence(text: str, limit: int) -> str:
-    """`text` cut to at most `limit` characters at the end of a sentence; a cut
-    with no sentence end in its second half ends at a word and says so."""
+    """`text` cut to at most `limit` characters where its last block before the limit begins (_block_cuts), never on
+    a heading (_before_bare_heading); a text with none (one paragraph) at the end of a sentence; a cut with no
+    sentence end in its second half ends at a word and says so."""
     if len(text) <= limit:
         return text
     head = text[:limit]
+    blk = [c for c in _block_cuts(text, limit) if c > 0]
+    cut = _before_bare_heading(text, blk[-1]) if blk else -1
+    if cut > 0:
+        return head[:cut].rstrip()
     end = max(head.rfind(". "), head.rfind(".\n"))
     if end >= limit // 2:
         return head[:end + 1]
@@ -92,15 +149,17 @@ def _at_sentence(text: str, limit: int) -> str:
 
 
 def _cut_outside_commands(text: str, limit: int) -> str:
-    """`text` cut to at most `limit` characters at a sentence or line end that lies outside every
-    bracket -- never inside a served command such as spawn_subagent(...) or couple_levels(...).
-    Measured: every level reply of a set of runs was cut at a flat 4000 characters, inside
-    the served spawn command, in the middle of the run's own path. The cut is marked."""
+    """`text` cut to at most `limit` characters where its last block begins (_block_cuts), never on a heading
+    (_before_bare_heading); a text with none there at a sentence or line end; always outside every bracket --
+    never inside a served command such as spawn_subagent(...) or couple_levels(...). Measured: every level reply
+    of a set of runs was cut at a flat 4000 characters, inside the served spawn command, in the middle of the
+    run's own path. The cut is marked."""
     if len(text) <= limit:
         return text
     mark = " [cut here to fit this reply]"
     room = max(0, limit - len(mark))
-    depth, best, first_open, ws = 0, -1, None, -1
+    blocks = set(_block_cuts(text, room))
+    depth, best, first_open, ws, outside = 0, -1, None, -1, []
     for i, ch in enumerate(text[:room]):
         if ch in "([{":
             if depth == 0:
@@ -113,8 +172,13 @@ def _cut_outside_commands(text: str, limit: int) -> str:
         if depth == 0:
             if ch == "\n" or (ch == "." and i + 1 < len(text) and text[i + 1] in " \n"):
                 best = i + 1
+                if ch == "\n" and i in blocks:
+                    outside.append(i)
             elif ch == " ":
                 ws = i
+    block = next((i + 1 for i in reversed(outside) if _before_bare_heading(text, i) == i), -1)
+    if block > 0:
+        return text[:block].rstrip() + mark
     if best >= room // 4:
         return text[:best].rstrip() + mark
     cut = first_open if first_open is not None else ws
@@ -245,35 +309,6 @@ def review_digest(solver: str, setup_text: str) -> str:
     return setup_digest(solver, setup_text, _referenced_file_digest(setup_text))
 
 
-def _open_concerns(rec) -> str:
-    """The critic points the review left open, named in the verdict.
-
-    The served rule stops a review loop after two blocking rounds and tells the critic to
-    submit what is still disputed as lines beginning "UNRESOLVED:" -- measured, a loop that
-    never yields spends the whole run (four rounds, two of them contradicting each other, no
-    solver called). Ending the loop is only honest if the disagreement survives into the
-    result, so the verdict names it rather than reading as a clean approval.
-    """
-    lines = [ln.strip()[len("UNRESOLVED:"):].strip()
-             for ln in (getattr(rec, "findings", "") or "").splitlines()
-             if ln.strip().upper().startswith("UNRESOLVED:")]
-    if not lines:
-        return ""
-    shown = "; ".join(lines[:3]) + (f" (+{len(lines) - 3} more)" if len(lines) > 3 else "")
-    return f"; the critic left {len(lines)} point(s) open: {shown}"
-
-
-def _earlier_rejections(rec, records) -> str:
-    """How many times a critic turned down earlier versions of the file this approval names."""
-    name = getattr(rec, "source_name", "")
-    if not name:
-        return ""
-    n = sum(1 for r in records if getattr(r, "rejected", False) and getattr(r, "source_name", "") == name
-            and r.digest != rec.digest and r.created <= rec.created)
-    return (f"; approved after {n} rejection{'s' if n != 1 else ''} of earlier versions of {name}"
-            if n else "")
-
-
 def _critic_state(solver: str, setup_text: str, *, token: str = "",
                   job_id: str = "") -> tuple[bool, str]:
     """Has an independent critic reviewed THIS setup, on this server's record?
@@ -300,30 +335,18 @@ def _critic_state(solver: str, setup_text: str, *, token: str = "",
     is a self-report, and replacing the self-report is the entire point.
     """
     digest = review_digest(solver, setup_text)
-    live = [r for r in _CRITIC_REGISTRY.records() if r.solver == solver and not r.expired()]
-    turned_down = [r for r in live if getattr(r, "rejected", False) and r.digest == digest]
-    if turned_down:
-        # THE SAME TEXT CANNOT BE BOTH REJECTED AND APPROVED. A later critic's approval of
-        # text an earlier critic turned down is not a second opinion that wins; it is the
-        # first opinion asked again. The text has to change (a fix, or the rebuttal written
-        # into it) and be reviewed as changed.
-        first = (turned_down[-1].findings.strip().splitlines() or [""])[0][:200]
-        return False, (f"a critic REJECTED this exact setup ({first}); it stays NOT VERIFIED "
-                       f"until the text changes and a critic approves the changed text")
-    approvals = [r for r in live if not getattr(r, "rejected", False)]
     if token:
         try:
-            rec = _CRITIC_REGISTRY.consume(token, digest=digest, solver=solver,
-                                           job_id=job_id)
-            return True, ("reviewed (critic token redeemed; single use)"
-                          + _open_concerns(rec) + _earlier_rejections(rec, live))
+            _CRITIC_REGISTRY.consume(token, digest=digest, solver=solver,
+                                     job_id=job_id)
+            return True, "reviewed (critic token redeemed; single use)"
         except CriticGateError as exc:
             return False, f"critic review token refused: {exc}"
-    for rec in approvals:
-        if rec.digest == digest:
-            return True, ("reviewed (submitted review matches this setup)" + _open_concerns(rec)
-                          + _earlier_rejections(rec, live))
-    near = approvals
+    for rec in _CRITIC_REGISTRY.records():
+        if rec.solver == solver and rec.digest == digest and not rec.expired():
+            return True, "reviewed (submitted review matches this setup)"
+    near = [r for r in _CRITIC_REGISTRY.records()
+            if r.solver == solver and not r.expired()]
     if near:
         # SAY WHICH PART CHANGED. "The input changed after it was reviewed" is
         # true and unusable: the caller has a participant list, seven scalar
@@ -339,107 +362,89 @@ def _critic_state(solver: str, setup_text: str, *, token: str = "",
     return False, "no critic review is on record for this setup"
 
 
-# A FILE NAME IS NOT A SETUP. Measured 2026-09-30 in the web interface: 14 of the 15 reviews
-# filed on one run passed the script's FILE NAME as `setup` ("cylinder_final.py"). Each was
-# accepted and bound to the digest of those few characters, which no run can match, so every
-# run came back "the input changed after it was reviewed": a review bound to nothing, and a
-# diagnosis that was not true. A name of a file in the run folder now stands for the file's
-# text, and a name with no such file is refused before anything is recorded.
-_A_FILE_NAME = re.compile(r"^[\w.~/+-]+\.[A-Za-z0-9]{1,10}$")
-_SETUP_FILE_LIMIT = 20_000_000
-
-
-def _text_of_named_file(raw: str) -> tuple[str | None, str | None]:
-    """(text, error) when `raw` names a file instead of holding text; (None, None) when it
-    is text, to be used as it is."""
-    s = (raw or "").strip()
-    if not s or "\n" in s or len(s) > 400:
-        return None, None
-    from tools.result_audit import resolve_under_cell
-    path = resolve_under_cell(s)
+def _review_files_changed(setup_text: str):
+    """THE FILES A COUPLING REVIEW READ THAT ARE NO LONGER AS IT READ THEM, each named <participant>/<file>; [] where
+    every one is; None where the text is no coupling setup, or holds no fingerprint to compare. A coupling setup's
+    text carries the fingerprint of every file its participants name, taken when the review was filed
+    (_coupling_setup_text: `__participant_files__`), and its digest is the digest of that text, so taking the digest
+    again compares the text with itself and sees no edit of a file. Here the same files are fingerprinted as they are
+    now, by the one definition (_participant_fingerprints with the setup's own participants and monolithic
+    reference), and compared with the recorded ones."""
     try:
-        is_file = path.is_file()
+        was = json.loads(setup_text)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(was, dict) or not was.get("__coupling_setup__"):
+        return None
+    then = was.get("__participant_files__")
+    if not isinstance(then, dict) or not then:
+        return None
+    now = _participant_fingerprints(str(was.get("participants") or ""), str(was.get("monolithic") or ""))
+    return sorted(f"{name}/{fn}"
+                  for name in set(then) | set(now)
+                  for fn in set(then.get(name) or {}) | set(now.get(name) or {})
+                  if (then.get(name) or {}).get(fn) != (now.get(name) or {}).get(fn))
+
+
+def _review_for_result(work) -> tuple:
+    """(on record, how): THE REVIEW A RESULT'S LABEL RESTS ON, looked up in this server's record for the files at hand
+    (audit_results; development round 1, 15 Nov 2026: the audit reports the catalogue's label once the hand-in is
+    complete). A review counts when it has not expired, its setup is still the setup it was given (its digest taken
+    again, review_digest, equals the recorded one: every file it is bound to is unchanged), and it is bound to this
+    result: its setup is the text of a script or deck in the result's folder as it is now, or a coupling setup whose
+    participants' folders lie in it. The rule _critic_state applies to a run's own setup, read for the folder.
+    A COUPLING REVIEW'S FILES ARE COMPARED AS THEY ARE NOW, for one participant and for several
+    (_review_files_changed): its digest is taken of a text that holds the files' fingerprints of the day of the
+    review, so it equals the recorded one whatever became of the files. Measured: a participant script was edited
+    twice after its review was filed, and the audit said the review "is on record and its files are unchanged". A
+    review of files that were changed since is a review of what they were: it is said so, the files named, as the run
+    door says it of a coupling ("changed after the review"), and it is not the review of this result."""
+    try:
+        root = Path(work).resolve()
     except OSError:
-        is_file = False
-    if not is_file:
-        if _A_FILE_NAME.match(s):
-            return None, (f"`{s}` names a file, and no such file is in this run's folder. Pass "
-                          "the name of a file that exists, or the exact text that will run.")
-        return None, None
-    # INSIDE THE RUN FOLDER ONLY, links followed. The server may be able to read files the
-    # model cannot (a sandboxed cell): a run of such a file prints its lines in the traceback.
-    import os as _os
-    root = Path(_os.environ.get("OPENPASO_CELL_WORKDIR") or Path.cwd()).resolve()
-    real = path.resolve()
-    if real != root and root not in real.parents:
-        return None, (f"`{s}` is outside this run's folder (or links out of it). A review and a "
-                      "run name a file inside the run folder; pass the exact text instead.")
+        return False, "the result's folder cannot be resolved"
+    texts = set()
     try:
-        if path.stat().st_size > _SETUP_FILE_LIMIT:
-            return None, f"`{s}` is larger than {_SETUP_FILE_LIMIT:,} bytes; pass a smaller file"
-        return path.read_text(encoding="utf-8"), None
-    except UnicodeDecodeError:
-        return None, f"`{s}` is not a text file, so it cannot be a script or a deck"
-    except OSError as exc:
-        return None, f"`{s}` could not be read: {exc}"
-
-
-def _run_text(text_arg: str, path_arg: str, text_name: str, path_name: str):
-    """(text, error) for a run tool given its input as text or as a file in the run folder.
-
-    Running the file is how a run matches the review of that file: the review is bound to the
-    file's text, and a copy retyped into the call is a different setup wherever it differs."""
-    if path_arg and text_arg:
-        return None, f"pass {text_name} or {path_name}, not both"
-    if not path_arg:
-        if not text_arg:
-            return None, (f"pass {text_name} (the text to run) or {path_name} (the name of a file "
-                          f"in the run folder that holds it)")
-        return text_arg, None
-    text, err = _text_of_named_file(path_arg)
-    if err:
-        return None, err
-    if text is None:
-        return None, f"{path_name} names no file in the run folder: `{path_arg.strip()[:120]}`"
-    return text, None
-
-
-def _text_difference(records, setup_text: str) -> str:
-    """Where a script differs from the closest review on record: its first changed line.
-
-    Measured 2026-09-29/30 in the web interface: a model retyped a reviewed script into the
-    run call and turned its time-derivative term `(a0 / dt) * ufl.inner(u, v)` into
-    `(a0 / dt) * ufl.inner(ufl.grad(u), ufl.grad(v))`. The run was told only that "the input
-    changed after it was reviewed", and it reported a drag coefficient of 53,288 at every
-    step. The line that changed is the caller's own text, so naming it gives nothing away."""
-    import difflib
-    now = (setup_text or "").splitlines()
-    best = None
-    for rec in records:
-        was = (getattr(rec, "setup_text", "") or "").splitlines()
-        if not was:
+        for q in root.rglob("*"):
+            if (q.is_file() and q.suffix.lower() in (".py", ".cc", ".cpp", ".h", ".feb", ".yaml", ".yml", ".xml",
+                                                      ".mdpa", ".json", ".inp", ".dat")
+                    and q.stat().st_size <= (1 << 21)):
+                try:
+                    texts.add(q.read_text(errors="replace").strip())
+                except OSError:
+                    continue
+    except OSError:
+        pass
+    seen = False
+    edited: list = []                   # the files of the latest bound coupling review that changed after it
+    for rec in _CRITIC_REGISTRY.records():
+        if rec.expired():
             continue
-        ops = [o for o in difflib.SequenceMatcher(a=was, b=now, autojunk=False).get_opcodes()
-               if o[0] != "equal"]
-        changed = sum(max(i2 - i1, j2 - j1) for _t, i1, i2, j1, j2 in ops)
-        if ops and (best is None or changed < best[0]):
-            best = (changed, was, ops[0])
-    if best is None:
-        return ""
-    changed, was, (_t, i1, _i2, j1, _j2) = best
-
-    def shown(lines, k):
-        if k >= len(lines):
-            return "(nothing: the text ends before this line)"
-        t = lines[k].strip() or "(an empty line)"
-        return t if len(t) <= 140 else t[:140] + " …"
-    # THE CALLER'S OWN LINE ONLY. The reviewed text stays on the server (it may hold private
-    # literals; Copilot on the org PR): the reply names where the run first differs and quotes
-    # this run's line, which the caller has just sent, never the stored one.
-    return (f" — the closest review on record is of a text that differs from this run's first at "
-            f"its line {j1 + 1} (this run's line there: `{shown(now, j1)}`; {changed} line(s) "
-            f"differ). Run the reviewed file itself (input_path / generator_path) rather than a "
-            f"copy of it.")
+        text = getattr(rec, "setup_text", "") or ""
+        bound = text.strip() in texts if text.strip() else False
+        if not bound:
+            try:
+                parts = json.loads(text).get("participants") or []
+                parts = json.loads(parts) if isinstance(parts, str) else parts
+                bound = any(Path(str(x.get("work_dir", ""))).resolve().is_relative_to(root)
+                            for x in parts if isinstance(x, dict) and x.get("work_dir"))
+            except (ValueError, TypeError, AttributeError, OSError):
+                bound = False
+        if not bound:
+            continue
+        seen = True
+        if review_digest(rec.solver, text) == rec.digest:
+            changed = _review_files_changed(text)
+            if not changed:
+                return True, f"a review of this result's setup ({rec.solver}) is on record and its files are unchanged"
+            edited = changed
+    if edited:
+        return False, ("a review of this result's setup is on record, but the CONTENTS of " + ", ".join(edited[:3])
+                       + (f" (+{len(edited) - 3} more)" if len(edited) > 3 else "")
+                       + " changed after it was reviewed: the review is of "
+                       + ("that file as it was" if len(edited) == 1 else "those files as they were") + " then")
+    return False, ("a review of this result's setup is on record, but a file it is bound to changed after it"
+                   if seen else "no review on record is bound to this result's scripts or participants")
 
 
 def _setup_difference(records, setup_text: str) -> str:
@@ -447,9 +452,7 @@ def _setup_difference(records, setup_text: str) -> str:
     try:
         now = json.loads(setup_text)
     except (TypeError, ValueError):
-        return _text_difference(records, setup_text)
-    if not isinstance(now, dict):
-        return _text_difference(records, setup_text)
+        return ""
     best, best_diff = None, None
     for rec in records:
         try:
@@ -551,17 +554,37 @@ def _attest_run_quantities(work_dir, job_id: str) -> dict:
                 "available": True,
                 "value": att.value,
                 "field": att.field,
+                # every point array of the file read, each by its name (none is chosen: none was named)
+                "values_by_field": att.per_field,
                 "from_file": Path(att.source_file).name,
                 "sha256": att.source_sha256[:16],
                 "n_points": att.n_points,
                 "computed_by": att.computed_by,
             }
+            if att.refused_fields:
+                quantities[quantity]["not_attested"] = att.refused_fields
     quantities["note"] = (
-        "Computed by openPASO from this run's own data output. Report these "
-        "rather than numbers read out of a script's print statements, and "
-        "never a number you did not obtain from the run.")
+        "Computed by openPASO from this run's own data output, for every point "
+        "array of the file read, each by its name (values_by_field; 'value' "
+        "only where the file holds one array). Report these rather than "
+        "numbers read out of a script's print statements, and never a number "
+        "you did not obtain from the run.")
     return quantities
 
+
+# ── ONE SET OF CHECKS (decision D5, 7 Nov 2026): the older checking doors are retired ─────────────────────────────
+# run_simulation's and run_with_generator's verify_pde (scalar diffusion on simplices), the tool verify_pde_consistency
+# (scalar diffusion only), couple()'s pde_check (the same body) and the tool verify_interface_flux (its own default
+# tolerance) each answered a question the one catalogue answers for every declared equation, for one code and for
+# several. Each keeps its name and parameters and runs no check of its own; it says where the check is.
+_RETIRED_CHECK = ("retired: openPASO has one set of checks, the catalogue, and it judges a result against what the "
+                  "result declares, over its levels. State the problem and your discretisation in config.json (the "
+                  "problem file plus element, solver_tol with solver_test, print_digits (the significant digits "
+                  "your files print: \"%.11e\" prints 12, print_digits 12) and the rest of your declarations), write "
+                  "each level's field as field_level<k>.csv with its cells in "
+                  "cells_level<k>.json, and run couple_levels (your one code as its only participant, or several) or "
+                  "audit_results(work_dir): the weak-form, boundary, convergence and solve checks, and for several "
+                  "codes the coupling and interface checks, run on every level.")
 
 def _check_declared_pde(spec: str, out_files) -> dict:
     """Does the field the run produced actually SOLVE the problem it declared?
@@ -582,12 +605,9 @@ def _check_declared_pde(spec: str, out_files) -> dict:
     Never raises — a gate an agent can disable by malforming its input is not a
     gate.
     """
-    try:
-        from core.residual_gate import check_run_residual
-        return check_run_residual(spec, out_files)
-    except Exception as exc:                       # pragma: no cover
-        return {"verdict": "REFUSED",
-                "detail": f"the residual check could not run: {exc}"[:300]}
+    # RETIRED (D5): the declared equation is the catalogue's question (_RETIRED_CHECK); nothing is assembled here and
+    # nothing is blocked (only DOES_NOT_SOLVE ever blocked, _residual_blocks_verification)
+    return {"verdict": "RETIRED", "detail": "verify_pde is " + _RETIRED_CHECK}
 
 
 def _critic_coverage_note() -> str:
@@ -608,6 +628,34 @@ def _critic_coverage_note() -> str:
             "built at run time — from an environment variable, a glob, "
             "`exec(open(...))`, or a directory created after the review — so "
             "physics moved into such a file is outside what the critic saw.")
+
+
+# NO INPUT RUNS WITH A PLACEHOLDER IN IT (decision D7, 7 Nov 2026): a served template renders every problem value it is
+# not given as SET_<name> (Python and C++) or <name> (YAML and SPARTA decks, FEBio's XML) (backends._placeholders),
+# and an input that still holds one is refused before it runs, with the names
+_PLACEHOLDER_FORMATS = {"python": "python", "cpp": "python", "yaml": "yaml", "sparta": "yaml", "xml": "xml"}
+
+
+def _input_format_of(backend) -> str:
+    """The backend's declared input format ("python", "yaml", ...), "" when it declares none."""
+    try:
+        return str(backend.input_format().value)
+    except Exception:                                  # noqa: BLE001
+        return ""
+
+
+def _placeholder_refusal(text: str, input_format: str) -> str:
+    """'' when the input holds no placeholder in its format, else the refusal naming each one once."""
+    fmt = _PLACEHOLDER_FORMATS.get(str(input_format))
+    if not fmt or not text:
+        return ""
+    try:
+        from backends._placeholders import placeholders_in
+        names = list(dict.fromkeys(placeholders_in(text, fmt)))
+    except Exception:                                  # noqa: BLE001
+        return ""
+    return (f"the input still holds placeholders for: {', '.join(names)}; set each value from your problem"
+            if names else "")
 
 
 def _residual_coverage_note(result: dict) -> str:
@@ -648,9 +696,10 @@ def _residual_coverage_note(result: dict) -> str:
                 "own equation. couple_levels does, from each side's config.json and per-level "
                 "dumps (from the second level on), and audit_results does at hand-in.")
     return ("NOTE: nothing here checked whether this output satisfies any "
-            "equations — the run declared no problem to check against. Pass "
-            "verify_pde with the problem's source term to have openPASO assemble "
-            "it and measure the residual; a field that is finite, structurally "
+            "equations: one run is one level. The catalogue judges the equation a "
+            "result declares, over its levels: declare the problem in config.json, "
+            "write each level's field_level<k>.csv with its cells_level<k>.json, and "
+            "run couple_levels or audit_results; a field that is finite, structurally "
             "sane and solves nothing passes every other check in this gate.")
 
 
@@ -688,7 +737,7 @@ _QUALIFIER_WORDS = {
 }
 
 
-def _select_template_variant(query: str, variants: list[str]) -> tuple[str, str]:
+def _select_template_variant(query: str, variants: list[str], dimension: str = "") -> tuple[str, str]:
     """Choose the template variant the request actually asked for.
 
     THE BUG THIS FIXES. Three call sites read `template_variants[0]` and nothing
@@ -704,6 +753,14 @@ def _select_template_variant(query: str, variants: list[str]) -> tuple[str, str]
     alternatives, and when the request carried a qualifier that NO variant
     satisfies it says so in those words rather than substituting quietly.
     Substituting quietly is the failure mode — a weak model cannot detect it.
+
+    THE DIMENSION IS THE PROBLEM'S WHERE THE REQUEST NAMES NONE. `dimension` ("2d", "3d" or ""): the dimension the
+    problem files of the session declare (_session_dimension). Where the request names no dimension, the variant it
+    would get is not of that dimension and a variant of it exists, the dimension is asked for as if the request had
+    named it, and the note says where it came from; elsewhere nothing changes. Declared, never inferred, as the
+    contract a side is served follows its problem file (_variant_by_problem). Until then the words alone chose, and a
+    request that named no dimension got the first variant: every 3-D deal.II elasticity request of a session that
+    supplies a 3-D problem named none, and its 2-D operator was rewritten for 3-D by hand, wrongly in several of them.
     """
     if not variants:
         return "", ""
@@ -713,6 +770,7 @@ def _select_template_variant(query: str, variants: list[str]) -> tuple[str, str]
     # steady, so "adapt it rather than running it as-is".
     asked = [name for name, words in _QUALIFIER_WORDS.items()
              if any(re.search(r"(?<![a-z])" + re.escape(w) + r"(?![a-z])", q) for w in words)]
+    from_problem = ""
 
     # THE VARIANT THAT SATISFIES THE MOST OF WHAT WAS ASKED. Each qualifier used to
     # overwrite the choice of the one before, so "an unsteady wake behind a cylinder"
@@ -728,6 +786,11 @@ def _select_template_variant(query: str, variants: list[str]) -> tuple[str, str]
             return True
         return any(t in v.lower() for t in satisfies)
     chosen = max(variants, key=lambda v: sum(_fits(v, name) for name in asked))
+    if (dimension in ("2d", "3d") and not any(a_ in ("2d", "3d") for a_ in asked)
+            and not _fits(chosen, dimension) and any(_fits(v, dimension) for v in variants)):
+        asked.append(dimension)
+        from_problem = dimension
+        chosen = max(variants, key=lambda v: sum(_fits(v, name) for name in asked))
     # what the CHOSEN variant does not provide, and whether another one does: a
     # request for "unsteady 3d flow" was told `3d` was selected "for: 3d, transient"
     missed = [name for name in asked if not _fits(chosen, name)]
@@ -747,13 +810,40 @@ def _select_template_variant(query: str, variants: list[str]) -> tuple[str, str]
                         f"`{elsewhere[u][0]}` does -- request it by name.")
     satisfied = [name for name in asked if name not in missed]
     if satisfied:
-        bits.append(f"Selected `{chosen}` for: {', '.join(satisfied)}.")
+        bits.append(f"Selected `{chosen}` for: "
+                    + ", ".join(n_ + (" (the dimension of the problem this session supplies)" if n_ == from_problem
+                                      else "") for n_ in satisfied) + ".")
     if len(variants) > 1:
         others = [v for v in variants if v != chosen]
         bits.append(f"Other variants available: {', '.join(others)} — request "
                     f"one by name via `examples(action='template', "
                     f"variant='<name>')`.")
     return chosen, (" ".join(bits))
+
+
+def _session_dimension() -> str:
+    """"2d" or "3d": the dimension the problem files of this session declare, read by the checks' one reader of a
+    declared problem's dimension (core.catalogue_inputs.declared_dimension), where every one of them declares one and
+    the same; "" where no working directory is declared, the session supplies no problem file, or a file declares no
+    domain or another dimension than the others."""
+    import os as _os
+    from types import SimpleNamespace
+    cell = _os.environ.get("OPENPASO_CELL_WORKDIR")
+    try:
+        sides = _session_sides(cell)
+        if not sides:
+            return ""
+        from core.catalogue_inputs import declared_dimension
+        dims = set()
+        for s_ in sides:
+            prob = _side_problem(s_, Path(cell), cell, copy=False)[0]
+            d_ = declared_dimension(SimpleNamespace(cfg=prob)) if isinstance(prob, dict) else None
+            if d_ is None:
+                return ""
+            dims.add(d_)
+        return f"{dims.pop()}d" if len(dims) == 1 else ""
+    except Exception:                                          # noqa: BLE001 -- no dimension read is no dimension added
+        return ""
 
 
 # Keys an agent needs FIRST to write a working input. Matched as substrings, so
@@ -967,6 +1057,35 @@ def _coupling_work_dir_faults(parsed: dict) -> list:
     return faults
 
 
+def _declared_coupling_tol(sides: list, passed=None, arg: str = "tol") -> tuple:
+    """THE COUPLING TOLERANCE, DECLARED, NEVER INFERRED (batch 10Q item 27, 13 Nov 2026; Christian Cyron's full
+    check, P3: no number of openPASO's own decides a verdict): the "coupling_tol" the sides' config.json declare, read
+    by the one reader of the datum (core.catalogue_inputs.declared_coupling_tol, batch 10Q item 29), which the stop
+    test ends the iteration at and the interface checks take their iteration allowance from. `sides`: (name, folder)
+    of each side; `passed`: the call's own `arg`. (tol, "") when the sides that state it state one number and `passed`
+    is None or that number; (None, why) otherwise, `why` naming what is wrong: the reader's reason (a value that is no
+    positive number, sides that state different values, each named), a passed value that is not the declared one (both
+    named), or no side that states it (naming "coupling_tol"). Until then couple, couple_levels and couple_precice
+    iterated to 1e-6 when the call stated nothing."""
+    from core.catalogue_inputs import declared_coupling_tol
+    tol, why = declared_coupling_tol(sides)
+    if why:
+        return None, why
+    if tol is None:
+        return None, ("no side's config.json declares the coupling tolerance (\"coupling_tol\"), the number the stop "
+                      "test ends the iteration at; openPASO holds none of its own. State it in each side's "
+                      "config.json, the same number on every side")
+    if passed is not None and passed != "":
+        try:
+            same = float(passed) == tol and not isinstance(passed, bool)
+        except (TypeError, ValueError):
+            same = False
+        if not same:
+            return None, (f"{arg} {passed!r} is not the coupling tolerance the sides' config.json declare "
+                          f"({tol!r}): the run iterates to the declared one; pass that number, or leave {arg} out")
+    return tol, ""
+
+
 def _coupling_setup_text(**kwargs) -> str:
     """Canonical text a coupling review is bound to.
 
@@ -1002,15 +1121,30 @@ def _coupling_setup_text(**kwargs) -> str:
     # record carries a verification verdict, and the reason was our own example.
     #
     # Canonicalising here rather than at each door: absent, empty, null and
-    # false all mean "no monolithic reference" and "no probe", so they must
+    # false all mean "no monolithic reference", and empty, null and false "no
+    # probe" (an absent probe is the run tools' default, below), so they must
     # hash alike; and a participant spec means the same thing whether it
     # arrives as a list or as the string of that list. This only MERGES
     # digests that already meant the same setup -- it can never make two
     # different setups collide, because the canonical form is a lossless
     # re-serialisation.
+    # AN ABSENT KEY IS THE RUN TOOLS' OWN DEFAULT (development round 4, 20 Nov 2026): couple and couple_levels run with
+    # probe=True unless told otherwise, and a review whose coupling_args left "probe" out was hashed as "no probe": C2 s2's
+    # accepted review drew "the input changed after it was reviewed -- probe: reviewed '', now True" over an unchanged
+    # setup. An absent "monolithic" is their default "" already; a given falsy spelling still means none.
+    if "probe" not in payload:
+        payload["probe"] = True
     for _key in ("monolithic", "probe"):
         if not payload.get(_key):
             payload[_key] = ""
+    # AN OBJECT AND ITS JSON TEXT ARE ONE SETUP (the coupling tools take either).
+    if payload.get("monolithic"):
+        try:
+            _mono = payload["monolithic"]
+            _mono = json.loads(_mono) if isinstance(_mono, str) else _mono
+            payload["monolithic"] = json.dumps(_mono, sort_keys=True, separators=(",", ":"))
+        except (TypeError, ValueError):
+            payload["monolithic"] = str(payload["monolithic"])
     _specs = payload.get("participants")
     if _specs not in (None, "", []):
         try:
@@ -1040,6 +1174,19 @@ def _coupling_setup_text(**kwargs) -> str:
                                                  separators=(",", ":"))
         except (TypeError, ValueError):
             payload["participants"] = str(_specs)
+    # THE TOLERANCE A RUN DOES NOT READ IS NO PART OF ITS SETUP (batch 10Q item 27): absent and null alike; one
+    # participant iterates nothing, and an explicit preCICE scheme measures no convergence
+    for _key in ("tol", "convergence_tol"):
+        if payload.get(_key) in (None, ""):
+            payload.pop(_key, None)
+    if "explicit" in str(payload.get("scheme") or ""):
+        payload.pop("convergence_tol", None)
+    try:
+        _n_parts = json.loads(payload["participants"]) if isinstance(payload.get("participants"), str) else None
+    except (TypeError, ValueError):
+        _n_parts = None
+    if isinstance(_n_parts, list) and len(_n_parts) == 1:
+        payload.pop("tol", None)
     for _key, _cast in (("max_iter", int), ("tol", float), ("theta", float)):
         if payload.get(_key) is not None:
             try:
@@ -1101,15 +1248,15 @@ _DIGEST_SCOPE_LIMIT = (
     "bound to files a script opens at runtime — a helper module it imports, a "
     "path built from an environment variable or by os.path.join, a file found by "
     "glob. Rewriting one of those changes the coupled answer and leaves this "
-    "verdict's digest identical, so VERIFIED here does not certify that part of "
-    "the setup was reviewed. Declare such files in `data_files` to bring them "
-    "inside the digest.")
+    "verdict's digest identical, so the review this verdict rests on does not "
+    "cover that part of the setup. Declare such files in `data_files` to bring "
+    "them inside the digest.")
 
 
 _MONOLITHIC_NOT_SUPPLIED = (
-    "monolithic consistency: NOT CHECKED — no un-split reference solve was "
+    "monolithic comparison: NOT CHECKED — no un-split reference solve was "
     "supplied. Every other check here is internal to the coupling: it can tell "
-    "you the iteration converged, conserved and stayed finite, and all of that "
+    "you the iteration converged and stayed finite, and all of that "
     "is true of a coupling in which both sides consistently use the wrong units "
     "or apply the interface condition with the wrong sign. If this problem can "
     "be solved un-split in ONE code, pass `monolithic` and openPASO will compare "
@@ -1117,8 +1264,7 @@ _MONOLITHIC_NOT_SUPPLIED = (
     "needs no external benchmark.")
 
 
-def _run_monolithic_check(monolithic: str, exports: dict,
-                          rtol: float = 0.05) -> tuple[dict, list[str], list[str]]:
+def _run_monolithic_check(monolithic: str, exports: dict) -> tuple[dict, list[str], list[str]]:
     """Re-solve the coupled problem un-split, in one code, and compare.
 
     `monolithic` is a JSON {"command":[argv...], "work_dir":str, "timeout":int}.
@@ -1144,25 +1290,30 @@ def _run_monolithic_check(monolithic: str, exports: dict,
         wd = Path(spec["work_dir"])
     except (json.JSONDecodeError, KeyError, TypeError) as e:
         return ({"status": "bad spec", "detail": str(e)}, [],
-                [f"monolithic consistency: NOT CHECKED — the `monolithic` spec "
+                [f"monolithic comparison: NOT CHECKED — the `monolithic` spec "
                  f"could not be read ({e}); expected JSON with `command` and "
                  "`work_dir`."])
     wd.mkdir(parents=True, exist_ok=True)
     out = wd / "monolithic.json"
     if out.exists():
         out.unlink()
+    # the reference solve runs as a participant does: with the participant library on its import path (the copy
+    # core.coupling_driver hands every participant), since it runs the participants' own scripts
+    from types import SimpleNamespace as _NS
+    from core.coupling_driver import _participant_env
     try:
         p = subprocess.run(cmd, cwd=str(wd), capture_output=True, text=True,
+                           env=_participant_env(_NS(env={})),
                            timeout=int(spec.get("timeout", 3600)), stdin=subprocess.DEVNULL)
     except (subprocess.TimeoutExpired, OSError, ValueError) as e:
         return ({"status": "reference solve failed", "detail": str(e)[:200]}, [],
-                [f"monolithic consistency: NOT CHECKED — the un-split reference "
+                [f"monolithic comparison: NOT CHECKED — the un-split reference "
                  f"solve did not complete ({type(e).__name__}: {str(e)[:120]})."])
     if p.returncode != 0 or not out.exists():
         return ({"status": "reference solve failed",
                  "returncode": p.returncode,
                  "detail": (p.stderr or p.stdout or "")[-300:]}, [],
-                [f"monolithic consistency: NOT CHECKED — the un-split reference "
+                [f"monolithic comparison: NOT CHECKED — the un-split reference "
                  f"solve exited {p.returncode} / wrote no monolithic.json, so "
                  "there is nothing to compare the coupled answer against."])
     try:
@@ -1178,11 +1329,11 @@ def _run_monolithic_check(monolithic: str, exports: dict,
                     else _rv.reshape(-1, 1))
     except Exception as e:
         return ({"status": "reference unreadable", "detail": str(e)[:200]}, [],
-                [f"monolithic consistency: NOT CHECKED — monolithic.json could "
+                [f"monolithic comparison: NOT CHECKED — monolithic.json could "
                  f"not be read as InterfaceData ({e})."])
     if ref_vals.size == 0 or not _np.all(_np.isfinite(ref_vals)):
         return ({"status": "reference invalid"}, [],
-                ["monolithic consistency: NOT CHECKED — the reference solve's "
+                ["monolithic comparison: NOT CHECKED — the reference solve's "
                  "values are empty or non-finite."])
 
     ref_field = str(ref.get("field_name", "") or "")
@@ -1205,7 +1356,7 @@ def _run_monolithic_check(monolithic: str, exports: dict,
         _v = _np.asarray(ex.get("values", []), float)
         vals = _v.reshape(len(co), -1) if len(co) and _v.size else _v.reshape(-1, 1)
         if vals.size == 0:
-            not_run.append(f"monolithic consistency for {name}: it exported no values")
+            not_run.append(f"monolithic comparison for {name}: it exported no values")
             continue
         # Compare like with like. Participants on the two sides of an interface
         # do not always export the same quantity (a Dirichlet-Neumann pair
@@ -1215,7 +1366,7 @@ def _run_monolithic_check(monolithic: str, exports: dict,
         got_field = str(ex.get("field_name", "") or "")
         if ref_field and got_field and got_field != ref_field:
             not_run.append(
-                f"monolithic consistency for {name}: it exports {got_field!r} "
+                f"monolithic comparison for {name}: it exports {got_field!r} "
                 f"while the reference solve provides {ref_field!r}, so there is "
                 "nothing to compare. Have the reference write the field this "
                 "participant exports if you want it covered.")
@@ -1226,57 +1377,48 @@ def _run_monolithic_check(monolithic: str, exports: dict,
         # compare, and flattening both would line u_x up against u_y.
         if ref_vals.shape[1] != target.shape[1]:
             not_run.append(
-                f"monolithic consistency for {name}: it exports "
+                f"monolithic comparison for {name}: it exports "
                 f"{target.shape[1]} component(s) per point while the reference "
                 f"provides {ref_vals.shape[1]}, so there is nothing to compare. "
                 "Have the reference write the same number of components.")
             continue
-        if len(ref_vals) == len(target):
-            ref_at = ref_vals
-        else:
-            if ref_co.size == 0 or co.size == 0 or len(ref_co) != len(ref_vals):
-                not_run.append(
-                    f"monolithic consistency for {name}: the reference has "
-                    f"{len(ref_vals)} point(s) and this participant exports "
-                    f"{len(target)}, and there are not enough coordinates to map "
-                    "one onto the other")
-                continue
-            from core.field_transfer import InterfaceData, interpolate_to_points
-            ref_at = _np.asarray(interpolate_to_points(
-                InterfaceData(coordinates=ref_co, values=ref_vals,
-                              field_name=str(ref.get("field_name", "ref"))),
-                co), float).reshape(len(co), -1)
-        if ref_at.shape != target.shape:
-            not_run.append(f"monolithic consistency for {name}: shapes did not align")
+        # THE SAME POINTS, OR NO COMPARISON: the reference is compared at the points the participant exports, in
+        # its rows' order; a reference on other points is not interpolated onto them
+        if len(ref_vals) != len(target):
+            not_run.append(
+                f"monolithic comparison for {name}: the reference has {len(ref_vals)} point(s) and this participant "
+                f"exports {len(target)}: it is compared at the points the participant exports, and nothing is "
+                f"interpolated between other points")
             continue
-        denom = float(_np.linalg.norm(ref_at)) or 1e-30
-        rel_l2 = float(_np.linalg.norm(target - ref_at)) / denom
+        ref_at = ref_vals
+        if ref_at.shape != target.shape:
+            not_run.append(f"monolithic comparison for {name}: shapes did not align")
+            continue
+        # TWO COMPUTED PEERS (the coupled and the un-split answer): their difference relative to their pooled norm,
+        # the exact L2 norm on the cells the participant's export declares (tools/interface_stats.peer_relative with
+        # their mass matrix); judged by the convergence rule over the levels (core.consistency.peer_comparison),
+        # never against a threshold of its own
+        from tools.interface_stats import norm as _nrm, peer_relative as _peer
+        from core.coupling_driver import export_mass
+        from core.field_transfer import InterfaceData as _ID
+        try:
+            _M = export_mass(_ID(coordinates=co, values=vals, field_name=got_field, cells=ex.get("cells"),
+                                 degree=ex.get("degree"), cell_dim=ex.get("cell_dim")))
+        except ValueError as _exc:
+            not_run.append(f"monolithic comparison for {name}: its norm is the exact L2 norm on the cells its export "
+                           f"declares, and {_exc}")
+            continue
+        if not (_np.isfinite(target).all()):
+            findings += check_monolithic_consistency(float("nan"), float(ref_at.mean()), qoi=f"{name} interface")
+        rel = _peer(target, ref_at, field_norm=max(_nrm(target, mass=_M), _nrm(ref_at, mass=_M)), mass=_M)
         entry = {"coupled_mean": [float(m) for m in target.mean(axis=0)],
                  "monolithic_mean": [float(m) for m in ref_at.mean(axis=0)],
-                 "relative_l2": rel_l2}
-        # PER COMPONENT AS WELL AS IN TOTAL. A displacement whose x component is
-        # a thousand times its y component has a total relative L2 set entirely
-        # by x, so a y component that is 100% wrong reads as 0.1% overall. That
-        # is the vector form of the scale masking the per-block residuals exist
-        # for, and the mean-based check below has the same hole.
-        per: list[float] = []
-        for c in range(target.shape[1]):
-            d = float(_np.linalg.norm(ref_at[:, c])) or 1e-30
-            rc = float(_np.linalg.norm(target[:, c] - ref_at[:, c])) / d
-            per.append(rc)
-            tag = f"{name} interface mean" + (f" [{c}]" if target.shape[1] > 1 else "")
-            findings += check_monolithic_consistency(
-                float(target[:, c].mean()), float(ref_at[:, c].mean()), rtol,
-                qoi=tag)
-            if rc > rtol:
-                comp = f" component [{c}]" if target.shape[1] > 1 else ""
-                findings.append(
-                    f"{name}: coupled interface field{comp} differs from the "
-                    f"un-split monolithic re-solve by {rc:.1%} in relative L2 > "
-                    f"{rtol:.0%} — the coupled result is likely WRONG even "
-                    "though the iteration converged.")
-        if target.shape[1] > 1:
-            entry["relative_l2_per_component"] = per
+                 "relative_difference": rel}
+        not_run.append(f"monolithic comparison for {name}: the coupled and the un-split answers differ by "
+                       + ("an undefined amount (both zero)" if rel is None else f"{rel:.3e}")
+                       + " relative to their pooled norm at this level; two computed answers are judged by the "
+                         "convergence rule over the levels (the difference falls at least at the formal order minus "
+                         "TAU_P), which one level cannot show")
         report[name] = entry
     return report, findings, not_run
 
@@ -1333,8 +1475,9 @@ def _coupling_example_pointer(keyword: str, solver: str) -> str:
         f"cannot be one. A partitioned coupled run is TWO participant "
         f"programs plus a driver, so it lives in neither code's test tree.\n\n"
         f"WHERE IT ACTUALLY IS:\n"
-        f"  * `knowledge(topic=\"coupling\", solver=\"{solver}\")` — returns the "
-        f"participant CONTRACT for {solver}: the interface exchange, the sign "
+        f"  * `knowledge(topic=\"coupling\", solver=\"{solver}\")` — names the "
+        f"participant CONTRACT for {solver}, a file `write_participant_contract` "
+        f"writes (`prepare_coupling` writes both sides'): the interface exchange, the sign "
         f"convention, the consistent flux recovery and the exports schema, "
         f"with the solve elided for you to write. Call it once per code you "
         f"need.\n"
@@ -1384,6 +1527,10 @@ def _couple_failure_reason(r, checks_ok: bool) -> str:
     if checks_ok:
         return ""
     err = str(getattr(r, "error", "") or "").strip()
+    # A CHECK THE DRIVER MADE ITSELF STOPPED THE LEVEL: no participant failed to run, and the
+    # residual is no evidence either way; the driver's own words name the side and what it did.
+    if getattr(r, "driver_fault", None):
+        return "THE DRIVER STOPPED THIS LEVEL: " + err
     hist = list(getattr(r, "history", None) or [])
     rcs = getattr(r, "returncodes", None)
     codes = list(rcs.values()) if isinstance(rcs, dict) else list(rcs or [])
@@ -1412,8 +1559,8 @@ def _couple_failure_reason(r, checks_ok: bool) -> str:
                 f"its {len(hist)} iteration(s)"
                 + (f". The driver's words: {err[:300]}" if err else ""))
     return (
-        "the coupling CONVERGED, and then failed one of openPASO's "
-        "silent-wrong checks (see `validation`). This is a converged "
+        "the coupling iteration stopped at its tolerance, and then failed one of openPASO's "
+        "silent-wrong checks (see `validation`). This is a "
         "result with a caveat, NOT a failed run: report the numbers "
         "and the caveat. A downstream check can fail on discretisation "
         "error alone at the coarsest level and pass on the finer ones; "
@@ -1421,324 +1568,88 @@ def _couple_failure_reason(r, checks_ok: bool) -> str:
         "not assumed.")
 
 
-def _interface_profile_trend(out_levels: list, shrink: float = 0.6):
-    """(faults, notes, excused_levels) from the per-level POINT-BY-POINT flux
-    mismatch, judged as the balance is (see _interface_balance_trend).
-
-    MEASURED on a correct vector Dirichlet-Neumann ladder: the pointwise mismatch
-    read 11.1% / 15.2% at level 1, 7.2% / 7.8% at level 2 and 5.8% / 3.9% at level
-    3 -- the Neumann side's consistent recovery smoothing the flux it was given by
-    the boundary mass matrix -- and the level-1 finding alone made the correct
-    ladder NOT VERIFIED. A mismatch that shrinks, or ends inside tolerance, is
-    that smoothing; one that does not is a mis-mapped exchange. Neither says
-    anything about the operator: the equation check does.
-    """
-    return _interface_numbers_trend(out_levels, "interface_profile",
-                                    "pointwise interface flux mismatch", shrink)
 
 
-def _interface_numbers_trend(out_levels: list, key: str, what: str, shrink: float = 0.6):
-    rows = []
-    for x in out_levels:
-        b = x.get(key) if isinstance(x, dict) else None
-        if isinstance(b, dict) and b.get("rel") and not b.get("tautology"):
-            try:
-                rows.append((int(x.get("level")), [float(v) for v in b["rel"]],
-                             float(b.get("rtol", 0.10))))
-            except (TypeError, ValueError):
-                continue
-    if len(rows) < 2:
-        return [], [], set()
-    ncomp = min(len(r) for _, r, _ in rows)
-    faults, notes, excused, held = [], [], set(), set()
-    for c in range(ncomp):
-        seq = [(k, r[c]) for k, r, _ in rows]
-        rtol = rows[0][2]
-        fired = [k for k, v in seq if v == v and v > rtol]
-        if not fired:
-            continue
-        vals = [v for _, v in seq]
-        ratios = [vals[i + 1] / vals[i] if vals[i] > 0 else 1.0
-                  for i in range(len(vals) - 1)]
-        name = f"flux component {c}" + (" (the only one)" if ncomp == 1 else "")
-        path = " -> ".join(f"{v:.1%}" for v in vals)
-        lv = ", ".join(str(k) for k, _ in seq)
-        if all(r <= shrink for r in ratios) or vals[-1] <= rtol:
-            notes.append(
-                f"The {what} of {name}: {path} over levels {lv}, shrinking under "
-                f"refinement or ending inside tolerance -- discretisation, and the "
-                f"coarse-level caveat is not held against the ladder.")
-            excused.update(fired)
-        else:
-            held.update(fired)
-            faults.append(
-                f"the {what} of {name} does NOT shrink under refinement ({path} over "
-                f"levels {lv}): a mismatch that stays or grows is a mis-mapped or "
-                f"inconsistent exchange of that component, and refinement will not "
-                f"cure it")
-    return faults, notes, excused - held
+def _named_side(text: str, sides: list):
+    """The one participant a finding names -- by its name ("side B", "SIDE B") or its folder's
+    ("side_B") -- as (name, work_dir, command), or None when it names none or several."""
+    hits = []
+    for name, wd, cmd in sides:
+        folder = Path(str(wd)).name
+        pats = [rf"\bSIDE {re.escape(str(name))}\b", rf"\bside {re.escape(str(name))}\b",
+                rf"\b{re.escape(folder)}\b", rf"\bparticipant {re.escape(str(name))}\b"]
+        if any(re.search(pt, text, re.I) for pt in pats):
+            hits.append((name, wd, cmd))
+    return hits[0] if len(hits) == 1 else None
 
 
-def _res_coefficient_check(res: dict, ks) -> None:
-    """verify_interface_flux: one side's implied coefficient q_n / (-du/dn) against the
-    one k its config states, written into `res` in place.
-
-    LEG BY LEG ON A BENT INTERFACE, AND ONE k ONLY WHERE ONE k CAN SAY IT. Measured: a
-    side with several materials was told "THE IMPLIED COEFFICIENT ... IS NOT THE k YOUR
-    CONFIG STATES", from a ratio taken across both legs at once. Where the implied
-    coefficient differs between legs, what was measured is said, and it is not held
-    against one stated k: a conductivity that differs by region along the interface
-    reads this way, and so does a flux scaled on one leg only."""
-    rows = res.get("per_leg") or [res]
-    ki = []
-    for r in rows:
-        for c in r.get("per_component") or []:
-            k = c.get("implied_coefficient")
-            if isinstance(k, (int, float)) and k > 0:
-                ki.append((r.get("leg"), float(k), r.get("verdict")))
-    if not ki:
-        return
-    by_leg = [(lab, k, v) for lab, k, v in ki if lab]
-    if len(by_leg) >= 2 and max(k for _l, k, _v in by_leg) > 1.3 * min(k for _l, k, _v in by_leg):
-        res["coefficient_check"] = (
-            "NOT COMPARED WITH ONE k: the implied coefficient differs between the legs ("
-            + ", ".join(f"{k:.4g} on leg {lab}" for lab, k, _v in by_leg)
-            + (", steady along each" if all(v == "CONSISTENT" for _l, _k, v in by_leg) else "")
-            + (f"; your config states k = {ks:g}" if ks else "") + "). A side whose conductivity "
-            "differs by region along the interface reads this way, so one stated k is not held "
-            "against it here. Where this side has one conductivity, the leg that departs from it "
-            "is the one to look at.")
-        return
-    if ks and any(abs(k / ks - 1.0) > 0.3 for _l, k, _v in ki):
-        res["stated_coefficient"] = ks
-        res["coefficient_check"] = (
-            f"THE IMPLIED COEFFICIENT ({', '.join(f'{k:.4g}' for _l, k, _v in ki)}) IS NOT "
-            f"THE k YOUR CONFIG STATES ({ks:g}): a flux computed as -k du/dn from "
-            f"this field would read about {ks:g}. The sign test passes, but the flux "
-            f"this side delivers does not follow from this field with this k.")
-
-
-def _ratio_misfit_trend(per_side: list, shrink: float = 0.6) -> list:
-    """verify_interface_flux: the per-level trend of each side's (and leg's) misfit
-    (flux_multiple_consistency; the spread of flux_ratio_consistency is read the same
-    way), written into the per-side results in place; returns one plain statement per
-    side or leg whose misfit went over tolerance at some level.
-
-    MEASURED on a right field: the implied coefficient varied along the interface by
-    31 % at level 1, 12 % at level 2 and 8 % at level 3, and level 1 alone read "the two
-    were not computed from each other". A misfit (or spread) that falls at every level (by
-    `shrink` or more per step, or into tolerance) is what discretisation error does: those
-    levels read MISFIT_SHRINKS. One that does not keeps INCONSISTENT with its numbers; a
-    single level says what one level cannot tell. No cause is named."""
-    groups: dict = {}
-    for res in per_side:
-        for r in (res.get("per_leg") or [res]):
-            pc = next(iter(r.get("per_component") or []), None)
-            v = pc.get("misfit", pc.get("spread")) if isinstance(pc, dict) else None
-            if not isinstance(v, (int, float)):
-                continue
-            groups.setdefault((str(res.get("side")), r.get("leg") or ""), []).append(
-                (int(res.get("level") or 0), float(v), r,
-                 float(r.get("misfit_tolerance") or r.get("spread_tolerance") or 0.30)))
-    notes = []
-    for (side, leg), seq in sorted(groups.items()):
-        seq.sort(key=lambda t: t[0])
-        bad = [r for _l, _s, r, _t in seq if r.get("verdict") == "INCONSISTENT"]
-        if not bad:
-            continue
-        who = f"side {side}" + (f", leg {leg}" if leg else "")
-        vals, lv, tol = [t[1] for t in seq], [str(t[0]) for t in seq], seq[0][3]
-        path = " -> ".join(f"{v:.0%}" for v in vals)
-        what = (f"{who}: the flux differs from the best constant multiple of this field's normal "
-                f"derivative by")
-        falls = len(seq) >= 2 and all(b < a for a, b in zip(vals, vals[1:]))
-        if falls and (all(b <= shrink * a for a, b in zip(vals, vals[1:])) or vals[-1] <= tol):
-            txt = (f"{what} {path} over levels {', '.join(lv)}. It falls at every level, as "
-                   f"discretisation error does, so a level over the {tol:.0%} tolerance is not read "
-                   f"as a verdict against the coupling. The trend is all this measures.")
-            for r in bad:
-                r["verdict"] = "MISFIT_SHRINKS"
-                r["detail"] = txt
-        elif len(seq) >= 2:
-            txt = (f"{what} {path} over levels {', '.join(lv)}"
-                   + (f": it falls at every level but stays over the {tol:.0%} tolerance at the finest"
-                      if falls else " and does not fall at every level")
-                   + ". A flux computed as -k du/dn from this field is a constant multiple of its normal "
-                     "derivative. This measures the flux against the field, not why they differ.")
-            for r in bad:
-                r["detail"] = txt
-        else:
-            txt = (f"{what} {vals[0]:.0%} at level {lv[0]}, over the {tol:.0%} tolerance. One level "
-                   f"cannot tell discretisation error from a flux that does not follow from this "
-                   f"field: give every level's files, and a misfit that falls under refinement is "
-                   f"discretisation.")
-            for r in bad:
-                r["detail"] = txt
-        notes.append(txt)
+def _facts_again_under(root) -> None:
+    """A brief for a new worker was issued: the first fill_hole reply of each file under `root` carries
+    the code's facts again. Sub-agents share this server process, so "once per file" alone would leave
+    the second worker sent to a file without them."""
     try:
-        from .result_audit import _worst_leg
-    except Exception:                                        # noqa: BLE001
-        from tools.result_audit import _worst_leg
-    for res in per_side:
-        if res.get("per_leg"):
-            w = _worst_leg(res["per_leg"])
-            res["verdict"], res["detail"] = w["verdict"], w["detail"]
-    return notes
+        r = str(Path(str(root)).resolve()).rstrip("/")
+    except Exception:                                          # noqa: BLE001
+        return
+    for f in [x for x in _FILL_FACTS_SERVED if x == r or x.startswith(r + "/")]:
+        _FILL_FACTS_SERVED.discard(f)
 
 
-_CLEAN_HEAD = "this level's iteration CONVERGED and your files are self-consistent. "
+def _lead_side_defect(stop: str, lead: str, sides: list) -> str:
+    """The defect a next-step brief names: the stop, unless the reply leads with a defect of one side
+    the stop does not name; the brief then names that defect, so the lead and the brief name one side."""
+    lead_side = _named_side(lead, sides) if lead and sides else None
+    if lead_side is None or (stop and _named_side(stop, sides) == lead_side):
+        return stop
+    return lead
 
 
-def _straight_interface_ends(dirs, coords, level, since):
-    """The two points where a straight interface along x or y ends, as the sides' own mesh dumps of
-    this level carry them: the extremes, along the interface, of the dump nodes that lie on its
-    line. None where the interface is not one such line, the level is unknown, or no dump of it
-    written by this call (newer than `since`) has a node on the line. Read by the point-by-point
-    flux check, which leaves out only the rows at these points (see check_interface_flux_profile)."""
-    import numpy as np
-    try:
-        P = np.asarray(coords, float)
-        P = P.reshape(len(P), -1)
-    except (TypeError, ValueError):
-        return None
-    if not level or P.ndim != 2 or P.shape[0] < 2 or P.shape[1] < 2:
-        return None
-    span = float(np.ptp(P, axis=0).max())
-    if span <= 0 or (P.shape[1] > 2 and float(np.ptp(P[:, 2:], axis=0).max()) > 1e-9 * span):
-        return None
-    ax = int(np.argmin(np.ptp(P[:, :2], axis=0)))
-    if float(np.ptp(P[:, ax])) > 1e-9 * span:
-        return None                                  # not one straight line along x or y
-    c, al, tol = float(P[:, ax].mean()), 1 - ax, 1e-6 * span
-    lo = hi = None
-    for d in dirs:
-        q = Path(d) / f"field_level{int(level)}.csv"
-        try:
-            if q.stat().st_mtime < since:
-                continue
-            rows = np.loadtxt(q, delimiter=",", skiprows=1, usecols=(0, 1), ndmin=2)
-        except (OSError, ValueError, TypeError):
-            continue
-        on = rows[np.abs(rows[:, ax] - c) <= tol]
-        if len(on):
-            lo = float(on[:, al].min()) if lo is None else min(lo, float(on[:, al].min()))
-            hi = float(on[:, al].max()) if hi is None else max(hi, float(on[:, al].max()))
-    if lo is None or hi <= lo:
-        return None
-    ends = [[0.0, 0.0], [0.0, 0.0]]
-    ends[0][ax] = ends[1][ax] = c
-    ends[0][al], ends[1][al] = lo, hi
-    return ends
+def _brief_defect(open_txt, verif, first_fault: str, first_is_record: bool, sides=()):
+    """The defect a ladder's next-step brief names: the one its verdict leads with, when the verdict
+    states a fault of a field first and that fault names another side than the stop the ladder ran
+    into (`open_txt`); else that stop."""
+    if open_txt and first_fault and not first_is_record and str(verif).startswith("THIS LADDER IS NOT VERIFIED. "):
+        return _lead_side_defect(open_txt, first_fault, list(sides)) if sides else first_fault
+    return open_txt
 
 
-def _interface_balance_trend(out_levels: list, shrink: float = 0.6):
-    """(faults, notes, excused_levels) from the per-level interface balance.
+def _fix_brief(defect: str, sides: list, level=None, solver_secs=None, alone: bool = False) -> str:
+    """THE ONE NEXT ACTION WHILE A FAULT IS OPEN, addressed by the authoring rule (result_audit.authoring, with the
+    session's declared sides): the brief names the file, the defect and the check; with coupled sides it is a ready
+    spawn_subagent call for the side's author, and with one side the task holder's own. Measured: replies that named a
+    fault went on to the deliverable recipe and "otherwise write the summary", and the runs wrote the deliverables
+    over the fault. `alone`: one code (n = 1), which imports nothing and runs each level once (no coupling
+    iteration)."""
+    import os as _os
+    from .result_audit import authoring as _authoring
+    side = _named_side(defect, sides)
+    if side is None and len(sides or []) == 1:
+        side = sides[0]
+    for _sd in ([side] if side is not None else list(sides or [])):
+        _facts_again_under(_sd[1])                    # the worker this brief spawns gets the facts again
+    if side is not None:
+        name, wd, cmd = side
+        script = next((str(a) for a in (cmd or [])[1:] if str(a).endswith(".py")), "")
+        where = (f"side {name}'s participant {script if Path(script).is_absolute() else Path(str(wd)) / script}"
+                 if script else f"side {name}'s participant in {wd}")
+    else:
+        where = "the participant of the side this names"
+    lvl = f"level {level}" if level else "the level"
+    again = "Running" if alone else "Coupling"
+    cost = (f" {again} {lvl} again costs about {solver_secs:.0f} s of solver time (measured on this run)."
+            if isinstance(solver_secs, (int, float)) and solver_secs > 0 else "")
+    from .result_audit import RUN_ON_THE_COUPLINGS_IMPORT as _on_import
+    run_once = ("run the participant once standalone until it writes its field_level<k>.csv" if alone else
+                "run the participant once standalone " + _on_import + " until it writes exports.json")
+    _declared, _coupled = _session_declares(_os.environ.get("OPENPASO_CELL_WORKDIR"), [s_[0] for s_ in (sides or [])])
+    return _authoring(_declared, _coupled or not alone)["mend"](
+        f"In {where}: openPASO found this defect: {_at_sentence(defect, 700)} Fix it there, keep every "
+        f"served line of the contract, {run_once}",
+        f"CHECK: {again.lower()} {lvl} again names no such defect.{cost}")
 
-    Reads the `interface_balance` numbers each level's couple() reply carried
-    (per flux component: |net_A + net_B| / max|net|). A component whose
-    imbalance exceeded its tolerance at some level is classified by how it
-    moves across the levels: shrinking (every step at most `shrink` of the
-    previous, or the last level inside tolerance) is discretisation error and
-    the levels it fired on are EXCUSED; anything else is a fault. Levels whose
-    numbers are a tautology (the two exports cannot disagree) carry no
-    evidence and are skipped. Measured on a correct thermo-mechanical ladder
-    the per-channel jump falls ~4x per halving; on a wrong one two channels
-    fell 1.2x and 1.05x while the third fell 4x.
-    """
-    rows = []
-    for x in out_levels:
-        b = x.get("interface_balance") if isinstance(x, dict) else None
-        if isinstance(b, dict) and b.get("rel") and not b.get("tautology"):
-            try:
-                rows.append((int(x.get("level")), [float(v) for v in b["rel"]],
-                             float(b.get("rtol", 0.05))))
-            except (TypeError, ValueError):
-                continue
-    if len(rows) < 2:
-        return [], [], set()
-    ncomp = min(len(r) for _, r, _ in rows)
-    faults, notes, excused, held = [], [], set(), set()
-    for c in range(ncomp):
-        seq = [(k, r[c]) for k, r, _ in rows]
-        rtol = rows[0][2]
-        fired = [k for k, v in seq if v == v and v > rtol]
-        if not fired:
-            continue
-        vals = [v for _, v in seq]
-        ratios = [vals[i + 1] / vals[i] if vals[i] > 0 else 1.0
-                  for i in range(len(vals) - 1)]
-        name = f"flux component {c}" + (" (the only one)" if ncomp == 1 else "")
-        path = " -> ".join(f"{v:.1%}" for v in vals)
-        lv = ", ".join(str(k) for k, _ in seq)
-        if all(r <= shrink for r in ratios) or vals[-1] <= rtol:
-            # THE TREND, NOT A CAUSE. "discretisation error, as a consistent exchange
-            # shows" was said of an imbalance of exactly h (12.5 % -> 6.2 % -> 3.1 %):
-            # two zeroed end nodes against a partner's constant placeholder flux of
-            # 1e-10 (measured). A shrinking imbalance is what discretisation error does,
-            # and not the only thing that does it.
-            notes.append(
-                f"Interface balance of {name}: {path} over levels {lv}, shrinking under "
-                f"refinement, as discretisation error does; the coarse-level caveat is not "
-                f"held against the ladder. The trend is all this measures: an error that "
-                f"lives on a fixed number of nodes shrinks the same way.")
-            excused.update(fired)
-        else:
-            held.update(fired)
-            faults.append(
-                f"the interface balance of {name} does NOT shrink under "
-                f"refinement ({path} over levels {lv}): discretisation error "
-                f"falls by about 4x per mesh halving (2x for a first-order "
-                f"recovery); an imbalance that stays or grows is a wrong sign, "
-                f"scaling or missing term in what one side EXPORTS for that "
-                f"component against what the partner APPLIES, and refinement "
-                f"will not cure it")
-    # EACH LEG OF A BENT INTERFACE, as the whole. Measured: the whole-interface net fell
-    # 9.1 % -> 3.5 % -> 1.3 % and read as discretisation error while each leg's grew,
-    # 15 % -> 18 % -> 22 % and 6 % -> 14 % -> 21 % (a flux applied by row index moved it
-    # from one leg to the other). The worst leg is judged by the same rule, and where it
-    # does not shrink, no level is excused and the whole-interface note is not served.
-    leg_rows = []
-    for x in out_levels:
-        b = x.get("interface_balance") if isinstance(x, dict) else None
-        lg = b.get("legs") if isinstance(b, dict) and not b.get("tautology") else None
-        if isinstance(lg, dict) and lg.get("rel"):
-            try:
-                leg_rows.append((int(x.get("level")), [float(v) for v in lg["rel"]],
-                                 float(lg.get("rtol", 0.05))))
-            except (TypeError, ValueError):
-                continue
-    if len(leg_rows) >= 2:
-        whole_path = {c: " -> ".join(f"{r[c]:.1%}" for _k, r, _t in rows if c < len(r))
-                      for c in range(ncomp)} if rows else {}
-        for c in range(min(len(r) for _, r, _ in leg_rows)):
-            seq = [(k, r[c]) for k, r, _ in leg_rows]
-            rtol = leg_rows[0][2]
-            fired = [k for k, v in seq if v == v and v > rtol]
-            if not fired:
-                continue
-            vals = [v for _, v in seq]
-            ratios = [vals[i + 1] / vals[i] if vals[i] > 0 else 1.0 for i in range(len(vals) - 1)]
-            path = " -> ".join(f"{v:.1%}" for v in vals)
-            lv = ", ".join(str(k) for k, _ in seq)
-            comp = f" (flux component {c})" if len(leg_rows[0][1]) > 1 else ""
-            if all(r <= shrink for r in ratios) or vals[-1] <= rtol:
-                notes.append(
-                    f"Interface balance of the worst leg of the bent interface{comp}: {path} over "
-                    f"levels {lv}, shrinking under refinement, as discretisation error does. The "
-                    f"trend is all this measures.")
-                excused.update(fired)
-            else:
-                held.update(fired)
-                notes[:] = [t for t in notes if not t.startswith("Interface balance of flux component")]
-                faults.append(
-                    f"the interface balance of the worst leg of the bent interface{comp} does NOT "
-                    f"shrink under refinement ({path} over levels {lv}, as a share of the flux the "
-                    f"whole interface carries"
-                    + (f"; the whole interface: {whole_path[c]}" if whole_path.get(c) else "")
-                    + "): flux one side puts on one leg and its partner puts on another cancels in "
-                    "the whole-interface sum, so a shrinking whole-interface imbalance does not say "
-                    "the exchange is right, and refinement will not cure this")
-    return faults, notes, excused - held
+_CLEAN_HEAD = ("this level's coupling iteration stopped at its tolerance and the checks of your own files found "
+               "nothing (necessary, not "
+               "sufficient). ")
 
 
 def _stamp_verification(result: dict, *, evidence_ok: bool, reason: str = "",
@@ -1747,7 +1658,9 @@ def _stamp_verification(result: dict, *, evidence_ok: bool, reason: str = "",
                         setup_text: str | None = None,
                         critic_token: str = "",
                         job_id: str = "",
-                        field_defect: bool = False) -> dict:
+                        field_defect: bool = False,
+                        checked: str | None = None,
+                        boundary_open: bool = False) -> dict:
     """Attach openPASO's verification-gate verdict to a run/coupling result in place.
 
     A result is trustworthy ONLY when it (1) passes the numerical checks — the
@@ -1788,7 +1701,15 @@ def _stamp_verification(result: dict, *, evidence_ok: bool, reason: str = "",
     solver, setup_text: identify the deck whose review is being looked up.
     critic_token: optional single-use token from `submit_critic_review`.
     job_id: recorded against a redeemed token for audit.
+    checked: what the calling tool's checks covered, as the verdict states it (the run tools' list when None: the
+        run finished and wrote its output, every number in it is finite, the mesh is not degenerate and the result
+        is not zero everywhere); a tool that checks something else says so, never a check it did not make.
+    boundary_open: the boundary check of a side's field is open at this one level (its departure from the data it
+        declares lies above the precision of its file, which one level cannot tell from data reached like a
+        trace); `reason` states it, and the level is not called settled.
     """
+    _checked = checked or ("the run finished and wrote its output, every number in it is finite, the mesh is not "
+                           "degenerate and the result is not zero everywhere")
     if solver is not None and setup_text is not None:
         critic_ok, critic_note = _critic_state(
             solver, setup_text, token=critic_token, job_id=job_id)
@@ -1845,45 +1766,47 @@ def _stamp_verification(result: dict, *, evidence_ok: bool, reason: str = "",
                 + ". This is a defect of what this level produced, not a "
                 "caveat that refinement settles: do not save this level as a "
                 "result. Fix the side named here, then couple this level again.")
+        elif boundary_open and _converged:
+            # AN OPEN CHECK IS NOT A PASSED ONE. One level decides a field that holds its boundary data; a departure
+            # above the precision of its file takes the levels to judge (core.consistency.boundary), and until
+            # then the level is not settled. ONLY WHERE THE COUPLING MET ITS TOLERANCE, the guard of the branches
+            # below: a level that did not gets the verdict of every such level, NOT VERIFIED with its reason
+            # (development round 22, C8 122B seed 5, entries 303, 309, 361, 371: four levels with residual NaN and
+            # participant B stopped read "THE COUPLING STOPPED AT ITS TOLERANCE").
+            result["verification"] = (
+                "THE COUPLING STOPPED AT ITS TOLERANCE, A CHECK IS OPEN -- "
+                + (reason or "the boundary check is open at this level")
+                + " A node that holds its data carries them to the precision of its file; data reached only as "
+                "the mesh refines (imposed weakly, or written at points that are not nodes) come closer at least "
+                "at the rate of a trace. One solve cannot tell those from a node this side does not hold: "
+                "couple_levels decides the check over the levels. This level is not settled while the check is "
+                "open: do not save it as a result before then.")
         elif (_conserv or _says_converged) and _converged and _IN_LADDER.get():
             # INSIDE A LADDER THE NEXT LEVEL RUNS BY ITSELF, and the ladder's verdict
             # judges the caveat's trend. Measured: ladder replies read "THIS LADDER IS
             # NOT VERIFIED ... level 2: CONVERGED -- THIS IS A RESULT, SAVE IT NOW" and
             # "Fix that before the deliverables" in one breath (three cells of one round).
             result["verification"] = (
-                "CONVERGED WITH A CAVEAT (" + (reason or "a conservation check") + "). "
+                "THE COUPLING STOPPED AT ITS TOLERANCE, WITH A CAVEAT (" + (reason or "a conservation check")
+                + "). "
                 "Whether that is discretisation error or a wrong transmission "
-                "condition is decided by the next level: discretisation error "
-                "shrinks by about 4x per mesh halving (2x for a first-order "
-                "recovery); a caveat that stays or grows is a wrong sign, scaling "
-                "or missing term. The ladder verdict states its per-level trend.")
+                "condition is decided by the next levels: the ladder judges the "
+                "coupled result over its levels with openPASO's checks.")
         elif (_conserv or _says_converged) and _converged:
+            # CONVERGED, WITH AN OPEN FINDING -- not "SAVE IT NOW". Measured: levels whose fixed point
+            # was another problem's were told to save themselves as results, and were handed in.
             result["verification"] = (
-                "CONVERGED — THIS IS A RESULT, SAVE IT NOW. The coupling "
-                "reached its fixed point; a downstream check flagged a "
-                "caveat (" + (reason or "a conservation check") + "). "
-                "Whether that caveat is discretisation error or a wrong "
-                "transmission condition is decided by the NEXT level, not "
-                "assumed here: discretisation error shrinks by about 4x per "
-                "mesh halving (2x for a first-order recovery); a caveat that "
-                "stays or grows across levels is a wrong sign, scaling or "
-                "missing term, and refinement will not cure it. The ladder "
-                "verdict states the per-level trend of every check that "
-                "fired, and one that does not shrink makes the ladder NOT "
-                "VERIFIED whatever the residuals did. Do NOT "
-                "discard this and do NOT hand-write a residual file: this "
-                "reply already carries `residual_csv` (the measured "
-                "iteration history), `interface_csv` (your interface tables) "
-                "and `captured_solver_logs` (the log paths). SAVE THOSE "
-                "VERBATIM as this level's deliverables -- except an interface "
-                "table's q columns, which take the sign its _how_to_use states "
-                "for the quantity your task names -- then run the NEXT "
-                "level. A one-row or hand-written residual file reads as "
-                "no coupling at all — the real multi-row history is in this "
-                "reply. Report the caveat ALONGSIDE the saved files; it is "
-                "not a reason to withhold them. (This is 'verification', "
-                "not 'validation': physical validity is still yours to "
-                "confirm — but the run is a RESULT.)")
+                "THE COUPLING STOPPED AT ITS TOLERANCE, WITH AN OPEN FINDING (" + (reason or "a conservation check")
+                + "). The coupling iteration stopped at its tolerance and a check names a finding on it, so this "
+                "level is "
+                "not a verified result while that finding stands. Whether it is discretisation error or "
+                "a wrong transmission condition is decided by the NEXT level, not assumed here: "
+                "discretisation error shrinks by about 4x per mesh halving (2x for a first-order "
+                "recovery); a finding that stays or grows across levels is a wrong sign, scaling or "
+                "missing term, and refinement will not cure it. Keep this level's files -- the measured "
+                "residual history, each side's dumps and captured consoles are on disk -- and never "
+                "hand-write a residual file; couple_levels judges the coupled result over its levels "
+                "with openPASO's checks.")
         else:
             result["verification"] = (
                 "NOT VERIFIED — "
@@ -1902,42 +1825,34 @@ def _stamp_verification(result: dict, *, evidence_ok: bool, reason: str = "",
             "NOT VERIFIED — no critic review on record matches this setup ("
             + critic_note + "). openPASO's MANDATORY independent critic review is the gate "
             "still open, and openPASO treats no result as trustworthy until it is closed. The "
-            "automated checks passed, and they are narrow: the run finished and wrote its "
-            "output, every number in it is finite, the mesh is not degenerate and the result "
-            "is not zero everywhere. They do not check that the physics is right. Spawn a "
+            "automated checks passed, and they are narrow: " + _checked + ". They do not check "
+            "that the physics is right. Spawn a "
             "critic to challenge the parameters, units, discretisation, problem "
             "statement and boundary conditions and to cross-check against "
-            "literature/benchmarks, and give it the file to review: the critic files its "
-            "own verdict with submit_critic_review, naming that file. Then run the file "
-            "unchanged (input_path / generator_path). A review you write yourself is not a "
-            "review. Asserting critic_approved=True does not work: "
+            "literature/benchmarks, then call submit_critic_review with what it "
+            "found and re-run. Asserting critic_approved=True does not work: "
             "openPASO looks the review up rather than taking your word for it.")
     else:
-        result["trustworthy_result"] = True
+        # ONE SOLVE IS NEVER LABELED VERIFIED (core.consistency.label): the label is a mesh study's, over at least
+        # three levels in which every check passes, with an approving review of the setup. What one
+        # solve can pass, it passed; the pacing stays, because an arrangement that passed is settled.
+        result["trustworthy_result"] = False
         result["verification"] = (
             # WHO WROTE THE REVIEW IS NOT KNOWN HERE. Measured: all five cells of one round filed
             # the review themselves, no critic was spawned, and each read "an independent critic
             # reviewed this exact setup".
-            "VERIFIED — a critic review of this exact setup is on record ("
-            + critic_note + ") and the run passed openPASO's verification-gate "
-            "numerical checks (it finished; its output is finite, on a mesh that is not "
-            "degenerate, and not zero everywhere). This is verification, not validation: confirm "
-            "physical validity against reality yourself. WHAT THE REVIEW PART DOES "
-            "NOT PROVE: openPASO holds the review that was submitted and binds it to "
-            "this exact setup, but it cannot see who wrote it. A model that composes a "
-            "review of its own script and submits it reaches this line too — measured "
-            "on a live run whose critic sub-agent returned nothing at all. So read this "
-            "as 'a review exists and matches what ran', not as 'someone independent "
-            "approved it'. The review covers the setup's own text; files it reads when it "
-            "runs (a mesh, a module it imports) are not part of it. "
-            "A VERIFIED arrangement is SETTLED: write its deliverable files "
+            "CHECKED, NOT LABELED — a critic review of this exact setup is on record ("
+            + critic_note + ") and the run passed the checks one solve allows (" + _checked + "). One solve "
+            "is never labeled verified: verified means every applicable check passed on at least three "
+            "levels, with a critic review on record (couple_levels, with two participants or with one), and "
+            "it bounds no error. Confirm "
+            "physical validity against reality yourself. "
+            "This arrangement is SETTLED: write its deliverable files "
             "now, from these numbers, then move to the next arrangement "
-            "(finer level, next case). Re-running a verified arrangement "
-            "re-proves what is already proven — measured: one session drove "
-            "six VERIFIED couplings of the same mesh level, banked none of "
-            "them, and ran out of budget with the remaining levels untouched; "
+            "(finer level, next case). Re-running a settled arrangement "
+            "re-proves what is already proven — measured: a session drove VERIFIED couplings of the same mesh level again and again, banked none of them, and ran out of budget with the remaining levels untouched; "
             "an incomplete level sequence is unusable however many times its "
-            "first level was verified. "
+            "first level was checked. "
             + _residual_coverage_note(result)
             + " " + _critic_coverage_note())
     # WHAT THE RESULT ITSELF SHOWS rides in the verdict, whatever the verdict is: a note in a
@@ -2076,11 +1991,15 @@ def _is_load_bearing(name: str) -> bool:
     return n in _LOAD_BEARING_KEYS or "example" in n or "template" in n
 
 
-def _fit_json_block(payload: dict, limit: int, fetch_hint: str = "") -> tuple[str, str]:
+def _fit_json_block(payload: dict, limit: int, fetch_hint: str = "",
+                    largest_first: bool = True) -> tuple[str, str]:
     """Render ``payload`` as JSON within ``limit`` chars WITHOUT ever slicing.
 
     Returns ``(json_text, note)``. ``json_text`` always parses. ``note`` is a
     human-readable line naming what was thinned or dropped (empty if nothing).
+    Phase 2 drops whole entries largest first; with ``largest_first=False`` it
+    drops them in the record's own order (the physics reply's order for a
+    record that does not fit it whole, knowledge(topic='physics')).
     """
     def dump(obj):
         return json.dumps(obj, indent=2, default=str)
@@ -2123,8 +2042,9 @@ def _fit_json_block(payload: dict, limit: int, fetch_hint: str = "") -> tuple[st
             work[key] = best
             thinned.append(f"{key} ({len(best) - 1} of {len(items)} entries kept)")
 
-    # Phase 2 — drop whole non-load-bearing entries, largest first.
-    for key in sorted(droppable, key=lambda k: -len(dump(work.get(key, "")))):
+    # Phase 2 — drop whole non-load-bearing entries, largest first (or in the record's order, largest_first=False).
+    for key in (sorted(droppable, key=lambda k: -len(dump(work.get(k, "")))) if largest_first
+                else list(droppable)):
         if len(dump(work)) <= limit:
             break
         if key in work:
@@ -2158,6 +2078,67 @@ def _fit_json_block(payload: dict, limit: int, fetch_hint: str = "") -> tuple[st
                  f"served whole because every remaining entry is load-bearing "
                  f"and cutting it would produce invalid JSON.]")
     return text, note
+
+
+def _physics_breadcrumbs(solver: str, physics: str) -> str:
+    """The post-mortem breadcrumbs (ids and categories only) knowledge(topic='physics') serves after its record."""
+    postmortems = ([] if _ABLATE_PITFALLS
+                   else _load_matching_postmortems(solver, physics, ""))
+    if not postmortems:
+        return ""
+    breadcrumbs = [{"id": pm.get("id", "?"), "categories": pm.get("categories", [])} for pm in postmortems]
+    return (f"\n\n## Post-mortem breadcrumbs "
+            f"({len(postmortems)} record"
+            f"{'' if len(postmortems) == 1 else 's'} — "
+            f"fetch full records via knowledge"
+            f"(topic='postmortems', solver=..., signal=...)"
+            f" when a post-execution Signal needs lookup):\n"
+            + json.dumps(breadcrumbs, indent=2))
+
+
+def _physics_whole_room(solver: str, physics: str) -> int:
+    """The characters knowledge(topic='physics', solver, physics) has for its record's JSON when the record is served
+    whole: the reply limit less the reply's tail, its post-mortem breadcrumbs and the door's margin (the reference test
+    files yield to the record)."""
+    from tools.knowledge import _physics_tail as _pt
+    return _KNOWLEDGE_REPLY_LIMIT - len(_pt()) - len(_physics_breadcrumbs(solver, physics)) - 400
+
+
+def _reference_pointer(ref: str, names: list, solver: str, physics: str) -> str:
+    """The line a physics reply holds for reference test files it leaves out: their names and the call that serves
+    them (prepare_simulation's reply carries the same files)."""
+    return (f"(not here, beside the whole record: {', '.join(names)}; "
+            f"prepare_simulation(solver='{solver}', physics='{physics}') serves them)")
+
+
+def _reference_names(ref: str) -> list:
+    return [c.split("\n", 1)[0] for c in ref.split("\n### ")[1:]]
+
+
+def _reference_within(ref: str, room: int, solver: str, physics: str) -> str:
+    """The reference test files of a physics reply within `room` characters: whole files in their order while they
+    fit beside the line that names the files left out and the call that serves them. `ref` unchanged where it fits;
+    the line alone where no file fits; '' where not even the line does."""
+    if not ref or len(ref) <= room:
+        return ref
+    chunks = ref.split("\n### ")
+    head, files = chunks[0], ["### " + c for c in chunks[1:]]
+    names = _reference_names(ref)
+    kept, used = [], len(head)
+    for n, fl in enumerate(files):
+        line = _reference_pointer(ref, names[n + 1:], solver, physics) if n + 1 < len(files) else ""
+        if used + 1 + len(fl) + 1 + len(line) <= room:
+            kept.append(fl)
+            used += 1 + len(fl)
+        else:
+            break
+    left = names[len(kept):]
+    line = _reference_pointer(ref, left, solver, physics)
+    if kept:
+        return "\n".join([head] + kept + [line])
+    if len(head) + 1 + len(line) <= room:
+        return head + "\n" + line
+    return line if len(line) <= room else ""
 
 
 def _strip_pitfalls(obj):
@@ -2203,6 +2184,47 @@ async def _run_with_progress(ctx: Context, coro, message_prefix: str = "Running"
             task.cancel()
         raise
     return task.result()
+
+
+def _call_limit_s() -> int:
+    """The seconds one call of a code may take in a run tool where the caller states no limit of its own: the limit
+    of a participant's call in the coupling tools (core.coupling_driver.Participant.timeout), the one place the
+    number is written."""
+    from core.coupling_driver import Participant
+    return int(Participant.__dataclass_fields__["timeout"].default)
+
+
+def _run_generator(argv: list, cwd: str, limit: int):
+    """Run a generator and wait for it at most `limit` seconds: (its CompletedProcess, True when the limit ended it).
+
+    THE GENERATOR ENDS AT THE LIMIT, WITH EVERYTHING IT STARTED. It ran under subprocess.run with no limit, so a
+    generator that did the solving itself (it started the code's interpreter and waited for it) held the tool call
+    open for as long as that solve ran, and the caller got no reply. It runs as before (the same pipes, read to their
+    end), in a process group of its own, as a backend runs a solver's process; at the limit the whole group is
+    ended, since ending the generator alone leaves the solve it started running. What it printed until the limit
+    is what had been read from its pipes by then: they are not read again, so a process that left the group and
+    still holds one cannot keep the call open."""
+    import signal
+    import subprocess
+
+    def _text(read) -> str:
+        return read.decode(errors="replace") if isinstance(read, bytes) else (read or "")
+
+    with subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          text=True, start_new_session=True) as proc:
+        try:
+            out, err = proc.communicate(timeout=limit)
+        except subprocess.TimeoutExpired as late:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                proc.kill()
+            proc.wait()
+            return subprocess.CompletedProcess(argv, proc.returncode, _text(late.stdout), _text(late.stderr)), True
+        except BaseException:
+            proc.kill()
+            raise
+    return subprocess.CompletedProcess(argv, proc.returncode, out, err), False
 
 
 def _stub_template_tag(content: str, fmt: str) -> str:
@@ -2660,6 +2682,47 @@ _PHYSICS_SYNONYMS = {
 _MIN_LOOSE_MATCH_LEN = 4
 
 
+def _own_entry(backend, k) -> bool:
+    """True where a reply `k` of backend.get_knowledge carries an entry of its own: a key beyond those the backend
+    attaches to every reply, which its reply for no physics (get_knowledge('')) holds (FEBio's deck grammar)."""
+    if not k:
+        return False
+    if not isinstance(k, dict):
+        return True
+    try:
+        base = backend.get_knowledge("") or {}
+    except Exception:                                       # noqa: BLE001
+        base = {}
+    return bool(set(k) - set(base if isinstance(base, dict) else {}))
+
+
+def _module_record(name) -> bool:
+    """True for a name that begins with '_': in every backend's knowledge table such a key is the module's own record
+    (FEniCSx's '_provenance', the '_general' catalogue that topic='overview' serves, ...), not physics. The physics
+    door and prepare_simulation never ask a backend for an entry by such a name, and no reply lists one; the record
+    stays in its source."""
+    return str(name or "").strip().startswith("_")
+
+
+def _physics_knowledge(backend, physics: str) -> tuple:
+    """(reply, the physics it is for) of knowledge(topic='physics'): the backend's entry for `physics`, else the entry
+    of the physics the fuzzy match names (_fuzzy_match_physics). THE FUZZY MATCH IS DECIDED ON THE ABSENCE OF AN ENTRY
+    OF ITS OWN (_own_entry), not on an empty reply (D3, development round 2, 17 Nov 2026): a backend that attaches parts
+    to every reply (FEBio's deck grammar) answered a word without an entry with those parts alone, so the fuzzy match
+    never ran for it; measured, 'viscoelastic' returned the deck grammar and never reached the 'viscoelasticity' row
+    and its mapping of a normalised relaxation function, which three runs needed. Where no entry is found the first
+    reply stands, as before. A name of a module's own record (_module_record) has no entry here: it goes to the fuzzy
+    match like any word without one."""
+    k = {} if _module_record(physics) else backend.get_knowledge(physics)
+    if not _own_entry(backend, k):
+        _m = _fuzzy_match_physics(backend, physics)
+        if _m and _m != physics:
+            km = backend.get_knowledge(_m)
+            if km and (_own_entry(backend, km) or not k):
+                return km, _m
+    return k, physics
+
+
 def _fuzzy_match_physics(backend, query: str) -> str:
     """Fuzzy-match a physics query to an actual physics name in a backend.
 
@@ -2813,6 +2876,32 @@ def _fuzzy_match_physics(backend, query: str) -> str:
             p_tokens = {t for t in re.split(r"[^a-z0-9]+", p.name.lower())
                         if len(t) >= 5}
             n = len(q_tokens & p_tokens)
+            if n > best_n:
+                best, best_n = p.name, n
+        if best:
+            return best
+
+    # 7. A WORD IN ITS WORD FORMS, IN A NAME AND THEN IN A DESCRIPTION, ONLY WHERE EVERY STEP ABOVE FOUND NOTHING (a
+    # string that found a record keeps it). Two words are one where one is the other with an ending of at most four
+    # letters ('viscoelastic' and 'viscoelasticity'); a physics scores the query's words its name holds, then those its
+    # description holds, and the highest score wins, a tie going to the catalogue's order as in steps 3 and 5.
+    # Measured on the recorded calls: "transient viscoelastic plane strain" found no FEBio physics and its reply
+    # carried the deck grammar alone, while "transient viscoelasticity plane strain" found the viscoelasticity row;
+    # "scalar diffusion" found nothing on Kratos, whose rows name diffusion only in their descriptions ("Poisson /
+    # convection-diffusion"), and its reply carried no knowledge at all. No name is aliased.
+    def _words(s: str) -> set:
+        return {t for t in re.split(r"[^a-z0-9]+", s.lower()) if len(t) >= 5}
+
+    def _one_word(a: str, b: str) -> bool:
+        short, long_ = sorted((a, b), key=len)
+        return long_.startswith(short) and len(long_) - len(short) <= 4
+
+    q_words = _words(query_lower)
+    if q_words:
+        best, best_n = None, (0, 0)
+        for p in backend.supported_physics():
+            n = tuple(sum(1 for q in q_words if any(_one_word(q, w) for w in _words(text)))
+                      for text in (p.name, p.description or ""))
             if n > best_n:
                 best, best_n = p.name, n
         if best:
@@ -2984,6 +3073,9 @@ def _narrow_coupling_by_signal(groups: dict, signal: str) -> dict:
     return kept
 
 
+_PM_RECORD_KEEPING = ("date", "source_refs")       # a post-mortem's fields that are not served
+
+
 def _load_matching_postmortems(solver: str = "", physics: str = "",
                                signal: str = "") -> list[dict]:
     """Load post-mortem JSONs from data/postmortems/, filtered.
@@ -3018,6 +3110,13 @@ def _load_matching_postmortems(solver: str = "", physics: str = "",
     here. Candidates are the pre-review staging area
     (the openPASO design paper §3.2 autonomous-growth path) — promotion to a
     formal post-mortem is a deliberate review step (#46).
+
+    Nor is a record marked ``"served": false``: the development's own
+    engineering history, with no lesson for someone solving a problem
+    with the codes, stays in data/postmortems as a record and reaches
+    no reply (data/postmortems/_schema.json). Every other record is
+    served text and follows the rule of served text
+    (tests/test_the_served_text_carries_no_campaign_vocabulary.py).
     """
     from core.paths import data_dir as _data_dir
     pm_dir = _data_dir() / "postmortems"
@@ -3037,6 +3136,8 @@ def _load_matching_postmortems(solver: str = "", physics: str = "",
             continue
         if not isinstance(doc, dict):
             continue
+        if doc.get("served") is False:
+            continue                    # kept as a record, not served (the docstring)
         if solver_l and str(doc.get("backend", "")).lower() != solver_l:
             continue
         if physics_l and physics_l not in \
@@ -3069,6 +3170,133 @@ def _make_input_snapshot(input_content: str, solver: str = "",
     return snap
 
 
+_ROUTES_CUT = " Two routes write them,"          # where result_audit.interface_point_set_findings starts its routes
+
+
+def _interface_point_sets(sides, said: str = "") -> list:
+    """THE POINTS EACH SIDE'S INTERFACE FILES SAMPLE OVER THE LEVELS, for couple_levels' reply: the findings of
+    result_audit.interface_point_set_findings over each side's folder, `sides` [(name, work_dir, command)], an interface
+    file there whose name carries no side being that side's. Measured 2026-12-05: both sides of a coupled run declared
+    "interface_points": null, each level's interface file held that level's own nodes (13, 25, 49), and the ladder's
+    reply said nothing of it; the hand-in audit named it 125 s later.
+    SAID ONCE: each side's finding keeps what it measured and the rule of one fixed set; the two routes that write the
+    points, the same words for every side, are said in the first side's finding alone, and in none where `said` (the
+    reply's next step) names both already (its "interface_points" and OwnElements routes). Measured: with them in each
+    side's finding, a two-side ladder's reply grew by 3,100 characters, past the bound its test holds."""
+    from pathlib import Path
+    out = []
+    try:
+        from .result_audit import interface_point_set_findings
+        for name, work_dir, _command in sides:
+            if name and work_dir and Path(str(work_dir)).is_dir():
+                out += [str(f.get("finding", "")) for f in interface_point_set_findings(Path(str(work_dir)),
+                                                                                      side=str(name))]
+    except Exception:                                        # noqa: BLE001
+        return out
+    named = '"interface_points"' in (said or "") and "OwnElements(" in (said or "")
+    first = not named
+    for i, f in enumerate(out):
+        head, cut, _routes = f.partition(_ROUTES_CUT)
+        if cut and named:
+            out[i] = head + " next_step names the two routes that write them, each from the side's own field."
+        elif cut and not first:
+            out[i] = head + " The two routes that write them are those of the finding above."
+        elif cut:
+            first = False
+    return out
+
+
+def _folder_files(work_dir) -> dict:
+    """Each file under a job folder with its (mtime_ns, size), taken just before a run, so that the files the run
+    wrote can be told afterwards (_files_the_run_wrote)."""
+    from pathlib import Path
+    out = {}
+    try:
+        for q in Path(work_dir).rglob("*"):
+            try:
+                if q.is_file():
+                    st = q.stat()
+                    out[str(q)] = (st.st_mtime_ns, st.st_size)
+            except OSError:
+                continue
+    except OSError:
+        pass
+    return out
+
+
+def _file_holding(text: str) -> str:
+    """The file of the session's working directory (OPENPASO_CELL_WORKDIR) whose bytes are `text`'s (UTF-8), the one
+    nearest that directory first; '' where none is, `text` is empty, or no working directory is declared. The folders
+    openPASO's own tools write (_OUTPUT_DIR and core.output_paths: run_simulation's job folders, the coupling, mesh and
+    benchmark folders) hold its copies of earlier inputs, not the caller's files, and are not walked: naming a copy there
+    would point a run at a text its own file may since have changed.
+
+    Measured, development round 24: three runs of the 122B that ran out of context sent a 12.5k to 16.7k-character
+    script as input_content in each of their 57 run_simulation calls and never used input_path; in one of them 16 of 21
+    inputs were, byte for byte, the file its write_file had put in its working directory. No reply named input_path."""
+    import os as _os
+    cell = _os.environ.get("OPENPASO_CELL_WORKDIR")
+    if not cell or not text:
+        return ""
+    want = text.encode("utf-8")
+    from core.output_paths import _DIRS, output_dir
+    skip = set()
+    for d in [_OUTPUT_DIR] + [output_dir(k) for k in _DIRS]:
+        try:
+            skip.add(Path(d).resolve())
+        except OSError:
+            continue
+    hits = []
+    for top, dirs, files in _os.walk(cell):
+        dirs[:] = [d for d in dirs if (Path(top) / d).resolve() not in skip]
+        for f in files:
+            p = Path(top) / f
+            try:
+                if p.stat().st_size == len(want) and p.read_bytes() == want:
+                    hits.append(p)
+            except OSError:
+                continue
+    return str(min(hits, key=lambda p: (len(p.relative_to(cell).parts), str(p)))) if hits else ""
+
+
+def _files_the_run_wrote(work_dir, before: dict, input_content: str) -> list:
+    """The files a run wrote in its job folder: new or changed since `before` (_folder_files of the folder just before
+    the run), other than the input as given, which the backend writes there under a name of its own, and the console
+    the run tools keep (stdout.log, stderr.log beside it).
+
+    Measured 2026-12-05: NGSolve scripts that wrote their fields as .csv and .json files into the job folder were told
+    the process "produced NO output files", because the backend collects mesh-output kinds only."""
+    from pathlib import Path
+    d = Path(work_dir)
+    given = (input_content or "").encode()
+    wrote = []
+    for path, state in sorted(_folder_files(d).items()):
+        q = Path(path)
+        if before.get(path) == state:
+            continue
+        if q.parent == d and q.name in ("stdout.log", "stderr.log"):
+            continue
+        try:
+            if state[1] == len(given) and q.read_bytes() == given:
+                continue
+        except OSError:
+            continue
+        wrote.append(q)
+    return wrote
+
+
+def _written_none_checked(wrote: list, backend) -> str:
+    """What a run wrote that the result checks do not read, said as a count by suffix beside the kinds they read
+    (the backend's result_file_patterns), e.g. "wrote 6 file(s) in its job folder (3 .csv, 3 .json), none of the kinds
+    this tool's result checks read (.vtu, .vtk, .pvd)"."""
+    from collections import Counter
+    by = Counter(q.suffix.lower() or "without a suffix" for q in wrote)
+    kinds = ", ".join(f"{n} {s}" for s, n in sorted(by.items(), key=lambda kv: (-kv[1], kv[0])))
+    looked = ", ".join(p[1:] if p.startswith("*") else p for p in getattr(backend, "result_file_patterns", ()) or ())
+    return (f"wrote {len(wrote)} file(s) in its job folder ({kinds}), none of the kinds this tool's result checks read"
+            + (f" ({looked})" if looked else ""))
+
+
 def _unsaved_work_notice(work_dir, out_files) -> str | None:
     """Warn, at the moment a solve SUCCEEDS, that nothing is written down yet.
 
@@ -3099,7 +3327,8 @@ def _unsaved_work_notice(work_dir, out_files) -> str | None:
         summaries = [q for q in d.rglob("*")
                      if q.is_file()
                      and q.suffix.lower() in (".txt", ".md", ".csv", ".json")
-                     and q.name not in ("imports.json", "exports.json")
+                     and q.name not in ("imports.json", "exports.json", "coupling_record.json",
+                                        "coupling_levels.json")
                      and not q.name.startswith("trajectory")]
     except OSError:
         return None
@@ -3130,10 +3359,7 @@ from .knowledge import _PER_SIDE_NAMING  # one copy, served on both paths       
 from .knowledge import _physics_tail                            # noqa: E402
 from .knowledge import _UNIVERSAL as _UNIVERSAL_BLOCK          # noqa: E402
 from .knowledge import _UNIVERSAL_CORE as _UNIVERSAL_CORE      # noqa: E402
-# one statement of what the exported flux columns hold, in every reply that sends the agent
-# from them to the task's files (its comment in coupling_knowledge says why)
-from .coupling_knowledge import FLUX_COLUMNS_SIGN as _FLUX_COLUMNS_SIGN   # noqa: E402
-from .coupling_knowledge import FLUX_COLUMNS_SIGN_SHORT as _FLUX_COLUMNS_SIGN_SHORT   # noqa: E402
+from .knowledge import _UNIVERSAL_LONG as _UNIVERSAL_LONG_TEXT  # its length is said where the long form is offered  # noqa: E402
 
 
 # THE FIRST 1500 CHARACTERS DECIDE THE RUN, SO THEY GO FIRST.
@@ -3149,9 +3375,8 @@ from .coupling_knowledge import FLUX_COLUMNS_SIGN_SHORT as _FLUX_COLUMNS_SIGN_SH
 # The corpus is not removed -- it is reordered. An agent that reads only the
 # top of the reply now gets the facts that separate a correct result from a
 # confidently wrong one, each with the measurement behind it.
-# One entry per live server: which backends prepare_simulation has seen.
-# Keyed by id(mcp) so parallel servers in one process cannot bleed into
-# each other; a second key (id, 'served') marks the must-read as sent.
+# One entry per live server, keyed (id(mcp), 'served') so parallel servers in one process cannot bleed into each
+# other: prepare_simulation's coupled hand-off was sent in this session.
 _PREPARED_SOLVERS: dict = {}
 
 # THE COUPLED MUST-READ IS SERVED ONCE PER SESSION. Measured on a small model:
@@ -3175,6 +3400,26 @@ _MUST_READ_POINTER = (
     "repeated here. If your own conversation lacks it: "
     "knowledge(topic='coupling', signal='must-read').\n\n")
 
+
+from backends.febio.deck_grammar import FEBIO_NODE_LOG_LINE as _FEBIO_NODE_LOG_LINE  # noqa: E402
+from backends.febio.deck_grammar import FEBIO_NODE_LOG_SAYS as _FEBIO_NODE_LOG_SAYS  # noqa: E402
+# one text of the mend: NGSolve's fact 8 below, and the answer to a run that used an expression of vectors as a vector
+from .participant_lint import _NGSOLVE_EXPRESSION_VALUE as _NGSOLVE_EXPRESSION_VALUE  # noqa: E402
+
+
+# KRATOS'S FACTS OF THE CODE ITSELF, in every block Kratos serves: _DECIDING_FACTS['kratos'] (its convection-diffusion
+# route, numbered there 3, 7, 13, 14) and the StructuralMechanics route's block (_FACTS_BY_FAMILY).
+_KRATOS_ADDDOF = (
+    "The reaction-carrying DOF overload is `AddDof(var, reaction, mp)`; "
+    "there is no AddDofWithReaction. Omitting the reaction and then asking "
+    "the strategy for reactions aborts in EVERY worker thread.\n")
+_KRATOS_STREAMS = (
+    "Kratos prints from C++ streams: an in-process stdout redirect "
+    "captures ZERO bytes; a log that must show which code ran needs the solve in a SUBPROCESS.\n")
+_KRATOS_TO_POINTS = (
+    "FROM THE OUTPUT TO YOUR POINTS: KM.VtkOutput(model_part, parameters).PrintOutput() writes the model part with its cells (nodal_solution_step_data_variables names the fields), and probe_field(source=<that .vtk>, points, output, columns, coords) writes the field it holds at your points, read by its own cells (measured on this Kratos, triangles). It stores single-precision numbers (7e-7 of the value, measured against the solve's own), so a file of point values meant to carry more is read from the nodes' values in the script that solved.\n")
+_KRATOS_GMSH = (
+    "A SUPPLIED gmsh 2.2 MESH (.msh, ASCII): an element line under $Elements is the element's number, its type, the NUMBER OF TAGS, the tags (physical, elementary), then its nodes, so the nodes are parts[3 + int(parts[2]):]. Type 2 is the 3-node triangle, type 1 the 2-node line, type 15 the 1-node point. meshio.read(path) (meshio 5.3.5 imports in this Kratos's interpreter, measured) returns the points in $Nodes order and cells_dict['triangle'] as 0-based positions into them; these are the node numbers minus 1 only where the nodes are numbered 1..N in file order, so map a node number through its position in $Nodes otherwise. A mesh read with the tags taken for nodes shows degenerate elements and nodes that no element uses: that is the reading, not the mesh.")
 
 _DECIDING_FACTS = {
     "fourc": (
@@ -3242,25 +3487,32 @@ _DECIDING_FACTS = {
         "structural element that is rejected against MAT_scatra."
         # Facts 12-13 measured by execution 2026-09-04 on the
         # thermo-mechanical coupled walk (4C 2026.2.0-dev, 89519cfe76).
-        "\n12. STEADY THERMO-MECHANICS IN ONE 4C RUN: PROBLEMTYPE Thermo_Structure_Interaction with COUPALGO tsi_oneway, Statics in both STRUCTURAL DYNAMIC and THERMAL DYNAMIC, material MAT_Struct_ThermoStVenantK (stress C:(eps - alpha*(T-T0)*I), i.e. sigma_el - beta*T*I with beta=(3*lambda+2*mu)*alpha and T0 from INITTEMP) plus a CLONING MATERIAL MAP entry pairing it with a MAT_Fourier thermal material. A 2D plane-strain problem runs as a ONE-ELEMENT-THICK SOLIDSCATRA HEX8 slab with u_z=0 pinned on BOTH z-layers (per-node POINT DIRICH) -- that is exact plane strain, not an approximation. Thermal body sources go in as DESIGN VOL THERMO NEUMANN conditions. 4C's VTU carries NO mechanical reaction forces, but its DIRICHLET MONITOR does: `TAG: monitor_reaction` on each interface DESIGN POINT DIRICH entry plus an `IO/MONITOR STRUCTURE DBC` section (INTERVAL_STEPS 1, FILE_TYPE yaml, WRITE_CONDITION_INFORMATION true) writes <out>-<id>_monitor_dbc.yaml per condition with the node gid (ZERO-based: gid 17 is the deck's NODE 18) and the reaction f. At an interior interface node of the slab (f_layer0 + f_layer1)/(h*t_z) IS the traction in the flux convention -(sigma.n_out): measured 1.45e-2, 3.6e-3, 9.0e-4 relative at h = 1/10, 1/20, 1/40 against a manufactured thermo-elastic solution (order 2.0). Thermal DIRICH entries write no reaction file, so the consistent heat flux comes from a Scalar_Transport run with CALCFLUX_BOUNDARY on the same 2-D mesh; knowledge(topic='coupling', solver='fourc', physics='thermoelastic') serves the two-run contract's handshake and recovery; the decks are yours."
+        "\n12. STEADY THERMO-MECHANICS IN ONE 4C RUN: PROBLEMTYPE Thermo_Structure_Interaction with COUPALGO tsi_oneway, Statics in both STRUCTURAL DYNAMIC and THERMAL DYNAMIC, material MAT_Struct_ThermoStVenantK (stress C:(eps - alpha*(T-T0)*I), i.e. sigma_el - beta*T*I with beta=(3*lambda+2*mu)*alpha and T0 from INITTEMP) plus a CLONING MATERIAL MAP entry pairing it with a MAT_Fourier thermal material. A 2D plane-strain problem runs as a ONE-ELEMENT-THICK SOLIDSCATRA HEX8 slab with u_z=0 pinned on BOTH z-layers (per-node POINT DIRICH) -- that is exact plane strain, not an approximation. Thermal body sources go in as DESIGN VOL THERMO NEUMANN conditions. 4C's VTU carries NO mechanical reaction forces, but its DIRICHLET MONITOR does: `TAG: monitor_reaction` on each interface DESIGN POINT DIRICH entry plus an `IO/MONITOR STRUCTURE DBC` section (INTERVAL_STEPS 1, FILE_TYPE yaml, WRITE_CONDITION_INFORMATION true) writes <out>-<id>_monitor_dbc.yaml per condition with the node gid (ZERO-based: gid 17 is the deck's NODE 18) and the reaction f. Summed over the two layers and divided by t_z, the reactions are int t phi_j ds of the traction t = -(sigma.n_out) at each interface node, and the exported traction is that functional's density (M t = f on the interface cells, the held ends dropped): measured 1.4e-2, 3.7e-3, 9.5e-4 max relative at the interior nodes and 6.2e-2, 1.5e-2, 3.8e-3 with the ends, at h = 1/10, 1/20, 1/40 against a manufactured thermo-elastic solution (order 2.0). Thermal DIRICH entries write no reaction file, so the consistent heat flux comes from a Scalar_Transport run with CALCFLUX_BOUNDARY on the same 2-D mesh; knowledge(topic='coupling', solver='fourc', physics='thermoelastic') serves the two-run contract's handshake, its interface role (the partner's data as the interface's POINT conditions, every layer) and its recovery; the decks' problem is yours."
         '\n13. WHERE 4C EVALUATES A FUNCT LOAD DIFFERS BY PROBLEM TYPE, and the difference is O(h^2) in the solution: scatra SURF NEUMANN with a FUNCT source assembles the INTERPOLATED load M*f(nodes) (matches that discrete system to 1.7e-15); TSI VOL THERMO NEUMANN evaluates f at the 2x2 GAUSS POINTS (matches to ~1e-15). The two discrete solutions differ by 1.4e-2 at h=1/8, shrinking O(h^2). Consequence: a CALCFLUX boundary flux is the exact reaction of ITS OWN discrete system; compare it only against a re-assembly using the SAME load rule, or the mismatch (5.3e-2 at h=1/8 here) reads as a recovery bug that is not there.'
-        "\n14. FIRST-ATTEMPT DECK TRAPS MEASURED ON TWELVE WORKER DECKS (2026-09-11), each one stops 4C in its input reader: (a) ONE topology section per kind -- every DNODE/DLINE/DSURF/DVOL entry of the deck goes into the single `DNODE-NODE TOPOLOGY` (etc.) section; a second section of the same name is 'defined more than once'; (b) the consistent heat flux comes from PROBLEMTYPE Scalar_Transport as in 8, never PROBLEMTYPE Thermo, which knows no CALCFLUX_BOUNDARY; (c) runtime output sections are exactly `IO/RUNTIME VTK OUTPUT`, `IO/RUNTIME VTK OUTPUT/STRUCTURE` and `THERMAL DYNAMIC/RUNTIME VTK OUTPUT` -- there is no .../SCATRA or .../THERMO variant (the scatra VTU comes from the plain section); (d) SOLIDSCATRA, WALL, SOLID are ELEMENT TYPES on the lines of `STRUCTURE ELEMENTS`, TRANSP of `TRANSPORT ELEMENTS`; a section named after the element type does not exist; (e) MAT_Struct_ThermoStVenantK takes YOUNGNUM 1 and YOUNG as a LIST ([E]), NUE, DENS, THEXPANS and INITTEMP (4C 2026.3.0 rejects THERMOMAT, which older 4C ignores); (f) a temperature value belongs in the `... THERMO DIRICH CONDITIONS` family (NUMDOF 1); the plain `DESIGN POINT/LINE/SURF DIRICH CONDITIONS` family carries the 3 displacement dofs (NUMDOF 3); (g) 2-D element nodes run counter-clockwise: for node id = i + 1 + (NX + 1) j the quad of cell (i, j) is (id, id+1, id+NX+2, id+NX+1) -- a twisted quad has zero area and 4C says only 'determinant ... zero or negative'. Every one of these is named the moment you WRITE the deck: a deck written to a .yaml, .yml or .dat file is read and judged in the same reply, before the binary runs, so you do not have to ask for the check. Where a session also exposes it, check_input(solver='fourc', input_path=<deck>) is the same judgement on demand."
+        "\n14. FIRST-ATTEMPT DECK TRAPS MEASURED ON WORKER DECKS, each one stops 4C in its input reader: (a) ONE topology section per kind -- every DNODE/DLINE/DSURF/DVOL entry of the deck goes into the single `DNODE-NODE TOPOLOGY` (etc.) section; a second section of the same name is 'defined more than once'; (b) the consistent heat flux comes from PROBLEMTYPE Scalar_Transport as in 8, never PROBLEMTYPE Thermo, which knows no CALCFLUX_BOUNDARY; (c) runtime output sections are exactly `IO/RUNTIME VTK OUTPUT`, `IO/RUNTIME VTK OUTPUT/STRUCTURE` and `THERMAL DYNAMIC/RUNTIME VTK OUTPUT` -- there is no .../SCATRA or .../THERMO variant (the scatra VTU comes from the plain section); (d) SOLIDSCATRA, WALL, SOLID are ELEMENT TYPES on the lines of `STRUCTURE ELEMENTS`, TRANSP of `TRANSPORT ELEMENTS`; a section named after the element type does not exist; (e) MAT_Struct_ThermoStVenantK takes YOUNGNUM 1 and YOUNG as a LIST ([E]), NUE, DENS, THEXPANS, INITTEMP and THERMOMAT <id of the MAT_Fourier>; (f) a temperature value belongs in the `... THERMO DIRICH CONDITIONS` family (NUMDOF 1); the plain `DESIGN POINT/LINE/SURF DIRICH CONDITIONS` family carries the 3 displacement dofs (NUMDOF 3); (g) 2-D element nodes run counter-clockwise: for node id = i + 1 + (NX + 1) j the quad of cell (i, j) is (id, id+1, id+NX+2, id+NX+1) -- a twisted quad has zero area and 4C says only 'determinant ... zero or negative'. Every one of these is named the moment you WRITE the deck: a deck written to a .yaml, .yml or .dat file is read and judged in the same reply, before the binary runs, so you do not have to ask for the check. Where a session also exposes it, check_input(solver='fourc', input_path=<deck>) is the same judgement on demand."
         # Fact 14 measured by execution 2026-09-05 (4C 2026.2.0-dev).
-        + '\n15. A SAMPLED Neumann profile needs no polynomial fit: `DESIGN POINT NEUMANN CONDITIONS` works for Scalar_Transport with pre-integrated nodal loads -- per interior interface node F_i = h/6*(g_{i-1} + 4*g_i + g_{i+1}), FUNCT [0]. Delivery proven by the zero-vs-real load check (fields differ by 4.1e-3 at N=8) and the field converges at order ~1.95. The LINE NEUMANN + fitted-FUNCT route also works but silently smooths any profile the fit cannot represent.'),
+        + '\n15. A SAMPLED Neumann profile needs no polynomial fit: `DESIGN POINT NEUMANN CONDITIONS` works for Scalar_Transport with pre-integrated nodal loads -- per interior interface node F_i = h/6*(g_{i-1} + 4*g_i + g_{i+1}), FUNCT [0]. Delivery proven by the zero-vs-real load check (fields differ by 4.1e-3 at N=8) and an observed order of the field of ~1.95. The LINE NEUMANN + fitted-FUNCT route also works but silently smooths any profile the fit cannot represent.'
+        # Fact 16 measured by execution 2026-11-15 (the binary at {FOURC_BINARY}, its `4C -p` grammar)
+        + '\n16. A reaction c u (config.json "reaction") is MAT_scatra\'s REACOEFF beside DIFFUSIVITY (`4C -p`: default 0), the consistent mass c M u (K u + c M u - M f_h: 1.5e-14 of its scale at QUAD4, QUAD9 interior nodes).'
+        + '\n17. probe_field(source=<the last step\'s .vtu>, points, output, columns, coords) writes its field at your points by its own cells (Float64; facts 4, 9).'
+        # Fact 18 read off this install's runtime output on 17 Nov 2026 (the round's 4C runs, 4C at {FOURC_ROOT})
+        + '\n18. THE RUNTIME OUTPUT NAMES EACH WRITTEN STEP BY ITS NUMBER AND ITS PROCESS: <output>-vtk-files/<field>-<step>-<rank>.vtu (structure-00003-0.vtu is step 3 of rank 0; a serial run writes rank 0 only), a <field>-<step>.pvtu gathers the ranks, and <output>-<field>.pvd lists every written step with its time, <DataSet timestep="<t>" ... file="<output>-vtk-files/<field>-<step>.pvtu"/>. The field at the end time is the pvd\'s last DataSet; the last number of a .vtu name is the rank, not the step.'),
     # Every line measured by execution on this install (dolfinx 0.10.0,
     # ufl 2025.2.1) on 2026-09-03. repr-generated literal: the measured
     # text contains brace/quote sequences that hand-escaping kept
     # breaking.
-    "fenics": "1. `ufl.FiniteElement` NO LONGER EXISTS (dolfinx 0.10 / ufl 2025.2: AttributeError; the lowercase hint `ufl.finiteelement` is NOT what you want either). Build spaces the modern way -- fem.functionspace(mesh, ('Lagrange', 1)) with lowercase f, or basix.ufl.element('Lagrange', 'triangle', 1). Both measured working on this install.\n2. `LinearProblem` REQUIRES the keyword `petsc_options_prefix` on this install (TypeError without it). Measured working:\n       p = dolfinx.fem.petsc.LinearProblem(a, L, bcs=[bc],\n           petsc_options={'ksp_type': 'preonly', 'pc_type': 'lu'},\n           petsc_options_prefix='run')\n       uh = p.solve()\n   Its solver is the PUBLIC `p.solver` (use it; `p._solver` is the same KSP object, private). `AttributeError: 'LinearProblem' object has no attribute '_solver'` is only a side effect: LinearProblem.__del__ prints it after the constructor itself failed, e.g. on a missing petsc_options_prefix, whose TypeError follows it (measured); fix that error.\n3. `ufl.Constant` TAKES A DOMAIN AND A SHAPE, NOT A VALUE: ufl.Constant(0.0) raises AttributeError: 'float' object has no attribute 'ufl_domain', and ufl.Constant(mesh, np.array([0.0, 0.0])) reads the array as the SHAPE (measured). A constant INSIDE a form is fem.Constant(mesh, value).\n4. THE RECTANGLE CONSTRUCTOR TAKES THE CORNERS AS A LIST OF POINTS AND THE COUNTS AS A SEQUENCE: dmesh.create_rectangle(MPI.COMM_WORLD, [[X0, Y0], [X1, Y1]], [NX, NY], dmesh.CellType.triangle) -- measured signature (comm, points, n, cell_type, ...). Building a unit square and rescaling domain.geometry.x by hand is not the same thing and a worker lost a run to it.\n5. SELECT DOFS WITH fem.locate_dofs_topological(V, fdim, facets) (facets from mesh.locate_entities_boundary(domain, fdim, marker), fdim = domain.topology.dim - 1) or fem.locate_dofs_geometrical(V, marker). IT RETURNS THE ARRAY ITSELF FOR ONE SPACE -- do NOT index it with [0]. Measured: for a single space the result is an ndarray of shape (n,), and [0] is the first dof NUMBER, so everything downstream silently becomes one point; only when you pass a LIST of two spaces does it return a pair of arrays. A worker lost a run to exactly that [0]. There is NO V.subset_dofs -- AttributeError, measured, and one run invented exactly that. The condition is fem.dirichletbc(value, dofs, V), the value of the space's shape -- np.zeros(gdim, dtype=default_scalar_type) on a vector space, where a plain number raises Rank mismatch between Constant and function space -- or fem.dirichletbc(g, dofs) for a Function (with V too: incompatible function arguments). A block of a mixed space takes the Function WITH the sub-space: V0, _ = W.sub(0).collapse(); fem.dirichletbc(g, fem.locate_dofs_topological((W.sub(0), V0), fdim, facets), W.sub(0)), g on V0; a constant there raises 'Constant size is not equal to the block size'. All measured.\n6. dolfinx is SILENT by default: before creating the mesh, call dolfinx.log.set_log_level(dolfinx.log.LogLevel.INFO) -- the DOLFINX_LOGLEVEL environment variable is NOT honoured, and a run whose console output stays empty cannot show which code ran.\n7. Evaluate a Function at arbitrary points with the bb-tree route: bb = dolfinx.geometry.bb_tree(mesh, mesh.topology.dim); cand = dolfinx.geometry.compute_collisions_points(bb, pts); cells = dolfinx.geometry.compute_colliding_cells(mesh, cand, pts); then uh.eval(pts, first_cell_per_point). Nearest-DOF lookup is the export defect that turns a converged solve into a wrong answer.\n8. FIRST USE COMPILES TOO: dolfinx JIT-compiles every new form with ffcx (a minute or more the first time, more under load). A short `timeout` around that first run, or a pipe into `head`, kills it mid-compile and looks like a crash. Run each participant once standalone with a generous timeout before coupling; the cached modules make later runs start in seconds.\n9. `fem.VectorFunctionSpace` DOES NOT EXIST on this install (AttributeError, measured dolfinx 0.10): a vector P1 space is fem.functionspace(mesh, ('Lagrange', 1, (2,))), and in its array component c of node n sits at index 2*n + c (tabulate_dof_coordinates() has one row per node). A vector fem.Function is interpolated from a callable returning shape (2, n) -- np.vstack((fx, fy)) -- and its TRANSPOSE fails with 'Interpolation data has the wrong shape/size' (measured).\n10. UFL arguments have no `.geometric_dimension()` (AttributeError, measured ufl 2025.2): write ufl.Identity(2) for plane strain; ufl.sym(ufl.grad(u)) is the strain. fem.dirichletbc takes (Function, dofs) or (Constant, dofs, V) on a plain space -- a Constant WITHOUT the space as third argument is a TypeError (measured).\n11. INTERPOLATION IS A METHOD OF THE FUNCTION: f = fem.Function(V); f.interpolate(lambda X: <expression of X[0], X[1]>) with X the (3, n) coordinate array. There is NO module-level fem.interpolate(callable, V) (AttributeError, measured), and a lambda with two arguments (x, y) is a TypeError.\n12. UFL FORMS ARE PYTHON EXPRESSIONS: scalar products are ufl.inner(a, b) (or ufl.dot), products are `*`, integrals are `<integrand> * ufl.dx` and `<integrand> * ds_measure`; the strain is ufl.sym(ufl.grad(u)), the trace ufl.tr(...), the divergence ufl.div(u). There is no `.` operator between UFL objects: a form written as `ufl.grad(u) . ufl.grad(v)` is Python attribute access and dies with \"'Grad' object has no attribute 'ufl'\" (measured on a worker script).\n13. A MIXED (TAYLOR-HOOD) SPACE COMES FROM basix, AND EVERY LEGACY SPELLING IS GONE. Measured on this install (dolfinx 0.10 / basix 0.10 / ufl 2025.2): `ufl.MixedElement` and `ufl.VectorElement` both raise AttributeError: module 'ufl' has no attribute 'MixedElement' / 'VectorElement', and `fem.FunctionSpace` with a capital F is TypeError: FunctionSpace.__init__() missing 1 required positional argument: 'cppV'. What this install accepts:\n       Ve = basix.ufl.element('Lagrange', mesh.basix_cell(), <deg_v>, shape=(gdim,))\n       Qe = basix.ufl.element('Lagrange', mesh.basix_cell(), <deg_q>)\n       W  = fem.functionspace(mesh, basix.ufl.mixed_element([Ve, Qe]))\n   Reaching the components: ufl.split(w) on a fem.Function in a form, ufl.TrialFunctions(W) / ufl.TestFunctions(W) for the arguments, and w.split() only to read the solved parts (in a residual it empties the Jacobian, measured). W.sub(i).collapse() returns a PAIR (space, dof indices), not a space -- unpack it -- and W.split() does not exist (AttributeError, measured). A velocity-pressure pair needs deg_v > deg_q to be stable; picking them is yours.\n14. FACET TAGS ARE A LOWERCASE FUNCTION IN THE MESH MODULE. `fem.MeshTags(...)` and `dolfinx.MeshTags` are both AttributeError (measured dolfinx 0.10): the constructor is dolfinx.mesh.meshtags(mesh, dim, indices, values) with indices and values as int32 arrays, and you tag facets with dim = mesh.topology.dim - 1. Pass it to a measure as ufl.Measure('ds', domain=mesh, subdomain_data=<tags>) and integrate one tag with ds(<value>). SORT THE INDICES (np.argsort, permuting the values alongside): dolfinx requires sorted, unique indices. Release builds do not check this, and a shuffled index array that integrates correctly in serial gave wrong ds(<value>) integrals in parallel (measured on 3 and 4 MPI ranks, with ghost facets from mesh.locate_entities in the list). A connectivity the topology has not built raises RuntimeError: 'Connectivity between dimension 0 and 2 has not been computed', and that message names its own fix -- call mesh.topology.create_connectivity(<from>, <to>) once before the lookup.\n15. ASSEMBLING BY HAND (fem.petsc), MEASURED ON dolfinx 0.10: a UFL form goes through fem.form(...) first -- a bare one raises AttributeError: 'Form' object has no attribute '_cpp_object'. assemble_matrix(a_form, bcs=[bc]) zeroes the bc rows AND columns, so the right-hand side needs all three: fem.petsc.apply_lifting(b, [a_form], bcs=[[bc]]), b.ghostUpdate(addv=PETSc.InsertMode.ADD, mode=PETSc.ScatterMode.REVERSE), fem.petsc.set_bc(b, [bc]). On a linear test: without them the boundary AND interior are wrong (4, 3.6), set_bc alone fixes the boundary only (0, 3.6), all three give 3e-15. A Function's PETSc vector is uh.x.petsc_vec (Function.vector is gone, and a PETSc Vec has no petsc_vec). A number times dx needs the domain: fem.Constant(mesh, value) * ufl.dx, or ufl.dx(domain=mesh); 1.0 * ufl.dx raises ValueError: This integral is missing an integration domain.",
+    "fenics": "1. `ufl.FiniteElement` NO LONGER EXISTS (dolfinx 0.10 / ufl 2025.2: AttributeError; the lowercase hint `ufl.finiteelement` is NOT what you want either). Build spaces the modern way -- fem.functionspace(mesh, ('Lagrange', 1)) with lowercase f, or basix.ufl.element('Lagrange', 'triangle', 1). Both measured working on this install.\n2. `LinearProblem` REQUIRES the keyword `petsc_options_prefix` on this install (TypeError without it). Measured working:\n       p = dolfinx.fem.petsc.LinearProblem(a, L, bcs=[bc],\n           petsc_options={'ksp_type': 'preonly', 'pc_type': 'lu'},\n           petsc_options_prefix='run')\n       uh = p.solve()\n   Its solver is the PUBLIC `p.solver`, a petsc4py KSP. A line `'LinearProblem' object has no attribute '_solver'` is LinearProblem.__del__ after its constructor failed: the constructor's own error, printed beside it, is the one to fix (measured).\n3. `ufl.Constant` TAKES A DOMAIN AND A SHAPE, NOT A VALUE: ufl.Constant(0.0) raises AttributeError: 'float' object has no attribute 'ufl_domain', and ufl.Constant(mesh, np.array([0.0, 0.0])) reads the array as the SHAPE (measured). A constant INSIDE a form is fem.Constant(mesh, value).\n4. THE RECTANGLE CONSTRUCTOR TAKES THE CORNERS AS A LIST OF POINTS AND THE COUNTS AS A SEQUENCE: dmesh.create_rectangle(MPI.COMM_WORLD, [[X0, Y0], [X1, Y1]], [NX, NY], dmesh.CellType.triangle) -- measured signature (comm, points, n, cell_type, ...). Building a unit square and rescaling domain.geometry.x by hand is not the same thing and a worker lost a run to it.\n5. SELECT DOFS WITH fem.locate_dofs_topological(V, fdim, facets) (facets from mesh.locate_entities_boundary(domain, fdim, marker), fdim = domain.topology.dim - 1) or fem.locate_dofs_geometrical(V, marker). IT RETURNS THE ARRAY ITSELF FOR ONE SPACE -- do NOT index it with [0]. Measured: for a single space the result is an ndarray of shape (n,), and [0] is the first dof NUMBER, so everything downstream silently becomes one point; only when you pass a LIST of two spaces does it return a pair of arrays. A worker lost a run to exactly that [0]. There is NO V.subset_dofs -- AttributeError, measured, and one run invented exactly that. The condition is fem.dirichletbc(value, dofs, V), the value of the space's shape -- np.zeros(gdim, dtype=default_scalar_type) on a vector space, where a plain number raises Rank mismatch between Constant and function space -- or fem.dirichletbc(g, dofs) for a Function (with V too: incompatible function arguments). A block of a mixed space takes the Function WITH the sub-space: V0, _ = W.sub(0).collapse(); fem.dirichletbc(g, fem.locate_dofs_topological((W.sub(0), V0), fdim, facets), W.sub(0)), g on V0; a constant there raises 'Constant size is not equal to the block size'. All measured.\n6. dolfinx is SILENT by default: before creating the mesh, call dolfinx.log.set_log_level(dolfinx.log.LogLevel.INFO) -- the DOLFINX_LOGLEVEL environment variable is NOT honoured, and a run whose console output stays empty cannot show which code ran.\n7. Evaluate a Function at arbitrary points with the bb-tree route: bb = dolfinx.geometry.bb_tree(mesh, mesh.topology.dim); cand = dolfinx.geometry.compute_collisions_points(bb, pts); cells = dolfinx.geometry.compute_colliding_cells(mesh, cand, pts); then uh.eval(pts, first_cell_per_point). Nearest-DOF lookup is the export defect that turns a converged solve into a wrong answer. uh.eval(pts, cells) returns one row per point, shape (n, value size), but for ONE point (pts of shape (1, 3)) a FLAT array of the value size, so [0] of a one-point call is its first component, not the point (measured, dolfinx 0.10): evaluate all points in one call. eval does not check that a cell holds its point: a wrong cell returns its polynomial extrapolated to the point, without an error, and a cell index of -1 returns 0.0; take the cells from compute_colliding_cells and check that every point got one.\n8. FIRST USE COMPILES TOO: dolfinx JIT-compiles every new form with ffcx (a minute or more the first time, more under load). A short `timeout` around that first run, or a pipe into `head`, kills it mid-compile and looks like a crash. Run each participant once standalone with a generous timeout before coupling; the cached modules make later runs start in seconds.\n9. `fem.VectorFunctionSpace` DOES NOT EXIST on this install (AttributeError, measured dolfinx 0.10): a vector P1 space is fem.functionspace(mesh, ('Lagrange', 1, (2,))), and in its array component c of node n sits at index 2*n + c (tabulate_dof_coordinates() has one row per node). A vector fem.Function is interpolated from a callable returning shape (2, n) -- np.vstack((fx, fy)) -- and its TRANSPOSE fails with 'Interpolation data has the wrong shape/size' (measured).\n10. UFL arguments have no `.geometric_dimension()` (AttributeError, measured ufl 2025.2): write ufl.Identity(2) for plane strain; ufl.sym(ufl.grad(u)) is the strain. fem.dirichletbc takes (Function, dofs) or (Constant, dofs, V) on a plain space -- a Constant WITHOUT the space as third argument is a TypeError (measured).\n11. INTERPOLATION IS A METHOD OF THE FUNCTION: f = fem.Function(V); f.interpolate(lambda X: <expression of X[0], X[1]>) with X the (3, n) coordinate array. There is NO module-level fem.interpolate(callable, V) (AttributeError, measured), and a lambda with two arguments (x, y) is a TypeError.\n12. UFL FORMS ARE PYTHON EXPRESSIONS: scalar products are ufl.inner(a, b) (or ufl.dot), products are `*`, integrals are `<integrand> * ufl.dx` and `<integrand> * ds_measure`; the strain is ufl.sym(ufl.grad(u)), the trace ufl.tr(...), the divergence ufl.div(u). There is no `.` operator between UFL objects: a form written as `ufl.grad(u) . ufl.grad(v)` is Python attribute access and dies with \"'Grad' object has no attribute 'ufl'\" (measured on a worker script).\n13. A MIXED (TAYLOR-HOOD) SPACE COMES FROM basix, AND EVERY LEGACY SPELLING IS GONE. Measured on this install (dolfinx 0.10 / basix 0.10 / ufl 2025.2): `ufl.MixedElement` and `ufl.VectorElement` both raise AttributeError: module 'ufl' has no attribute 'MixedElement' / 'VectorElement', and `fem.FunctionSpace` with a capital F is TypeError: FunctionSpace.__init__() missing 1 required positional argument: 'cppV'. What this install accepts:\n       Ve = basix.ufl.element('Lagrange', mesh.basix_cell(), <deg_v>, shape=(gdim,))\n       Qe = basix.ufl.element('Lagrange', mesh.basix_cell(), <deg_q>)\n       W  = fem.functionspace(mesh, basix.ufl.mixed_element([Ve, Qe]))\n   Reaching the components: ufl.split(w) on a fem.Function in a form, ufl.TrialFunctions(W) / ufl.TestFunctions(W) for the arguments, and w.split() only to read the solved parts (in a residual it empties the Jacobian, measured). W.sub(i).collapse() returns a PAIR (space, dof indices), not a space -- unpack it -- and W.split() does not exist (AttributeError, measured). A velocity-pressure pair needs deg_v > deg_q to be stable; picking them is yours. THE COLLAPSED SUB-SPACE HAS ITS OWN DOF ORDER: its dofs do not lie where a fresh space of the same element puts them (measured on the unit square, Taylor-Hood P2/P1 at 4 x 4, 8 x 8 and 16 x 16 cells, dolfinx 0.10: 74 of 81, 273 of 289 and 1065 of 1089 dof coordinates differ), so its array loaded into another space is a scrambled field. Evaluate u_sol at your points in the script that solved it (geometry.bb_tree, compute_collisions_points, compute_colliding_cells, u_sol.eval), and never load its array into another space.\n14. FACET TAGS ARE A LOWERCASE FUNCTION IN THE MESH MODULE. `fem.MeshTags(...)` and `dolfinx.MeshTags` are both AttributeError (measured dolfinx 0.10): the constructor is dolfinx.mesh.meshtags(mesh, dim, indices, values) with indices and values as int32 arrays, and you tag facets with dim = mesh.topology.dim - 1. Pass it to a measure as ufl.Measure('ds', domain=mesh, subdomain_data=<tags>) and integrate one tag with ds(<value>). MEASURED AND NOT REQUIRED: the indices do NOT have to be sorted -- a shuffled index array gives the same integral to the last bit on this install, so do not spend a step sorting them. A connectivity the topology has not built raises RuntimeError: 'Connectivity between dimension 0 and 2 has not been computed', and that message names its own fix -- call mesh.topology.create_connectivity(<from>, <to>) once before the lookup.\n15. ASSEMBLING BY HAND (fem.petsc), MEASURED ON dolfinx 0.10: a UFL form goes through fem.form(...) first -- a bare one raises AttributeError: 'Form' object has no attribute '_cpp_object'. assemble_matrix(a_form, bcs=[bc]) zeroes the bc rows AND columns, so the right-hand side needs all three: fem.petsc.apply_lifting(b, [a_form], bcs=[[bc]]), b.ghostUpdate(addv=PETSc.InsertMode.ADD, mode=PETSc.ScatterMode.REVERSE), fem.petsc.set_bc(b, [bc]). On a linear test: without them the boundary AND interior are wrong (4, 3.6), set_bc alone fixes the boundary only (0, 3.6), all three give 3e-15. A Function's PETSc vector is uh.x.petsc_vec (Function.vector is gone, and a PETSc Vec has no petsc_vec). A number times dx needs the domain: fem.Constant(mesh, value) * ufl.dx, or ufl.dx(domain=mesh); 1.0 * ufl.dx raises ValueError: This integral is missing an integration domain.\n16. THE DUMP THE CHECKS READ, WRITTEN AS THE COUPLED FEniCSx CONTRACT WRITES ITS OWN (one code is each side of several): field_level<k>.csv holds V.tabulate_dof_coordinates()[:, :gdim] with the values of ONE space, u.x.array (reshaped (n, block size) for a vector space; a mixed space's part as its own collapsed Function, fact 13), and cells_level<k>.json its cells in VTK order, [[int(c[i]) for i in p] for c in np.asarray(V.dofmap.list)] with p = vtk_permutation(V.element.basix_element.points.tolist()), written by write_cells(path, cells, degree); vtk_permutation and write_cells are openPASO's participant library (openpaso_interface; prepare_simulation's hand-in list says where it is). dolfinx's own cell order is not VTK's for degree 2: written unpermuted, the cells of a P2 field do not cover the domain (measured: 0.8625 of a rectangle of area 0.75) and the checks cannot read the field.",
     # Every line measured by execution on this install (dune-fem on
     # dune-py313) on 2026-09-03. repr-generated literal.
-    "dune": "1. `ufl.Eq` NO LONGER EXISTS in this ufl (ImportError; five hits in one round). The lowercase `ufl.eq` does, and it is ONLY a conditional's test: ufl.conditional(ufl.eq(a, b), val_true, val_false). The equation handed to galerkin is written with Python's `==`: `scheme = galerkin([a == L, dbc], solver='cg')` -- passing `eq(a, L)` or a bare form dies with `ValueError: first argument should be a ufl equation (not only a form) or an 'integrands' model` (measured: one of three trial scripts read the `eq` line above as the equation builder).\n2. `DirichletBC` takes (functionSpace, value, subDomain=None) -- there is NO `marker` keyword (TypeError). Measured signature on this install.\n3. A VERTEX'S COORDINATES ARE vertex.geometry.center (or .corner(0)) -- there is no .geometry.point (AttributeError, measured; a run writing the 3-D side died on it). The dof array of a discrete function is u.as_numpy.\n4. A UFL Form HAS NO .copy() (AttributeError, measured). A form is immutable and cheap: build the second one by writing the expression again, e.g. keep the volume load as its own form rather than copying the full one.\n5. `scheme.solve(target=uh)` returns a DICT with keys converged, iterations, linear_iterations, timing -- read info['converged'], never info.converged (AttributeError on dict; one round hit it three times). Measured: a 4x4 Laplace solve returns converged=True with max|u| = 7.768e-02.\n6. Solver verbosity for a captured log: parameters={'linear.verbose': True} on galerkin(...) -- the old 'newton.linear.verbose' spelling is deprecated and warns.\n7. Create functions with a name -- space.interpolate(0.0, name='uh') -- because a plain UFL expression has no .name and downstream I/O that asks for one dies on AttributeError.\n8. FIRST USE COMPILES. 'DUNE-INFO: Compiling Integrands (new)' means dune-fem is JIT-compiling your UFL forms -- minutes on a loaded machine, and again for every new form. Do NOT wrap the run in a short `timeout` and do NOT pipe it into `head`: a PETSc 'Caught signal number 15 Terminate' printed after those lines means the process was killed from OUTSIDE (a timeout or a closed pipe), not that the solver crashed (measured: one run wrapped its participant in `timeout 120`, read the signal-15 message as 'DUNE crashes on every attempt' and gave up with a working install). Run each participant once standalone with a generous timeout so the compiled modules are cached; the coupling iterations then start in seconds.\n9. THE IMPORT LINES, EXACTLY -- COPY THIS BLOCK, DO NOT RECONSTRUCT IT. Every line below was executed on this install. Writing these by hand is the most expensive mistake made here: across 246 coupled runs on this machine, 141 of them raised an ImportError they had written themselves, 218 times in all, and each one costs a rewrite and a rerun.\n    import json\n    from pathlib import Path\n    import numpy as np\n    from dune.grid import structuredGrid, cartesianDomain\n    from dune.alugrid import aluConformGrid\n    from dune.fem import assemble, integrate\n    from dune.fem.space import lagrange\n    from dune.fem.scheme import galerkin\n    from dune.fem.function import uflFunction, gridFunction\n    from dune.ufl import DirichletBC, Constant\n    from ufl import (TrialFunction, TestFunction, SpatialCoordinate,\n                     FacetNormal, grad, inner, dot, div, dx, ds,\n                     conditional, lt, gt, le, ge, eq, And, Or,\n                     sin, cos, exp, sqrt, pi, as_vector)\n   THE THREE WRONG GUESSES THAT COST THE MOST, in order: `from ufl import abs` (71 times -- abs, min and max are NOT in ufl; Python's own built-ins work on a UFL expression), `from ufl import Eq` (45 -- only the lowercase `eq` exists, and the equation itself is written with Python's `==`), and `from dune.ufl import SpatialCoordinate` (39 -- it is in ufl; dune.ufl holds DirichletBC, Constant and cell, nothing else). Also measured absent: `dune.gdt` entirely, `aluConformGrid` in dune.grid (it is in dune.alugrid), `GridFunction` in dune.fem.function (the callables are `gridFunction` and `uflFunction`), and `SubDomain` in ufl. Of those two, `uflFunction(gridView, name=..., order=..., ufl=<expr>)` is DEPRECATED on this install and warns; the replacement takes its arguments in a different order -- `gridFunction(<expr>, gridView, name, order)`, expression FIRST (measured 2026-09-19).\n10. THE GRID CALL, EXACTLY: `gridView = structuredGrid([X0, Y0], [X1, Y1], [NX, NY])` -- lower corner, upper corner, cell counts, in that order (measured: a trial that passed the cell counts first died with `EquidistantOffsetCoordinates(...) Invoked with: array([6., 10.]), ...`).\n11. `abs`, `min`, `max` are NOT importable from ufl in this version (ImportError); the Python built-ins work on UFL expressions, and `ufl.conditional(ufl.lt(a, b), x, y)` is the branch.\n12. A grid entity has no `.index`: use `gridView.indexSet.index(entity)` (or `subIndex(entity, i, codim)` for its vertices); vertex coordinates come from `entity.geometry.center` / `corner(i)`, and the vertex-ordered nodal values of a Lagrange P1 function from `uh.as_numpy` (measured: `e.index` raises AttributeError on the generated Entity type).\n13. IN dune-fem's UFL THE SPACE CARRIES THE DOMAIN: `TrialFunction(space)`, `TestFunction(space)`, `SpatialCoordinate(space)`, and every integrand must contain one of them before `* dx` / `* ds`. Measured in three of three trial scripts: passing the grid gives `LeafGrid has no attribute ufl_domain`, a bare `dx` on a space-free expression gives `This integral is missing an integration domain`, and `space.domain` does not exist (`dimDomain` does).\n14. THE SPACE COUNTS ITS DOFS WITH .size (or len(space)) -- there is no space.dim and no space.dofCoordinates() (both AttributeErrors, measured; two runs writing the 3-D side died on exactly those two). Coordinates come from the grid, not the space: see the mesh access below.\n15. MESH ACCESS, EXACTLY (measured): `for v in gridView.vertices` / `for e in gridView.elements` iterate; `gridView.indexSet.index(v)` numbers a vertex and `gridView.indexSet.subIndex(e, i, 2)` numbers corner i of element e; `e.geometry.corners` is a TUPLE of the corner points (`len()` counts them) and `e.geometry.center` a point. There is no `gridView.entity(i)`, no `gridView.entitySet(...)` and no `gridView.corner(e, j)` -- each was invented by a trial script and each raises AttributeError. `e.geometry.corner(i)` does exist: it returns corner i (ValueError for an index outside [0, number of corners)), and `e.geometry.corner()` returns all corners as a (dim, nCorners) NumPy array. A SIMPLEX grid: `from dune.grid import cartesianDomain; from dune.alugrid import aluConformGrid; gridView = aluConformGrid(cartesianDomain([X0, Y0], [X1, Y1], [NX, NY]))` (6 x 10 -> 120 triangles, 77 vertices; `structuredGrid` makes 60 quadrilaterals). On this install a P1 Lagrange dof order equalled the vertex order on both grids, but never rely on it: map through interpolated coordinate fields.\n16. COEFFICIENTS GO IN AS `dune.ufl.Constant(value, name='k')`, never as a bare Python number: `0.0 * u * v * dx` (a zero reaction written as a float) folds to a domainless UFL Zero and dies with `This integral is missing an integration domain` (measured; the same fold hits a zero source).\n17. POWERS ARE `**`: `x[1]^2` is Python's XOR on a UFL expression and dies in as_tensor with `Expecting a tuple of Index objects` (measured).\n18. UFL CONDITIONS DO NOT COMBINE WITH `|` OR `&`: `lt(...) | lt(...)` dies with `unsupported operand type(s) for |: 'LT' and 'LT'` (measured). Build 0/1 indicators with `conditional(lt(abs(x[0] - X0), eps), 1, 0)`, ADD them for a union of edges, and take `1 - ind` for the complement (the outer boundary is `1 - <interface indicator>`); `ufl.Or(a, b)` / `ufl.And(a, b)` also exist. There is NO `SubDomain` in ufl (`from ufl import SubDomain` is an ImportError; two of three trial scripts reached for one) and none is needed: `DirichletBC(space, value, <that 0/1 UFL indicator>)` takes the indicator directly.",
+    "dune": "1. `ufl.Eq` NO LONGER EXISTS in this ufl (ImportError; measured). The lowercase `ufl.eq` does, and it is ONLY a conditional's test: ufl.conditional(ufl.eq(a, b), val_true, val_false). The equation handed to galerkin is written with Python's `==`: `scheme = galerkin([a == L, dbc], solver='cg')` -- passing `eq(a, L)` or a bare form dies with `ValueError: first argument should be a ufl equation (not only a form) or an 'integrands' model` (measured: a script read the `eq` line above as the equation builder).\n2. `DirichletBC` takes (functionSpace, value, subDomain=None) -- there is NO `marker` keyword (TypeError). Measured signature on this install.\n3. A VERTEX'S COORDINATES ARE vertex.geometry.center (or .corner(0)) -- there is no .geometry.point (AttributeError, measured; a run writing the 3-D side died on it). The dof array of a discrete function is u.as_numpy.\n4. A UFL Form HAS NO .copy() (AttributeError, measured). A form is immutable and cheap: build the second one by writing the expression again, e.g. keep the volume load as its own form rather than copying the full one.\n5. `scheme.solve(target=uh)` returns a DICT with keys converged, iterations, linear_iterations, timing -- read info['converged'], never info.converged (AttributeError on dict; measured). Measured: a 4x4 Laplace solve returns converged=True with max|u| = 7.768e-02.\n6. Solver verbosity for a captured log: parameters={'linear.verbose': True} on galerkin(...) -- the old 'newton.linear.verbose' spelling is deprecated and warns.\n7. Create functions with a name -- space.interpolate(0.0, name='uh') -- because a plain UFL expression has no .name and downstream I/O that asks for one dies on AttributeError.\n8. FIRST USE COMPILES. 'DUNE-INFO: Compiling Integrands (new)' means dune-fem is JIT-compiling your UFL forms -- minutes on a loaded machine, and again for every new form. Do NOT wrap the run in a short `timeout` and do NOT pipe it into `head`: a PETSc 'Caught signal number 15 Terminate' printed after those lines means the process was killed from OUTSIDE (a timeout or a closed pipe), not that the solver crashed (measured: one run wrapped its participant in a short `timeout`, read the signal-15 message as 'DUNE crashes on every attempt' and gave up with a working install). Run each participant once standalone with a generous timeout so the compiled modules are cached; the coupling iterations then start in seconds.\n9. THE IMPORT LINES, EXACTLY -- COPY THIS BLOCK, DO NOT RECONSTRUCT IT. Every line below was executed on this install. Writing these by hand is the most expensive mistake made here: across coupled runs on this machine, many raised an ImportError they had written themselves, again and again, and each one costs a rewrite and a rerun.\n    import json\n    from pathlib import Path\n    import numpy as np\n    from dune.grid import structuredGrid, cartesianDomain\n    from dune.alugrid import aluConformGrid\n    from dune.fem import assemble, integrate\n    from dune.fem.space import lagrange\n    from dune.fem.scheme import galerkin\n    from dune.fem.function import uflFunction, gridFunction\n    from dune.ufl import DirichletBC, Constant\n    from ufl import (TrialFunction, TestFunction, SpatialCoordinate,\n                     FacetNormal, grad, inner, dot, div, dx, ds,\n                     conditional, lt, gt, le, ge, eq, And, Or,\n                     sin, cos, exp, sqrt, pi, as_vector)\n   THE THREE WRONG GUESSES THAT COST THE MOST, in order: `from ufl import abs` (abs, min and max are NOT in ufl; Python's own built-ins work on a UFL expression), `from ufl import Eq` (only the lowercase `eq` exists, and the equation itself is written with Python's `==`), and `from dune.ufl import SpatialCoordinate` (it is in ufl; dune.ufl holds DirichletBC, Constant and cell, nothing else). Also measured absent: `dune.gdt` entirely, `aluConformGrid` in dune.grid (it is in dune.alugrid), `GridFunction` in dune.fem.function (the callables are `gridFunction` and `uflFunction`), and `SubDomain` in ufl. Of those two, `uflFunction(gridView, name=..., order=..., ufl=<expr>)` is DEPRECATED on this install and warns; the replacement takes its arguments in a different order -- `gridFunction(<expr>, gridView, name, order)`, expression FIRST (measured).\n10. THE GRID CALL, EXACTLY: `gridView = structuredGrid([X0, Y0], [X1, Y1], [NX, NY])` -- lower corner, upper corner, cell counts, in that order (measured: a trial that passed the cell counts first died with `EquidistantOffsetCoordinates(...) Invoked with: array([6., 10.]), ...`).\n11. `abs`, `min`, `max` are NOT importable from ufl in this version (ImportError); the Python built-ins work on UFL expressions, and `ufl.conditional(ufl.lt(a, b), x, y)` is the branch.\n12. A grid entity has no `.index`: use `gridView.indexSet.index(entity)` (or `subIndex(entity, i, codim)` for its vertices); vertex coordinates come from `entity.geometry.center` / `corner(i)`, and vertex v's value of a Lagrange P1 function from `uh.as_numpy[gridView.indexSet.index(v)]`, see 15 (measured: `e.index` raises AttributeError on the generated Entity type).\n13. IN dune-fem's UFL THE SPACE CARRIES THE DOMAIN: `TrialFunction(space)`, `TestFunction(space)`, `SpatialCoordinate(space)`, and every integrand must contain one of them before `* dx` / `* ds`. Measured: passing the grid gives `LeafGrid has no attribute ufl_domain`, a bare `dx` on a space-free expression gives `This integral is missing an integration domain`, and `space.domain` does not exist (`dimDomain` does).\n14. THE SPACE COUNTS ITS DOFS WITH .size (or len(space)) -- there is no space.dim and no space.dofCoordinates() (both AttributeErrors, measured; runs writing the 3-D side died on exactly those two). Coordinates come from the grid, not the space: see the mesh access below.\n15. MESH ACCESS, EXACTLY (measured): `for v in gridView.vertices` / `for e in gridView.elements` iterate; `gridView.indexSet.index(v)` numbers a vertex and `gridView.indexSet.subIndex(e, i, 2)` numbers corner i of element e; `e.geometry.corners` is a TUPLE of the corner points (`len()` counts them), `e.geometry.corner(i)` is corner i and `e.geometry.center` a point. There is no `gridView.entity(i)`, no `gridView.entitySet(...)` and no `gridView.corner(e, j)` -- each was invented by a script and each raises AttributeError. A SIMPLEX grid: `from dune.grid import cartesianDomain; from dune.alugrid import aluConformGrid; gridView = aluConformGrid(cartesianDomain([X0, Y0], [X1, Y1], [NX, NY]))` (6 x 10 -> 120 triangles, 77 vertices; `structuredGrid` makes 60 quadrilaterals). THE DOF OF VERTEX v of a P1 Lagrange space is `gridView.indexSet.index(v)`, NOT v's place in `for v in gridView.vertices`: on aluConformGrid the two orders differ (measured on this install: 1 to 3 of 121 to 6561 vertices sit at their own place), on structuredGrid they agree. A dump whose row i is the loop's i-th vertex, read by subIndex numbers, joins the cells to the wrong rows; write vertex v's coordinates and `uh.as_numpy[gridView.indexSet.index(v)]` in row `gridView.indexSet.index(v)`, and the subIndex numbers are the dump's rows (x[0] and x[1] interpolated into the space give every dof's coordinates in the same order). WHAT EACH ROUTE TO THE CELLS COSTS (measured on this install, aluConformGrid of 64 x 64 squares, 8192 triangles and 4225 vertices): every cell's corner numbers by subIndex in one pass over the elements took 0.04 s; searching every vertex's coordinates for each corner took 20 ms per triangle with abs() and 0.23 s with np.allclose, 2.8 and 32 minutes for the grid, the second long enough to outlast a command's time limit, and the search grows with the vertex count (5 ms per triangle with abs() at 1089 vertices).\n16. COEFFICIENTS GO IN AS `dune.ufl.Constant(value, name='k')`, never as a bare Python number: `0.0 * u * v * dx` (a zero reaction written as a float) folds to a domainless UFL Zero and dies with `This integral is missing an integration domain` (measured; the same fold hits a zero source).\n17. POWERS ARE `**`: `x[1]^2` is Python's XOR on a UFL expression and dies in as_tensor with `Expecting a tuple of Index objects` (measured).\n18. UFL CONDITIONS DO NOT COMBINE WITH `|` OR `&`: `lt(...) | lt(...)` dies with `unsupported operand type(s) for |: 'LT' and 'LT'` (measured). Build 0/1 indicators with `conditional(lt(abs(x[0] - X0), eps), 1, 0)`, ADD them for a union of edges, and take `1 - ind` for the complement (the outer boundary is `1 - <interface indicator>`); `ufl.Or(a, b)` / `ufl.And(a, b)` also exist. There is NO `SubDomain` in ufl (`from ufl import SubDomain` is an ImportError; scripts reach for one) and none is needed: `DirichletBC(space, value, <that 0/1 UFL indicator>)` takes the indicator directly.",
     # Every line measured by execution on this install (FEBio 4.12,
     # febio4 binary) on 2026-09-04. repr-generated literal.
-    "febio": '1. READING RESULTS BACK IS ONE DECK LINE, and a solve that is never read back is no result. Put inside <Output><logfile>:\n       <node_data data="x;y;z;ux;uy;uz" delim="," file="nodal_out.csv"/>\n   FEBio then writes one block PER TIME STEP, each headed *Step/*Time/*Data lines (measured: 51 blocks for 50 steps, header \'*Data  = x;y;z;ux;uy;uz\'); parse the LAST block for the final state and interpolate those nodal values at your probe points (scipy LinearNDInterpolator on the coordinate columns works). Runs that reached NORMAL TERMINATION and still delivered nothing all skipped this line.\n2. THE VISCOELASTIC WRAPPER FAMILY MUST MATCH THE NESTED ELASTIC\'S FAMILY (measured on FEBio 4.12): type="uncoupled viscoelastic" REFUSES a coupled child like isotropic elastic -- the error says \'Component ... needs to have property "elastic" defined\' even though <elastic> is present, because its FAMILY does not fit the slot. The coupled wrapper type="viscoelastic" accepts <elastic type="isotropic elastic"> (E, v) and runs to NORMAL TERMINATION. Uncoupled wrappers take uncoupled children (Mooney-Rivlin with k, etc.).\n3. \'negative jacobians detected\' during a solve is usually NOT the mesh: a hex8 grid whose first element has positive centroid jacobian can still invert under too-large load steps or a too-stiff/soft material pairing. Before rebuilding the mesh, halve the step (<time_steps> up, <step_size> down) and re-check the material family pairing of fact 2.\n4. FEBio prints its banner and \'N O R M A L   T E R M I N A T I O N\' letter-spaced -- grep for \'N O R M A L\', not \'NORMAL\'.',
+    "febio": ('1. READING RESULTS BACK IS ONE DECK LINE, and a solve that is never read back is no result. Put inside <Output><logfile>:\n       ' + _FEBIO_NODE_LOG_LINE + '\n   ' + _FEBIO_NODE_LOG_SAYS
+              + " FEBio writes one block PER TIME STEP and one for the start, each headed *Step/*Time/*Data lines; parse the LAST block for the final state and interpolate its nodal values at your probe points on the <Nodes> coordinates (scipy LinearNDInterpolator works). Measured on this install's FEBio 4.12: 9 blocks for 8 steps, the header '*Data  = ux;uy;uz', four numbers to a node line, and logged x;y;z equal to X + u to the 12 digits FEBio prints. Runs that reached NORMAL TERMINATION and still delivered nothing all skipped this line."
+              + '\n2. THE VISCOELASTIC WRAPPER FAMILY MUST MATCH THE NESTED ELASTIC\'S FAMILY (measured on FEBio 4.12): type="uncoupled viscoelastic" REFUSES a coupled child like isotropic elastic -- the error says \'Component ... needs to have property "elastic" defined\' even though <elastic> is present, because its FAMILY does not fit the slot. The coupled wrapper type="viscoelastic" accepts <elastic type="isotropic elastic"> (E, v) and runs to NORMAL TERMINATION. Uncoupled wrappers take uncoupled children (Mooney-Rivlin with k, etc.).\n3. \'negative jacobians detected\' during a solve is usually NOT the mesh: a hex8 grid whose first element has positive centroid jacobian can still invert under too-large load steps or a too-stiff/soft material pairing. Before rebuilding the mesh, halve the step (<time_steps> up, <step_size> down) and re-check the material family pairing of fact 2.\n4. FEBio prints its banner and \'N O R M A L   T E R M I N A T I O N\' letter-spaced -- grep for \'N O R M A L\', not \'NORMAL\'.\n5. FROM THE OUTPUT TO YOUR POINTS: <plotfile type="vtk"> in <Output> writes <name>.<step>.vtk per step with its cells, its step unpadded (as text <name>.9.vtk sorts after <name>.16.vtk: the last step is the largest number), and probe_field(source=<the last step\'s .vtk>, points, output, columns, coords) writes the field it holds at your points, read by its own cells (measured on FEBio 4.12, hexahedra). Its numbers carry 6 significant digits (VECTORS displacement float); the logfile\'s node_data carries 12, so a file of point values meant to carry more is read from node_data by the cells of your own mesh. The .xplt plot file is not readable by probe_field (it refuses it: could not be read as a mesh file); the vtk plot file is, and its POINTS are the REFERENCE coordinates, so give it points of the undeformed body (measured on FEBio 4.12).'),
     # Every line measured by execution on this install (NGSolve 6.2.2604)
     # on 2026-09-04. repr-generated literal.
-    "ngsolve": "1. NEVER EVALUATE A COMPOUND-SPACE GridFunction DIRECTLY. On a product space (H1*H1, mixed), gfu(mesh(x,y)) either raises 'CompoundFESpace does not have an evaluator for VOL!' or -- measured, worse -- silently returns 0.0 while the field is nonzero. Evaluate the component: gfu.components[i](mesh(x,y)) (measured 0.2524 at the same point where the direct call returned 0.0).\n2. FORMS DO NOT SUPPORT -= (TypeError: unsupported operand). Subtract by adding the negated term at definition: a += (-1) * u * v * dx. Same for LinearForm.\n3. grad()/Grad() WORKS ON PROXIES AND GridFunctions, NOT ON ASSEMBLED CoefficientFunctions -- 'Operator grad not overloaded for CF ngfem::VectorialCoefficientFunction' (measured). Take grad(gfu.components[i]) and assemble what you need from those, or differentiate the symbolic expression BEFORE wrapping it in CoefficientFunction.\n4. Verbosity for a captured log: ngsolve.ngsglobals.msg_level = 3, or solvers.CG(..., printrates=True); NGSolve is otherwise quiet on success.\n5. THE 2-D GEOMETRY IS BUILT WITH netgen's SplineGeometry, AND IT HAS NEITHER AddVertex NOR AddRect (AttributeError, measured). A rectangle is one call: geo.AddRectangle((X0, Y0), (X1, Y1), bcs=(<bottom>, <right>, <top>, <left>)) -- FOUR BOUNDARY NAMES OF YOUR CHOOSING, IN THAT EDGE ORDER. ds('<name>') and H1(..., dirichlet='<name>') select by exactly those names, and a ds() over a name the mesh does not carry integrates over NOTHING with no error; several names are joined with |, as one regular expression, dirichlet='<a>|<b>': joined with commas they match no boundary and hold no dof, with no error (measured: 0 of 79 dofs held, against 24 with |); mesh with Mesh(geo.GenerateMesh(maxh=h)) and read the names back with mesh.GetBoundaries(). For a shape that is not a rectangle use AddPoint/AppendPoint plus Append/AddSegment -- and note both point calls take SEPARATE coordinates, AddPoint(x, y): handing them a tuple raises TypeError: AppendPoint(): incompatible function arguments (measured). Vertex coordinates come back as np.array([vert.point for vert in mesh.vertices]) -- a vertex of its own name: v is the test function.\n6. THE DOF OF A VERTEX COMES FROM THE SPACE, NOT FROM THE VERTEX. A MeshNode carries .nr (its number) and .point (its coordinates) and NOTHING ELSE you want here -- it has no .ndof and no .index (both AttributeErrors, measured), and the space has no fes.Dofs() either. So the two calls you need are vert.point for a vertex's coordinates and fes.GetDofNrs(NodeId(VERTEX, vert.nr))[0] for its dof; WHICH vertices are yours to choose. (For H1(order=1) that dof map is the identity on this install, measured over 87 vertices, but read it with GetDofNrs rather than assuming it for a higher order.) Mesh iterators are LOWERCASE properties: mesh.vertices, mesh.faces, mesh.edges -- mesh.Faces() and mesh.Vertices() are both AttributeErrors -- and a vertex's coordinates are vert.point, not vert.x. Boundary names come back from mesh.GetBoundaries(); mesh.Boundaries('interface') is a Region and a Region is NOT ITERABLE (TypeError, measured): iterate mesh.Boundaries('interface').Elements(), or take its .Mask() BitArray. A BitArray counts its set bits with NumSet() and has no Count (AttributeError, measured).\n7. A LinearForm MUST NOT CONTAIN THE TRIAL FUNCTION. Putting u * v * dx into one stops netgen with NgException: In MakeLinearFormIntegrator: must not have TrialFunction (measured) -- every term carrying u belongs in the BilinearForm, and the LinearForm carries only v.\n8. THE VECTORS ARE BaseVector, NOT ARRAYS AND NOT FORMS. A LinearForm's vector is f.vec and a BaseVector has no .vec of its own (AttributeError, measured -- a worker wrote f_vol.vec.vec). You cannot index one with a BitArray either (TypeError: __getitem__(): incompatible function arguments): take numbers out with vec.FV().NumPy() or np.array(vec). Assign THROUGH .data, never by rebinding: `vec.data = <expression>`, with a fresh vector from vec.CreateVector(). It is lowercase: reading vec.Data is an AttributeError, and vec.Data = ... raises nothing and leaves the vector as it was (measured). Matrix-vector products read a.mat * vec, and a constrained inverse is a.mat.Inverse(<free dofs>, inverse='sparsecholesky'). All of these shapes measured on this install; what you assemble into a and f, and how you constrain the solve, are yours.\n9. `inverse` IS A KEYWORD OF Inverse, NOT AN IMPORT. The solve is a.mat.Inverse(fes.FreeDofs(), inverse='sparsecholesky'); adding `inverse` to the `from ngsolve import (...)` list raises ImportError: cannot import name 'inverse' from 'ngsolve' (measured -- a worker edited it into the served import line).\n10. A PYTHON FUNCTION IS NOT A CoefficientFunction. CoefficientFunction(f) for a def/lambda raises ValueError ('Cannot make CoefficientFunction from <function ...> of type <class 'function'>', measured), and calling a NumPy-written source on ngsolve's symbolic x, y fails or -- np.zeros_like(x) -- silently returns a 0-d object array. Sample it at the mesh vertices instead (np.array([vert.point for vert in mesh.vertices])) into a P1 GridFunction on your space (gf.vec.FV().NumPy()[vertex_dofs] = f(vx, vy)); a GridFunction IS a CoefficientFunction and integrates as gf * v * dx, v the test function (the P1 interpolant of the source, O(h^2) like the discretisation itself).",
+    "ngsolve": "1. NEVER EVALUATE A COMPOUND-SPACE GridFunction DIRECTLY. On a product space (H1*H1, mixed), gfu(mesh(x,y)) either raises 'CompoundFESpace does not have an evaluator for VOL!' or -- measured, worse -- silently returns 0.0 while the field is nonzero. Called with the point as two numbers, gfu(x, y) kills the process with SIGSEGV and no Python error (measured on VectorH1(order=2) * H1(order=1), times a NumberSpace or not, and on H1 * H1). Evaluate the component: gfu.components[i](mesh(x,y)) (measured 0.2524 at the same point where the direct call returned 0.0). The component takes arrays of points in one call, gfu.components[i](mesh(xs, ys)), one row per point: tens of thousands of points in about a tenth of a second (measured), so do not loop over the points in Python. A component is one whole factor of the product: on VectorH1(order=2) * H1(order=1), gfu.components[0] is the velocity, n points giving an (n, 2) array (column 0 its x part, column 1 its y part), and gfu.components[1] is the next factor, the pressure, (n, 1) (measured on this install, NGSolve 6.2.2604, 5000 points: (5000, 2) and (5000, 1), each value within 2e-15 of the field set). Grad(u) of the velocity's trial function and Grad(gfu.components[0]) are 2 x 2, row i the gradient of part i, so Grad(u) * w takes a w of 2 components; CoefficientFunction((gfu.components[0], gfu.components[1])) has 3, the velocity's and the pressure, and Grad(u) * it stops with NgException: Matrix dimensions don't fit: mat is 2 x 2, vec is 3 (measured; Grad(gfu.components[0]) of (xy, x - y) at (0.3, 0.6): [[0.6, 0.3], [1, -1]]).\n2. FORMS DO NOT SUPPORT -= (TypeError: unsupported operand). Subtract by adding the negated term at definition: a += (-1) * u * v * dx. Same for LinearForm.\n3. grad()/Grad() WORKS ON PROXIES AND GridFunctions, NOT ON ASSEMBLED CoefficientFunctions -- 'Operator grad not overloaded for CF ngfem::VectorialCoefficientFunction' (measured). Take grad(gfu.components[i]) and assemble what you need from those, or differentiate the symbolic expression BEFORE wrapping it in CoefficientFunction.\n4. Verbosity for a captured log: ngsolve.ngsglobals.msg_level = 3, or solvers.CG(..., printrates=True); NGSolve is otherwise quiet on success. NGSolve WRITES THESE LINES FROM C++ TO THE PROCESS'S STANDARD OUTPUT, file descriptor 1: a sys.stdout swap inside the script (contextlib.redirect_stdout too) captures none of them, only the script's own prints, and a shell redirect of the whole process captures them, `python <script> > <its log> 2>&1` (measured on this install: 'Update mesh topology' and 'assemble VOL element 32/32' passed a swap and stood in the redirected file).\n5. THE 2-D GEOMETRY IS BUILT WITH netgen's SplineGeometry, AND IT HAS NEITHER AddVertex NOR AddRect (AttributeError, measured). A rectangle is one call: geo.AddRectangle((X0, Y0), (X1, Y1), bcs=(<bottom>, <right>, <top>, <left>)) -- FOUR BOUNDARY NAMES OF YOUR CHOOSING, IN THAT EDGE ORDER. ds('<name>') and H1(..., dirichlet='<name>') select by exactly those names, and a ds() over a name the mesh does not carry integrates over NOTHING with no error; several names are joined with |, as one regular expression, dirichlet='<a>|<b>': joined with commas they match no boundary and hold no dof, with no error (measured: 0 of 79 dofs held, against 24 with |); THE MESH CALL FOLLOWS THE DECLARED CELL: triangles (an element P1, P2) are Mesh(geo.GenerateMesh(maxh=h)), which meshes the box unstructured, its triangles of about the size h in no grid, or, for a grid of squares each cut by one diagonal, MakeStructured2DMesh(quads=False, nx=<nx>, ny=<ny>, mapping=...) from ngsolve.meshes, which splits each square of an nx x ny grid into two triangles along its diagonal from upper-left to lower-right, and with flip_triangles=True along the one from lower-left to upper-right (measured on this install, NGSolve 6.2.2604, the unit square: GenerateMesh(maxh=1/n) gave 34, 138 and 608 triangles for n = 4, 8, 16, where the structured mesh has 2 n^2 = 32, 128 and 512; the diagonal of every structured square ran as stated; signal: mesh.ne is not 2 nx ny where a grid of squares cut by one diagonal is wanted, or the diagonals run the other way); quadrilaterals (Q1, Q2) are MakeStructured2DMesh(quads=True, nx=<nx>, ny=<ny>, mapping=lambda s, t: (<x0> + (<x1> - <x0>) * s, <y0> + (<y1> - <y0>) * t)) from ngsolve.meshes, over the box itself with no SplineGeometry, its edges named bottom, right, top, left, as with quads=False (mesh.ngmesh.SetBCName(<i>, '<name>') renames edge <i> of that order, then mesh = Mesh(mesh.ngmesh); measured on this install). Read the names back with mesh.GetBoundaries(). For a shape that is not a rectangle use AddPoint/AppendPoint plus Append/AddSegment -- and note both point calls take SEPARATE coordinates, AddPoint(x, y): handing them a tuple raises TypeError: AppendPoint(): incompatible function arguments (measured). Vertex coordinates come back as np.array([vert.point for vert in mesh.vertices]) -- a vertex of its own name: v is the test function.\n6. THE DOF OF A VERTEX COMES FROM THE SPACE, NOT FROM THE VERTEX. A MeshNode carries .nr (its number) and .point (its coordinates) and NOTHING ELSE you want here -- it has no .ndof and no .index (both AttributeErrors, measured), and the space has no fes.Dofs() either. So the two calls you need are vert.point for a vertex's coordinates and fes.GetDofNrs(NodeId(VERTEX, vert.nr))[0] for its dof; WHICH vertices are yours to choose. (For H1(order=1) that dof map is the identity on this install, measured over 87 vertices, but read it with GetDofNrs rather than assuming it for a higher order.) On a VectorH1 space the dofs are not interleaved per node: GetDofNrs(NodeId(VERTEX, vert.nr)) on the vector space gives the vertex's x dof and y dof, n apart, n the dofs of one component, and on the product V * Q the pressure's after them (measured on this install, VectorH1(order=2) on 4 x 4 squares of triangles: n = 81, vertex 3 -> (3, 84), on V * H1(order=1) (3, 84, 165); 2k and 2k + 1 for the 16 boundary vertices k named 32 dofs, 13 of them the boundary's). Mesh iterators are LOWERCASE properties: mesh.vertices, mesh.faces, mesh.edges -- mesh.Faces() and mesh.Vertices() are both AttributeErrors -- and a vertex's coordinates are vert.point, not vert.x. Boundary names come back from mesh.GetBoundaries(); mesh.Boundaries('interface') is a Region and a Region is NOT ITERABLE (TypeError, measured): iterate mesh.Boundaries('interface').Elements(), or take its .Mask() BitArray. A BitArray counts its set bits with NumSet() and has no Count (AttributeError, measured).\n7. A LinearForm MUST NOT CONTAIN THE TRIAL FUNCTION. Putting u * v * dx into one stops netgen with NgException: In MakeLinearFormIntegrator: must not have TrialFunction (measured) -- every term carrying u belongs in the BilinearForm, and the LinearForm carries only v.\n8. THE VECTORS ARE BaseVector, NOT ARRAYS AND NOT FORMS. A LinearForm's vector is f.vec and a BaseVector has no .vec of its own (AttributeError, measured -- a worker wrote f_vol.vec.vec). You cannot index one with a BitArray either (TypeError: __getitem__(): incompatible function arguments): take numbers out with vec.FV().NumPy() or np.array(vec). Assign THROUGH .data, never by rebinding: `vec.data = <expression>`, with a fresh vector from vec.CreateVector(), WHOSE ENTRIES ARE NOT SET: it holds what the memory held (measured: huge and non-finite values, or a freed vector's), so set it before it is read (w[:] = 0, or vec.CreateVector(copy=True) for a copy). Called on an expression of vectors, (<expression>).CreateVector() DOES NOT EVALUATE THE EXPRESSION: (a.mat * gfu.vec - f.vec).CreateVector() returns a new vector shaped like the expression's result with its entries not set; " + _NGSOLVE_EXPRESSION_VALUE + " (measured on this install, NGSolve 6.2.2604, H1(order=2) on 8 x 8 squares of triangles of the unit square, the expression a.mat * g.vec - f.vec of a Laplace form a, the load 1 and g = x(1 - x)y(1 - y): r.data = ... and BaseVector(...) both held the value, of norm 0.15358; (expression).CreateVector() held 0.0 at its first call and a freed vector's entries at the next ones, of norms 0.15307 and 0.15280, never the value; signal: a Newton or Picard loop whose stop test reads such a vector reports a residual of exactly 0, or one that barely changes from step to step, after a step or two, and returns a field that is not the solution). A free-dof update, a.mat.Inverse(<free dofs>) * r, is zero at the Dirichlet dofs, so they keep whatever the start held: start an iterate as a GridFunction, whose vector starts at zero, with its boundary values set by gfu.Set(g, BND). THE STOP TEST READS THE FREE DOFS TOO: at a Dirichlet dof the residual of the assembled form, a.mat * u - f, is the boundary reaction, which in general does not vanish at the solution, so a Newton or Picard loop of your own measures the residual's norm on the free dofs (solvers.Newton measures its own way; measured on this install: the free part at round-off while the whole vector's norm stayed of order one, and a test on the whole vector never stopped). It is lowercase: reading vec.Data is an AttributeError, and vec.Data = ... raises nothing and leaves the vector as it was (measured). Matrix-vector products read a.mat * vec, and a constrained inverse is a.mat.Inverse(<free dofs>, inverse='sparsecholesky'). All of these shapes measured on this install; what you assemble into a and f, and how you constrain the solve, are yours.\n9. `inverse` IS A KEYWORD OF Inverse, NOT AN IMPORT. The solve is a.mat.Inverse(fes.FreeDofs(), inverse='sparsecholesky'); adding `inverse` to the `from ngsolve import (...)` list raises ImportError: cannot import name 'inverse' from 'ngsolve' (measured -- a worker edited it into the served import line).\n10. A PYTHON FUNCTION IS NOT A CoefficientFunction. CoefficientFunction(f) for a def/lambda is a TypeError ('incompatible constructor arguments', measured), and calling a NumPy-written source on ngsolve's symbolic x, y fails or -- np.zeros_like(x) -- silently returns a 0-d object array. A datum's function a served contract reads from config.json (F_SRC, B_SRC) is not NumPy-written: called on ngsolve's own x, y it returns the datum's CoefficientFunction, F_SRC(x, y). Otherwise write the source as a CoefficientFunction of ngsolve's own x and y (2*x*y + sin(pi*x) with ngsolve's sin, exp, sqrt; a vector source CoefficientFunction((fx, fy))): it integrates as f * v * dx, v the test function, at the quadrature points. A P1 GridFunction sampled at the mesh vertices is the P1 interpolant of the source, O(h^2), and caps a P2 field at order 2 (measured, Poisson with P2 elements on four meshes: L2 error orders 2.03, 2.21, 1.98 with the P1 sampling, 3.27, 3.27, 2.96 with the CoefficientFunction). `from ngsolve import *` binds x, y and z to the coordinates, and an assignment, a for loop or an unpacking at module level that names x, y or z rebinds them: from there on a source written with x is that value, a constant (measured: a probe reader's `x, y, w = ...` before the source made one run's velocity zero; on this install a source integrating to 0.8333 over the unit square integrated to 0.5 after a loop that named x and y).\n11. THE ELASTICITY CALLS ARE NGSolve's OWN, NOT THE FEniCS NAMES. On a VectorH1 space the strain is Sym(grad(u)), the identity Id(2), the trace Trace(...), the contraction of two tensors of one shape InnerProduct(a, b) (all four in one plane-strain plate assembled and solved on this install, NGSolve 6.2.2604, measured); a transpose is .trans. sym_grad, Identity and trace do not exist in NGSolve: `from ngsolve import sym_grad` raises ImportError: cannot import name 'sym_grad' from 'ngsolve' (the same for Identity, trace, inner and dot, measured), and grad(u).T raises AttributeError: 'ngsolve.comp.ProxyFunction' object has no attribute 'T'. InnerProduct contracts two operands of one shape: InnerProduct(sigma, v), a matrix with a vector, stops with NgException: T_MultVecVec : dimensions don't fit (measured).\n12. A BitArray (X.FreeDofs(), V.GetDofs(region)) ITERATES TO BOOLEANS: [i for i in X.FreeDofs()] is a list of True and False, not of dof numbers (measured), and used as indices they name dofs 0 and 1 only. Index it, ba[i] for i in range(len(ba)); the free dof numbers are [i for i in range(len(ba)) if ba[i]].\n13. MANY POINTS AT ONCE: gf(mesh(xs, ys)), xs and ys two NumPy arrays of coordinates, evaluates a GridFunction (or a component of one) at every point in one call (measured: x*x + y at three points, to round-off); a Python loop of one mesh(x, y) per point is slow enough to outlast a command's time limit.",
     # deal.II facts measured by execution on the coupled elasticity
     # walk of 2026-09-07 (deal.II 9.8.0-pre, ~/dealii/build). Re-measured and
     # extended 2026-09-29 on the same Release-only build: every right call below
@@ -3273,11 +3525,11 @@ _DECIDING_FACTS = {
     # "unsubscribe" error (PreconditionSSOR<double> gives that, fact 6), and
     # FEEvaluation built like FEValues gives "no matching function" too.
     "dealii": (
-        '1. deal.II prints NOTHING by default: a run whose log must carry the code own output needs BOTH deallog.depth_console(2); AND a SolverControl ctl(max_it, tol, true, true); (log_history, log_result) -- depth_console alone prints nothing. Then the console carries DEAL:cg lines per iteration. A direct solve prints none; the served program therefore opens its console with the library\'s own line, its version and git revision from its headers through deallog (DEAL::deal.II <version>, git revision <sha>).\n'
+        '1. deal.II prints NOTHING by default: a run whose log must carry the code\'s own output needs deallog.depth_console(2); and, first in main(), the library\'s own line from its headers, as the served programs open their console: #include <deal.II/base/revision.h> and deallog << DEAL_II_PACKAGE_NAME << \' \' << DEAL_II_PACKAGE_VERSION << ", git revision " << DEAL_II_GIT_REVISION << std::endl; (it prints DEAL::deal.II <version>, git revision <sha>). SolverControl stays at deal.II\'s defaults, SolverControl ctl(max_it, tol): its logging flags add lines of their own, the third (log_history) a DEAL:cg Check line per iteration, thousands at a fine level, the fourth (log_result) two per solve (measured with both: up to 278 kB of console at the finest levels of the served programs, which bury the program\'s own lines, its dof counts and steps). A line whose words the program composes (deal.II 9.8 from DEAL_II_VERSION_MAJOR and _MINOR) is the program\'s own, whatever prefix deallog gives it. NEVER ALSO deallog.attach(std::cout) beside depth_console: both write to the console, and every line comes out twice, "DEAL:cg::DEAL:cg::Check 0" and a bare "Check 0" (measured), which is not deal.II\'s own form "DEAL:cg::Check 0": the log then carries no line the code emits.\n'
         '2. Print the DOF count yourself, on whatever line your task asks for: std::cout << "DOF count = " << dof_handler.n_dofs() << std::endl; -- nothing else emits it.\n'
-        '3. FEValues AND THE FLAGS ITS LOOP READS. FEValues<2>(mapping, fe, quadrature, flags) evaluates the shape functions on one cell after its reinit(cell), and FEFaceValues<2> does the same on one face (fact 9). What a loop may read is what the flags asked for: shape_value(i, q) needs update_values, shape_grad(i, q) (a Tensor<1, 2>) update_gradients, quadrature_point(q) update_quadrature_points, JxW(q) update_JxW_values. A finite element vector\'s values at the quadrature points of the cell last given to reinit are get_function_values(vector, values), values a std::vector<double> of n_quadrature_points entries (it needs update_values), and its gradients are get_function_gradients(vector, gradients), gradients a std::vector<Tensor<1, 2>> (it needs update_gradients). THIS deal.II IS A RELEASE BUILD AND ASSERTS NOTHING: quadrature_point(q) without update_quadrature_points (or shape_value without update_values) exits with code 139, a segfault, and no message. To make it speak, add target_compile_definitions(<name> PRIVATE DEBUG) after deal_ii_setup_target and rebuild: the same run aborts with "An error occurred in line <2396> of file <.../fe_values_base.h>" and "requires the <update_quadrature_points> flag". A get_dof_indices vector left unsized segfaults with and without DEBUG: size it fe.n_dofs_per_cell(). FEEvaluation is the matrix-free class; built like FEValues it is "no matching function for call to".\n'
-        '4. Evaluate the solution at arbitrary (off-node) points with VectorTools::point_value(dof_handler, solution, Point<2>(x, y)) -- nearest-vertex lookup is the export defect that turns a converged solve into a wrong answer.\n'
-        '5. BUILD IT WITH CMAKE, AND THESE SIX LINES ARE THE WHOLE CMakeLists (re-measured 2026-09-14 on this install: configures and builds first try, ~20 s):\n'
+        '3. FEValues AND THE FLAGS ITS LOOP READS. FEValues<2>(mapping, fe, quadrature, flags) evaluates the shape functions on one cell after its reinit(cell), and FEFaceValues<2> does the same on one face (fact 9). What a loop may read is what the flags asked for: shape_value(i, q) needs update_values, shape_grad(i, q) (a Tensor<1, 2>) update_gradients, quadrature_point(q) update_quadrature_points, JxW(q) update_JxW_values. A finite element vector\'s values at the quadrature points of the cell last given to reinit are get_function_values(vector, values), values a std::vector<double> of n_quadrature_points entries (it needs update_values), and its gradients are get_function_gradients(vector, gradients), gradients a std::vector<Tensor<1, 2>> (it needs update_gradients). THIS deal.II IS A RELEASE BUILD AND ASSERTS NOTHING: quadrature_point(q) without update_quadrature_points (or shape_value without update_values) exits with code 139, a segfault, and no message. To make it speak, add target_compile_definitions(<name> PRIVATE DEBUG) after deal_ii_setup_target and rebuild: the same run aborts with "An error occurred in line <2396> of file <.../fe_values_base.h>" and "requires the <update_quadrature_points> flag". A get_dof_indices vector left unsized segfaults with and without DEBUG: size it fe.n_dofs_per_cell(). A SEGFAULT THAT DEBUG LEAVES SILENT NAMES ITS FUNCTION UNDER gdb: gdb -batch -ex run -ex bt --args ./build/<name> <its arguments> prints the stack where the program died, frame #0 the function that faulted (measured on the temporary mapping of fact 4: FEFieldFunction<3>::get_reference_coordinates, called from main after the solve). A console redirected to a log ends at the program\'s last flush of its output, not where it died: that run\'s log ended at its dof count and held none of the lines of the solve it had made. A QGauss<2>(n) RULE HAS n POINTS IN EACH DIRECTION, n * n IN ALL (measured on this install: QGauss<2>(2), (3) and (9) hold 4, 9 and 81): a loop over its points runs to fe_values.n_quadrature_points, the size() of the rule; a loop that runs to n reads the first n of them (measured: of QGauss<2>(9) the first 9 points carry 0.041 of the measure of a cell, and a load so assembled is that part of its integral). FEEvaluation is the matrix-free class; built like FEValues it is "no matching function for call to".\n'
+        '4. Evaluate the solution at arbitrary (off-node) points with VectorTools::point_value(dof_handler, solution, Point<2>(x, y)) -- nearest-vertex lookup is the export defect that turns a converged solve into a wrong answer. That form returns one double and is a scalar field\'s: handed a vector field it returns the first component without a word in this Release build (measured: u_x of a 3-D displacement). A VECTOR FIELD AT A POINT is VectorTools::point_value(dof_handler, solution, p, values), values a Vector<double> of the field\'s components, dim of them for a displacement (measured on a linear 3-D displacement, which FE_Q(1) holds exactly, at points that are no node: every component to 9e-16). Functions::FEFieldFunction<dim>(dof_handler, solution, mapping) KEEPS A REFERENCE to the mapping it is given: built with a temporary, FEFieldFunction<dim> f(dof_handler, solution, MappingQ<dim>(1)), its first value() call ends in a segfault, exit code 139 and no message, with DEBUG too (fact 3), while a named MappingQ<dim> mapping(1), declared before it and alive while it is read, makes the same program run (measured, both).\n'
+        '5. BUILD IT WITH CMAKE, AND THESE SIX LINES ARE THE WHOLE CMakeLists (measured on this install: configures and builds first try, ~20 s):\n'
         '       cmake_minimum_required(VERSION 3.13)\n'
         '       find_package(deal.II 9.0 REQUIRED HINTS ${DEAL_II_DIR})\n'
         '       deal_ii_initialize_cached_variables()\n'
@@ -3287,11 +3539,12 @@ _DECIDING_FACTS = {
         '   then `cmake -S <dir> -B build -DDEAL_II_DIR=<the tree discover names for deal.II> -DCMAKE_BUILD_TYPE=Release && make -C build`. A COMPILE THAT READS /usr/include/deal.II IS BUILDING AGAINST THE SYSTEM PACKAGE (9.1.1 on the install this was measured on), whatever cmake printed: without HINTS, find_package ignores -DDEAL_II_DIR and says "Using the deal.II-9.1.1 installation found at /usr"; and target_link_libraries(<name> dealii::dealii) in place of deal_ii_setup_target, with no CMAKE_BUILD_TYPE, prints "Using the deal.II-9.8.0-pre build directory" and then fails in "/usr/include/deal.II/base/config.h:439: fatal error: mpi.h". static_assert(DEAL_II_VERSION_GTE(9, 5, 0), "...") after #include <deal.II/base/config.h> stops that build at its first line.\n'
         '6. READ A TENSOR WITH BRACKETS, MULTIPLY WITH vmult, AND GIVE THE SOLVERS THEIR TYPES. g[0] and K[i][j]: g(0) is "no match for call to \'(dealii::Tensor<1, 2>) (int)\'", and K = {{a, b}, {c, d}} "could not convert"; fill K[i][j] one entry at a time, or Tensor<2, 2> K(a) from const double a[2][2]. A.vmult(dst, src) multiplies a SparseMatrix: Vector has no vmult, and A * u is "no match for \'operator*\'". SolverCG takes the VECTOR type as its template argument, SolverCG<Vector<double>>, and is built from a SolverControl. PreconditionSSOR takes the MATRIX type, PreconditionSSOR<SparseMatrix<double>>, is built empty, and its initialize(matrix, relaxation) sets it up. SolverCG::solve takes (matrix, x, b, preconditioner). PreconditionSSOR<double> ends in "request for member \'unsubscribe\'" (its first error is "static assertion failed: This class can only be used if the first template argument is a class derived from \'EnableObserverPointer\'"), SolverCG<double> in "\'double\' is not a class, struct, or union type", ssor(A, 1.2) in "no matching function". The iteration count is control.last_step().\n'
         '7. AN OVERRIDE OF Function<2>::value MUST RESTATE THE DEFAULT: double value(const Point<2> &p, const unsigned int component = 0) const override. Without "= 0", f.value(p) is "no matching function for call to". A lambda becomes a Function as ScalarFunctionFromFunctionObject<2>([&](const Point<2> &p) { return ...; }). Catch with catch (std::exception &exc): ExceptionHandler "does not name a type".\n'
-        '8. MESH, BOUNDARY IDS, DOFS. GridGenerator::subdivided_hyper_rectangle(tria, std::vector<unsigned int>{nx, ny}, Point<2>(x0, y0), Point<2>(x1, y1), colorize); nx and ny as two arguments is "no matching function". colorize = true (here and in hyper_rectangle) gives id 0 on x = x0, 1 on x = x1, 2 on y = y0, 3 on y = y1; false leaves every face at 0. for (const auto &face : cell->face_iterators()) if (face->at_boundary()) with face->boundary_id(), face->set_boundary_id(id), face->center() (boundary_indicator is not a member). A dof\'s position: DoFTools::map_dofs_to_support_points(mapping, dof_handler, points), the mapping required and points a std::vector<Point<2>> of n_dofs entries; a std::map keyed by Point<2> does not compile ("no match for \'operator<\'"). cell->vertex_index(v) is a VERTEX number, not a dof (they differed on 57 of 64 cell corners measured): the dof is cell->vertex_dof_index(v, 0). fe_values.dof_indices() runs 0..dofs_per_cell-1, LOCAL numbers: the global ones are cell->get_dof_indices(indices).\n'
+        '8. MESH, BOUNDARY IDS, DOFS. GridGenerator::subdivided_hyper_rectangle(tria, std::vector<unsigned int>{nx, ny}, Point<2>(x0, y0), Point<2>(x1, y1), colorize); nx and ny as two arguments is "no matching function". A Point<dim> takes dim coordinates, Point<3>(x, y, z) in 3-D: the one-argument form is for dim = 1, and in this Release build Point<3>(L) compiles without a word and is the ORIGIN for any L (measured): a box between two such points has zero volume, CG starts at -nan and solve() returns without an exception, leaving its start (with one proper corner the box silently spans from the origin to that corner). With target_compile_definitions(<name> PRIVATE DEBUG) (fact 3) the same program stops at once: "The violated condition was: dim == 1". colorize = true (here and in hyper_rectangle) gives id 0 on x = x0, 1 on x = x1, 2 on y = y0, 3 on y = y1 (in 3-D also 4 on z = z0, 5 on z = z1); false leaves every face at 0. WITH colorize = true A CONDITION ON THE WHOLE BOUNDARY GOES ON EVERY ID, 0..3 in 2-D and 0..5 in 3-D (one interpolate_boundary_values call per id): on id 0 alone it holds the x = x0 face and leaves the others free (measured: two programs that held id 0 only, given the loop over the ids and nothing else, gave the field of a correct program to round-off; as written their fields were wrong). for (const auto &face : cell->face_iterators()) if (face->at_boundary()) with face->boundary_id(), face->set_boundary_id(id), face->center() (boundary_indicator is not a member). A dof\'s position: DoFTools::map_dofs_to_support_points(mapping, dof_handler, points), the mapping required and points a std::vector<Point<2>> of n_dofs entries; a std::map keyed by Point<2> does not compile ("no match for \'operator<\'"). cell->vertex_index(v) is a VERTEX number, not a dof (they differed on 57 of 64 cell corners measured): the dof is cell->vertex_dof_index(v, 0). fe_values.dof_indices() runs 0..dofs_per_cell-1, LOCAL numbers: the global ones are cell->get_dof_indices(indices).\n'
         '9. FACE INTEGRALS. FEFaceValues<2>(mapping, fe, face quadrature, flags), the face quadrature a QGauss<1>, takes the flags its loop reads (update_values, update_quadrature_points, update_normal_vectors, update_JxW_values): without the flags argument it is "no matching function". Its reinit takes the cell and a face number, reinit(cell, face_no), and a cell\'s face numbers are cell->face_indices(), while cell->face(face_no)->at_boundary() and ->boundary_id() say where that face is. shape_value(i, q), quadrature_point(q), normal_vector(q) and JxW(q) all take (q): quadrature_points and normal_vectors are not members, and fv[0] is "ambiguous overload for \'operator[]\'". A DoFHandler<2> is built on the triangulation and then given distribute_dofs(fe) (it has no initialize).\n'
         '10. MatrixTools::apply_boundary_values(boundary_values, matrix, solution, right_hand_side) EMPTIES THE HELD ROWS of the matrix it is given down to the diagonal (measured: 2 off-diagonal entries in a held row before, 0 after), and AffineConstraints::distribute_local_to_global does the same to constrained rows. A consistent flux recovery r = A u - b reads exactly those rows, so keep A as assembled and hand such a call a copy: a SparseMatrix<double> built on the same SparsityPattern and filled by copy_from(A). A SparseMatrix copy-constructed from A does not copy it: deal.II leaves it EMPTY, and a library call that uses it (apply_boundary_values, condense, a direct solver\'s initialize) segfaults with no message, with DEBUG on and off (DEBUG in a program turns on the checks in deal.II\'s headers, not the ones compiled into its library, measured). SparseDirectUMFPACK (lac/sparse_direct.h) is a direct solver: its initialize(matrix) factorizes, and its vmult(x, b) writes the solution of matrix x = b into x. AffineConstraints<double> (ConstraintMatrix is gone): add_line(i) then set_inhomogeneity(i, v), or add_constraint(i, {}, v); VectorTools::interpolate_boundary_values(dof_handler, id, function, constraints); close() before use; after the solve, constraints.distribute(u), which takes the solution vector: handed a SparseMatrix it compiles and fails to LINK (undefined reference to ... distribute<dealii::SparseMatrix<double> >).\n'
         '11. HEADERS THAT DO NOT EXIST in this deal.II ("No such file or directory"): deal.II/base/deallog.h (deallog is in base/logstream.h), deal.II/lac/precondition_relaxation.h (lac/precondition.h), deal.II/base/affine_constraints.h (lac/affine_constraints.h), deal.II/numerics/transpose_copy.h (none), deal.II/fe/fe_face_values.h (FEFaceValues is in fe/fe_values.h), deal.II/lac/sparse_direct_umfpack.h (lac/sparse_direct.h), deal.II/numerics/affine_constraints.h (lac/affine_constraints.h), deal.II/base/vector_tools.h and deal.II/lac/vector_tools.h (numerics/vector_tools.h), deal.II/grid/boundary_descriptor.h (none). DynamicSparsityPattern needs lac/dynamic_sparsity_pattern.h, QGauss base/quadrature_lib.h, MappingQ fe/mapping_q.h: without them, "incomplete type" or "was not declared".\n'
-        '12. A TWO-COMPONENT FIELD (a displacement) is FESystem<2> fe(FE_Q<2>(1), 2) (fe/fe_system.h). fe.n_dofs_per_cell() counts BOTH components, 8 on a degree-1 cell, and the component of local dof i is fe.system_to_component_index(i).first: a cell matrix is n_dofs_per_cell square, and an index i*2+d beyond it is written past the matrix without a word in this Release build (the heap is damaged and the run dies later, "malloc(): corrupted top size" or the like; with DEBUG on it stops at the write, "Index 8 is not in the half-open range [0,8)"). A class member FESystem is built in the constructor\'s initializer list, fe(FE_Q<2>(1), 2): left to its default constructor, or assigned afterwards, it is "use of deleted function". FEValuesExtractors::Vector disp(0) reads both components of shape function i: fe_values[disp].value(i, q) is a Tensor<1, 2>, fe_values[disp].symmetric_gradient(i, q) a SymmetricTensor<2, 2> (base/symmetric_tensor.h), fe_values[disp].divergence(i, q) a double, and scalar_product(s, e) contracts two SymmetricTensor<2, 2>; FEValues and FEFaceValues themselves have no value or gradient member ("has no member named"). A Function<2> of two components hands 2 to its base, Function<2>(2), and overrides value(p, component); interpolate_boundary_values(mapping, dof_handler, id, function, boundary_values) then holds both components, and fe.component_mask(FEValuesExtractors::Scalar(c)) as one more argument holds component c alone. A ComponentMask is ComponentMask(2, true) or that component_mask, and an entry changes through set(c, value): ComponentMask(2) is "no matching function", and mask[c] = true does not compile.'),
+        '12. A TWO-COMPONENT FIELD (a displacement) is FESystem<2> fe(FE_Q<2>(1), 2) (fe/fe_system.h). fe.n_dofs_per_cell() counts BOTH components, 8 on a degree-1 cell, and the component of local dof i is fe.system_to_component_index(i).first: a cell matrix is n_dofs_per_cell square, and an index i*2+d beyond it is written past the matrix without a word in this Release build (the heap is damaged and the run dies later, "malloc(): corrupted top size" or the like; with DEBUG on it stops at the write, "Index 8 is not in the half-open range [0,8)"). A class member FESystem is built in the constructor\'s initializer list, fe(FE_Q<2>(1), 2): left to its default constructor, or assigned afterwards, it is "use of deleted function". FEValuesExtractors::Vector disp(0) reads both components of shape function i: fe_values[disp].value(i, q) is a Tensor<1, 2>, fe_values[disp].symmetric_gradient(i, q) a SymmetricTensor<2, 2> (base/symmetric_tensor.h), fe_values[disp].divergence(i, q) a double, and scalar_product(s, e) contracts two SymmetricTensor<2, 2>; FEValues and FEFaceValues themselves have no value or gradient member ("has no member named"). A Function<2> of two components hands 2 to its base, Function<2>(2), and overrides value(p, component); interpolate_boundary_values(mapping, dof_handler, id, function, boundary_values) then holds both components, and fe.component_mask(FEValuesExtractors::Scalar(c)) as one more argument holds component c alone. A ComponentMask is ComponentMask(2, true) or that component_mask, and an entry changes through set(c, value): ComponentMask(2) is "no matching function", and mask[c] = true does not compile.\n'
+        '13. DataOut WRITES SINGLE PRECISION: its .vtu holds the point data AND the coordinates as Float32 (DataOutBase builds its patches as tables of float; measured: every value the float32 rounding of the program\'s double, at most 6e-8 of it, and 6 significant digits with plain_text), while the solution vector is double. A dump or a file of point values meant to carry more digits is written from the double vector in the program: VectorTools::point_value (fact 4), or the dof values at DoFTools::map_dofs_to_support_points (fact 8), printed with std::setprecision.'),
     # SPARTA facts measured by execution on this install (SPARTA 24 Sep 2025,
     # {SPARTA_BINARY}) on 2026-09-14, with
     # the two deck traps re-verified against the installed source. SPARTA also
@@ -3310,35 +3563,40 @@ _DECIDING_FACTS = {
     # coupled development problems put scikit-fem on one side.
     "skfem": "1. A FORM TAKES ITS BASIS POSITIONALLY. `laplace.assemble(basis)` and `asm(laplace, basis)` both work; `laplace.assemble(basis=basis)` raises TypeError: BilinearForm._assemble() missing 1 required positional argument: 'ubasis' (measured).\n"
              "2. `basis.dofs` IS AN ATTRIBUTE, NOT A METHOD -- `basis.dofs(facet_indices=...)` raises TypeError: 'Dofs' object is not callable. Select dofs with `basis.get_dofs(facets=<facet indices>)` or `basis.get_dofs(lambda x: np.isclose(x[0], 0.6))`, then `.flatten()` for the index array (or `.nodal['u']`).\n"
-             "3. `mesh.facets_satisfying(pred)` DEFAULTS TO boundaries_only=False: it returns EVERY facet whose midpoint satisfies pred, interior facets included, so an interface that runs THROUGH one mesh is selected by the plain call (measured). Pass boundaries_only=True to keep only outer-boundary facets (Mesh.with_boundaries, by contrast, defaults to boundaries_only=True).\n"
-             "4. EVALUATE AT OFF-NODE POINTS with `basis.probes(pts) @ x` -- `pts` is (dim, n_points) and `probes` returns the interpolation OPERATOR of shape (n_points, N), not values -- or `basis.interpolator(x)(pts)`. Both measured identical; nearest-vertex lookup is the export defect that turns a converged solve into a wrong answer. ON A VECTOR BASIS (ElementVector, also the velocity basis that split() returns) THE PROBED VALUES ARE BLOCKED BY COMPONENT, NOT INTERLEAVED: the operator is (dim * n_points, N), and `(basis.probes(pts) @ x).reshape(dim, n_points)` holds component c at every point in row c -- the first n_points values are u_x, the next n_points u_y. The dof vector x itself IS interleaved per node (see 12), so splitting the probed values with [0::2] and [1::2] scrambles the components without any error (measured on skfem 12.0.1 and 12.0.2: P1 and P2 triangles, P1 tetrahedra, and a split Taylor-Hood basis). `basis.interpolator(x)(pts)` returns the (dim, n_points) array directly.\n"
+             "3. `mesh.facets_satisfying(pred)` RETURNS BOUNDARY FACETS ONLY. An interface that runs THROUGH one mesh needs `mesh.facets_satisfying(pred, boundaries_only=False)`; without it the selection is silently empty and the condition is applied nowhere.\n"
+             "4. EVALUATE AT OFF-NODE POINTS with `basis.probes(pts) @ x` -- `pts` is (dim, n_points) and `probes` returns the interpolation OPERATOR, not values: of shape (n_points, N) for a scalar basis, and (dim n_points, N) for an ElementVector basis, whose product is BLOCKED by component, every point's first component and then every point's second: u_x = (P @ x)[:n_points], u_y = (P @ x)[n_points:] (the interleaving x[0::2], x[1::2] holds for the dof vector x, not for this product; measured on skfem 12.0.1 with a field P1 represents exactly, P1 and P2) -- or `basis.interpolator(x)(pts)`, of shape (n_points,) for a scalar and (dim, n_points) for a vector basis. Both measured identical; nearest-vertex lookup is the export defect that turns a converged solve into a wrong answer. basis.probes reads the field by the basis's own element, whatever the element (measured on skfem 12.0.1 for each of the 48 scalar elements of its catalogue on lines, triangles, quadrilaterals, tetrahedra and hexahedra, the non-Lagrange ones included: at the basis's own quadrature points it returns the basis's own values, to 6e-15 relative for 45 of them and within 2e-9 for three on quadrilaterals and hexahedra, where it inverts the cell's map by Newton's method to 1e-12).\n"
              "5. FOR P1 THE DOF ORDER IS THE MESH VERTEX ORDER (basis.doflocs == mesh.p, measured), so a nodal array can be indexed by vertex number.\n"
-             "6. Solve with `solve(*condense(A, b, D=dirichlet_dofs))`, or with `x=` to impose non-zero values: `solve(*condense(A, b, x=x0, D=D))`. `enforce(A, b, D=D)` returns the modified pair instead. KEEP THE STAR: `condense(A, b, x=x0, D=D)` returns FOUR items (A_I, b_I, x, I), and `solve(A_I, b_I)` returns only the REDUCED vector (measured 49 entries on an 81-dof mesh) while the full `x` stays as x0 -- all zeros if x0 was zeros, with no error. If you unpack, write it back: `x[I] = solve(A_I, b_I)`.\n"
+             "6. Solve with `solve(*condense(A, b, D=dirichlet_dofs))`, or with `x=` to impose non-zero values: `solve(*condense(A, b, x=x0, D=D))`. `enforce(A, b, D=D)` returns the modified pair instead, except on scikit-fem 12.0.1 when a row of A in D holds no stored entries (every interior row of a matrix assembled on a FacetBasis, for one): 12.0.1 then raises IndexError or silently writes wrong rows, inside D and outside it, while 12.0.2 handles it; condense is right on both. KEEP THE STAR: `condense(A, b, x=x0, D=D)` returns FOUR items (A_I, b_I, x, I), and `solve(A_I, b_I)` returns only the REDUCED vector (measured 49 entries on an 81-dof mesh) while the full `x` stays as x0 -- all zeros if x0 was zeros, with no error. If you unpack, write it back: `x[I] = solve(A_I, b_I)`. THE STOP TEST READS THE FREE DOFS: at a Dirichlet dof the residual of the assembled system, K @ u - f (or a Newton residual assembled over the whole basis), is the boundary reaction, which in general does not vanish at the solution, so a Newton or Picard loop of your own measures the residual's norm on the free dofs, r[I] with I = basis.complement_dofs(D), or on the condensed system's (measured on this install: the free part at round-off while the whole vector's norm stayed of order 0.1, and a Newton loop's whole-vector norm stalled at 0.39 while its free part fell to 5e-13). The pair enforce returns holds the Dirichlet rows itself: its own residual vanishes there (measured at round-off).\n"
              "7. Verbosity for a captured log: logging.basicConfig(level=logging.INFO) makes skfem print \"Assembling 'laplace'.\" -- TO STDERR. Redirect with 2>&1 or the run log carries none of it.\n"
-             "8. INSIDE A FORM THE COORDINATES ARE w.x[0] AND w.x[1]. There is no w.y -- AttributeError: Attribute 'y' not found in 'w' (measured; three runs died on it). `w.x` is the (dim, nelems, nqp) array of global quadrature-point coordinates, so a source written with it is evaluated where the rule needs it.\n"
+             "8. INSIDE A FORM THE COORDINATES ARE w.x[0] AND w.x[1]. There is no w.y -- AttributeError: Attribute 'y' not found in 'w' (measured; runs died on it). `w.x` is the (dim, nelems, nqp) array of global quadrature-point coordinates, so a source written with it is evaluated where the rule needs it.\n"
              "9. A RECTANGLE IS MeshTri.init_tensor(np.linspace(x0, x1, nx + 1), np.linspace(y0, y1, ny + 1)). There is no MeshTri.init_rect (AttributeError: type object 'MeshTri1' has no attribute 'init_rect', measured).\n"
              "10. Basis(mesh, element) takes NO doforder keyword (TypeError: CellBasis.__init__() got an unexpected keyword argument 'doforder'), and a FacetBasis has NO find_dofs (AttributeError) -- it has get_dofs, like every other basis.\n"
              "11. THE MESH ARRAYS ARE p (2 x n_nodes), t (3 x n_elements) and facets (2 x n_facets), with t2f and f2t joining them; there is no mesh.f (AttributeError: 'MeshTri1' object has no attribute 'f', measured). The node indices of facet k are mesh.facets[:, k] and their coordinates mesh.p[:, mesh.facets[:, k]]; whole-boundary sets are mesh.boundary_facets() and mesh.boundary_nodes().\n"
-             "12. A VECTOR BASIS SELECTS A COMPONENT BY NAME, NOT BY A component= KEYWORD. `get_dofs(..., component=0)` raises TypeError: AbstractBasis.get_dofs() got an unexpected keyword argument 'component' (measured, and a coupled run lost its budget to it twice). get_dofs returns a DofsView whose components are ONE-BASED STRINGS: d = basis.get_dofs(<facets or predicate>), then d.nodal['u^1'] and d.nodal['u^2'] are the x and y dof arrays, d.all('u^1') is the same thing, and d.all() / d.flatten() give both interleaved. There is no u^0.\n"
+             "12. A VECTOR BASIS SELECTS A COMPONENT BY NAME, NOT BY A component= KEYWORD. `get_dofs(..., component=0)` raises TypeError: AbstractBasis.get_dofs() got an unexpected keyword argument 'component' (measured, and coupled runs lose their budget to it). get_dofs returns a DofsView whose components are ONE-BASED STRINGS: d = basis.get_dofs(<facets or predicate>), then d.nodal['u^1'] and d.nodal['u^2'] are the x and y dof arrays, d.all('u^1') is the same thing, and d.all() / d.flatten() give both interleaved. There is no u^0.\n"
              "13. REFINE WITH mesh.refined(), NOT mesh.extend(). `'MeshTri1' object has no attribute 'extend'` is measured; mesh.refined() halves h once and mesh.refined(n) does it n times, each returning a NEW mesh (the meshes are immutable, so the return value is the refinement -- ignoring it leaves you on the coarse mesh).\n"
              "14. `FacetBasis(mesh, element)` WITHOUT `facets=` IS THE OUTER BOUNDARY ONLY (nelems == number of boundary facets, measured). Integrating over an interface that runs THROUGH the mesh with it gives zero weight at every interface node except where the line meets the boundary (measured: 2 of 9 nodes), so a flux recovered by dividing by those weights is silently zero. Pass the same facets you selected: `FacetBasis(mesh, element, facets=mesh.facets_satisfying(pred, boundaries_only=False))` (measured: 9 of 9).",
     "kratos": (
-        "1. `LaplacianElement2D3N` exists; `LaplacianElement2D4N` does NOT "
-        "('is not registered'). 2D is P1 TRIANGLES.\n"
+        "1. `LaplacianElement2D3N` (P1 triangles) and `LaplacianElement2D9N` (Q2 quads) "
+        "exist; `LaplacianElement2D4N` does NOT ('is not registered').\n"
         "2. CONDUCTIVITY, DENSITY, SPECIFIC_HEAT and HEAT_FLUX are read "
         "NODALLY through ConvectionDiffusionSettings, NOT from Properties. "
         "Setting conductivity only on Properties gives a singular system "
         "(measured: nodal 999 + Properties 1 -> 999). The same route works in 3-D with "
-        "LaplacianElement3D4N (measured 2026-09-14). 'ATTENTION! setting the RHS to zero!' means "
-        "the assembled right-hand side is exactly zero: Kratos skipped the solve and the field "
-        "keeps its start values. Measured: all-zero data prints it (no source on the nodes, every "
-        "held value zero); under a nonzero source, so does a hex split with flat tetrahedra (NaN "
+        "LaplacianElement3D4N (measured). 'ATTENTION! setting the RHS to zero!': the "
+        "assembled right-hand side is exactly zero, Kratos skipped the solve and the field keeps "
+        "its start values. Measured: all-zero data prints it (no source on the nodes, every held "
+        "value zero); under a nonzero source, so does a hex split with flat tetrahedra (NaN "
         "fluxes) or with mixed signs (a finite, wrong field). Test the mesh first (check_tets(mp) "
         "in the served 3-D contract), then the source: HEAT_FLUX in AddNodalSolutionStepVariable "
-        "BEFORE the mesh is built, set per node.\n"
-        "3. The reaction-carrying DOF overload is `AddDof(var, reaction, mp)`; "
-        "there is no AddDofWithReaction. Omitting the reaction and then asking "
-        "the strategy for reactions aborts in EVERY worker thread.\n"
+        "BEFORE the mesh is built, set per node. AN ELEMENT BUILT WITH CreateNewElement IS INTEGRATED "
+        "WITH ITS SIGNED AREA (OR VOLUME): a clockwise triangle, or an inverted tetrahedron, enters "
+        "with the opposite sign and nothing is raised; the orientation check runs by itself only "
+        "inside an AnalysisStage. Measured on meshes read by hand, part of whose triangles were "
+        "clockwise: LaplacianElement2D3N gave a wrong field at every level, one that did not "
+        "converge, and a field that converged with one line after the elements are created: "
+        "KM.TetrahedralMeshOrientationCheck(model_part, False).Execute() (or order each element "
+        "counter-clockwise).\n"
+        "3. " + _KRATOS_ADDDOF +
         "4. SETTING FACE_HEAT_FLUX ON NODES DOES NOTHING WITHOUT A CONDITION "
         "on those edges. The nodal value is only integrated BY a condition. "
         "This is the line, and it is the whole fix:\n"
@@ -3346,70 +3604,64 @@ _DECIDING_FACTS = {
         "           mp.CreateNewCondition(\"ThermalFace2D2N\", c + 1,\n"
         "                                 [iface[c] + 1, iface[c+1] + 1], "
         "prop)\n"
-        "   Measured on one mesh: flux on nodes with no condition gives the "
-        "zero-flux field BIT-IDENTICALLY; with the conditions the flux is "
-        "applied. FluxCondition2D2N works too. Two real "
-        "runs died here, reporting the no-flux answer with their "
-        "interface field matching to 0.000e+00, and a third quoted this very "
-        "paragraph back in its give-up note without ever adding the line.\n"
+        "   Measured on one mesh: flux on nodes, no condition: the zero-flux "
+        "field BIT-IDENTICALLY; with them, the flux applied. FluxCondition2D2N works too; a 3-node (Q2) edge takes FluxCondition2D3N [end, end, "
+        "midpoint]. Real runs died here (the no-flux answer, interface field matching to "
+        "0.000e+00); another quoted this paragraph in its give-up note without adding the line.\n"
         "4b. THE NAME GOES IN A STRING, THROUGH THE FACTORY. Elements and "
         "conditions live in a C++ registry and NONE is a Python attribute, so "
         "`SomeApplication.ThermalFace2D2N(...)` raises `has no attribute` for "
         "every name that exists. Measured on this install: "
         "LaplacianElement2D3N, ThermalFace2D2N and FluxCondition2D2N are all "
         "python-attribute=False and factory-by-name=True. That AttributeError "
-        "is never evidence a component is missing -- one run read it as \"not "
-        "available in version 10.3.0\" and went looking for a different code. "
-        "A name that genuinely is absent fails differently, with `The "
-        "Condition \"X\" is not registered!` from CreateNewCondition itself.\n"
+        "is never evidence a component is missing (one run read it as \"not "
+        "available in version 10.3.0\" and changed codes); an absent name "
+        "fails in CreateNewCondition itself: `The Condition \"X\" is not registered!`.\n"
         "5. FACE_HEAT_FLUX is the INWARD normal flux, while a task's q_n is "
         "OUTWARD -- so the number you REPORT is the negative of the one you "
         "APPLY.\n"
-        "6. The volumetric HEAT_FLUX is the NODAL value at one centroid point "
-        "(mean(f)*A/3); the exact mass matrix is 50% off.\n"
-        "7. Kratos prints from C++ streams and the output is buffered: an "
-        "in-process stdout redirect captured ZERO bytes when fd 1 was restored "
-        "without a flush. Run the solve in a SUBPROCESS if the log has to show "
-        "which code ran.\n"
+        "6. Volumetric HEAT_FLUX: LaplacianElement2D3N takes the NODAL value at one centroid point "
+        "(mean(f)*A/3; the exact mass matrix is 50% off); 2D9N, 3D8N, 3D27N the interpolated nodal "
+        "value at the full Gauss rule.\n"
+        "7. " + _KRATOS_STREAMS +
         "8. THE MODEL PART IDIOM, EXACTLY (measured): `model = KM.Model(); mp = "
         "model.CreateModelPart('thermal')`, then `mp.AddNodalSolutionStepVariable(...)`, "
         "`mp.CreateNewNode(id, x, y, 0.0)` and `mp.CreateNewElement('LaplacianElement2D3N', "
         "id, [n1, n2, n3], mp.GetProperties()[1])`. There is no `KM.MainModelPart` and no "
-        "`KM.ModelPart(...)` constructor to call yourself (`Module KratosMultiphysics has no "
-        "attribute MainModelPart` -- a trial script died there twice, before and after a repair).\n"
+        "`KM.ModelPart(...)` constructor (`Module KratosMultiphysics has no "
+        "attribute MainModelPart`: scripts die there, before and after a repair).\n"
         "9. THE SOLVE STACK LIVES IN THE CORE NAMESPACE, EXACTLY (measured): "
         "`KM.VariableUtils().AddDof(KM.TEMPERATURE, KM.REACTION_FLUX, mp)` (there is no `KM.AddDof`); "
         "`scheme = KM.ResidualBasedIncrementalUpdateStaticScheme()`; "
         "`builder = KM.ResidualBasedBlockBuilderAndSolver(KM.SkylineLUFactorizationSolver())`; "
         "`strategy = KM.ResidualBasedLinearStrategy(mp, scheme, builder, True, False, False, False)`; "
         "`strategy.Initialize(); strategy.Solve()`. None of these is in StructuralMechanicsApplication "
-        "(`cannot import name ResidualBasedLinearStrategy from ...StructuralMechanicsApplication` -- a "
-        "trial script died there; its repair died on `KM.AddDof`).\n"
+        "(`cannot import name ResidualBasedLinearStrategy from ...StructuralMechanicsApplication`: a script died there, and its repair on `KM.AddDof`).\n"
         "10. DIRICHLET VALUES ARE NODAL, NOT A CONDITION (measured): "
         "`n.SetSolutionStepValue(KM.TEMPERATURE, value); n.Fix(KM.TEMPERATURE)` on every outer-boundary "
-        "node; there is no Dirichlet condition to create (`The Condition \"ThermalDirichlet2D2N\" is not "
-        "registered!` -- a trial repair died there). Conditions are for FLUXES (ThermalFace2D2N / "
-        "FluxCondition2D2N on the interface edges, fact 4) and for nothing else here.\n"
-        "11. THE MODEL SETUP ORDER, EXACTLY (measured on the tested program): `mp.ProcessInfo[KM.DOMAIN_SIZE] = 2`; "
+        "node; there is no Dirichlet condition to create (`The Condition \"ThermalDirichlet2D2N\" is not registered!` -- a repair died there). Conditions are for FLUXES (ThermalFace2D2N / "
+        "FluxCondition2D2N / 2D3N on the interface edges, fact 4) and nothing else here.\n"
+        "11. THE MODEL SETUP ORDER, EXACTLY (measured): `mp.ProcessInfo[KM.DOMAIN_SIZE] = 2`; "
         "`settings = KM.ConvectionDiffusionSettings()` with `SetUnknownVariable(KM.TEMPERATURE)`, "
         "`SetDiffusionVariable(KM.CONDUCTIVITY)`, `SetVolumeSourceVariable(KM.HEAT_FLUX)`, "
         "`SetSurfaceSourceVariable(KM.FACE_HEAT_FLUX)` and `mp.ProcessInfo.SetValue(KM.CONVECTION_DIFFUSION_SETTINGS, settings)`; "
         "then `mp.AddNodalSolutionStepVariable(v)` for EACH of TEMPERATURE, CONDUCTIVITY, HEAT_FLUX, FACE_HEAT_FLUX, "
         "REACTION_FLUX BEFORE the first `CreateNewNode` (a node created earlier cannot hold them: `This container only "
-        "can store the variables specified in its variables list ... CONDUCTIVITY` -- a trial repair died there); "
+        "can store the variables specified in its variables list ... CONDUCTIVITY` -- a repair died there); "
         "`mp.SetBufferSize(1)`; `props = mp.CreateNewProperties(1)`. The application is loaded by "
         "`import KratosMultiphysics.ConvectionDiffusionApplication` and referenced only through that module path -- "
         "a bare `ConvectionDiffusionApplication` is a NameError (measured). A variable list WITHOUT "
-        "CONDUCTIVITY does not fail at setup: the solve SEGFAULTS with no message (exit 139, measured on a "
-        "trial repair that listed the other four). `Properties` has no `AddProperty`/`Value`; nodal values "
+        "CONDUCTIVITY passes setup and the solve SEGFAULTS with no message (exit 139, measured: a repair listing the other four). `Properties` has no `AddProperty`/`Value`; nodal values "
         "carry the material (fact 2)."
         # Fact 12 measured 2026-09-11 on a coupled run (Kratos 10.x, ConvectionDiffusionApplication).
         "\n12. THE FLUX CONDITION READS ITS LOAD FROM THE NODES. `FluxCondition2D2N` integrates the NODAL "
         "value of the surface-source variable (FACE_HEAT_FLUX): `mp.CreateNewCondition('FluxCondition2D2N', "
         "id, [n1, n2], props)` WITHOUT `n.SetSolutionStepValue(KM.FACE_HEAT_FLUX, q)` on both of its nodes "
-        "assembles exactly zero and the run exits 0 (measured: a Neumann side built that way exported the "
-        "no-load answer at every iteration and couple() reported it UNRESPONSIVE; the served Neumann contract "
-        "sets the nodal value first). The condition takes no flux property of its own."),
+        "assembles exactly zero and the run exits 0 (measured: a Neumann side built so exported the no-load "
+        "answer at every iteration, couple() reported it UNRESPONSIVE; the served Neumann contract "
+        "sets the nodal value first). The condition takes no flux property of its own.\n"
+        "13. " + _KRATOS_TO_POINTS +
+        "14. " + _KRATOS_GMSH),
 }
 _DECIDING_FACTS["dune-fem"] = _DECIDING_FACTS["dune"]
 _DECIDING_FACTS["dunefem"] = _DECIDING_FACTS["dune"]
@@ -3420,6 +3672,97 @@ _DECIDING_FACTS["scikit-fem"] = _DECIDING_FACTS["skfem"]
 _DECIDING_FACTS["scikitfem"] = _DECIDING_FACTS["skfem"]
 _DECIDING_FACTS["deal.ii"] = _DECIDING_FACTS["dealii"]
 _DECIDING_FACTS["4c"] = _DECIDING_FACTS["fourc"]
+
+# A CODE WHOSE FACTS DIFFER BY PHYSICS keeps them per family of physics here, keyed (code, family), and a reply for a
+# physics of that family serves them in place of the code's own block (_code_facts; _facts_family names the family by
+# one rule for every code; every other physics, and a coupled side, keeps the code's block). Kratos's own block is its
+# convection-diffusion route (LaplacianElement, ConvectionDiffusionSettings, FACE_HEAT_FLUX), and a linear elasticity
+# reply that served it held no fact of the StructuralMechanics route: a script that put its body force on the nodes as
+# POINT_LOAD with no condition solved u = 0 ("ATTENTION! setting the RHS to zero!"), and a script that put it as
+# VOLUME_ACCELERATION with DENSITY solved it and was read as zero from the first rows of its field file, all of them on
+# held faces. Each fact below was run on this install with the interpreter the Kratos backend names (Kratos 10.3.0), on
+# a rectangle of SmallDisplacementElement2D4N (plane strain) and a box of SmallDisplacementElement3D8N held on their
+# whole boundary, each field compared with an independent numpy assembly of the same system (2-point Gauss rule per
+# direction, exact for these products on box cells).
+_FACTS_BY_FAMILY = {
+    ("kratos", "structure"): (
+        "1. A BODY FORCE IS THE NODAL VOLUME_ACCELERATION TIMES THE DENSITY ON THE PROPERTIES. KM.VOLUME_ACCELERATION "
+        "goes in AddNodalSolutionStepVariable before the first CreateNewNode, each node takes "
+        "n.SetSolutionStepValue(KM.VOLUME_ACCELERATION, KM.Vector([gx, gy, gz])) with g = f / rho, and the Properties "
+        "take prop.SetValue(KM.DENSITY, rho): SmallDisplacementElement2D4N and 3D8N integrate rho times the "
+        "interpolated nodal g at their Gauss points, with no condition. Measured on a rectangle and a box held on their "
+        "whole boundary: the field equals an independent assembly of that load to 1.1e-15 of its largest value in 2-D "
+        "(plane strain) and 9.2e-16 in 3-D; DENSITY 2.5 with g = f / 2.5 gives the same field as DENSITY 1 with g = f; "
+        "with no DENSITY on the Properties the load is zero, and the run exits 0 after '[WARNING] "
+        "ResidualBasedBlockBuilderAndSolver: ATTENTION! setting the RHS to zero!' with u = 0.\n"
+        "2. A NODAL POINT_LOAD ENTERS THE RIGHT-HAND SIDE ONLY THROUGH A CONDITION ON ITS NODE: "
+        "mp.CreateNewCondition('PointLoadCondition2D1N', id, [node_id], prop) for each loaded node "
+        "(PointLoadCondition3D1N in 3-D), SMA.POINT_LOAD in AddNodalSolutionStepVariable before the nodes. Without the "
+        "condition the value stays on the node: measured in 2-D and 3-D, set by SetSolutionStepValue or by "
+        "assign_vector_variable_process, the run exits 0 after 'ATTENTION! setting the RHS to zero!' with u = 0. With "
+        "one condition per loaded node the nodal values are the right-hand side (the field equals an independent "
+        "K u = P to 1.1e-15 in 2-D and 4.6e-16 in 3-D). A body force is fact 1's load: nodal point loads built from it "
+        "(each cell's centre value times its measure, shared among its corners) are another discrete load, 3.8e-3 of "
+        "the largest displacement apart from fact 1's field on the 3-D box.\n"
+        "3. LOOK AT THE SOLVED FIELD BY ITS LARGEST VALUE, NOT BY THE FIRST ROWS OF A FILE. A held node keeps its held "
+        "value exactly, and a file written in node order begins with the nodes of the first faces the grid builds. "
+        "Measured on a 3-D box held on all six faces, its nodes made y outermost, then x, then z: the first 21 of 64 "
+        "rows were held nodes, exactly zero, while the solve had its load (max|u| = 5.9e-5). Print in the run that "
+        "solved max(abs(c) for n in mp.Nodes for c in n.GetSolutionStepValue(KM.DISPLACEMENT)): zero there is a load "
+        "that did not arrive (facts 1 and 2); read a nonzero field on the rows of nodes that are not held.\n"
+        "4. " + _KRATOS_ADDDOF +
+        "5. THE NAME GOES IN A STRING, THROUGH THE FACTORY. Elements and conditions live in a C++ registry and NONE is "
+        "a Python attribute, so `SMA.PointLoadCondition2D1N(...)` raises `module "
+        "'KratosMultiphysics.StructuralMechanicsApplication' has no attribute 'PointLoadCondition2D1N'` for a name that "
+        "exists. Measured on this install: SmallDisplacementElement2D4N, SmallDisplacementElement3D8N, "
+        "PointLoadCondition2D1N, PointLoadCondition3D1N, LineLoadCondition2D2N and SurfaceLoadCondition3D4N are all "
+        "python-attribute=False and factory-by-name=True (mp.CreateNewElement / mp.CreateNewCondition with the name in "
+        "a string). That AttributeError is never evidence a component is missing; an absent name fails in "
+        "CreateNewCondition itself: `The Condition \"PointLoadCondition3D\" is not registered!`.\n"
+        "6. " + _KRATOS_STREAMS +
+        "7. THE SOLVE STACK LIVES IN THE CORE NAMESPACE, EXACTLY (measured on a box of SmallDisplacementElement3D8N "
+        "under its weight, the held face's reactions summing to it): "
+        "`KM.VariableUtils().AddDof(KM.DISPLACEMENT_X, KM.REACTION_X, mp)` for each component (there is no "
+        "`KM.AddDof`); `scheme = KM.ResidualBasedIncrementalUpdateStaticScheme()`; "
+        "`builder = KM.ResidualBasedBlockBuilderAndSolver(KM.SkylineLUFactorizationSolver())`; "
+        "`strategy = KM.ResidualBasedLinearStrategy(mp, scheme, builder, True, False, False, False)`; "
+        "`strategy.Initialize(); strategy.Solve()`. None of these is in StructuralMechanicsApplication "
+        "(`cannot import name 'ResidualBasedLinearStrategy' from 'KratosMultiphysics.StructuralMechanicsApplication'`).\n"
+        "8. " + _KRATOS_TO_POINTS +
+        "9. " + _KRATOS_GMSH),
+}
+# THE FAMILY OF A PHYSICS (_FACTS_BY_FAMILY): "structure" where the physics names a deforming solid and no other medium
+# (linear_elasticity, structural_dynamics, plasticity, contact, cable_net, constitutive_laws, ...), "" otherwise: heat,
+# Poisson, a fluid, particles, a thermo-mechanical pair, a coupled side's label ("coupled side", "fluid-structure side").
+_STRUCTURE_WORDS = re.compile(r"elastic|plastic|(?<![a-z])struct|(?<![a-z])solids?(?![a-z])|beam|shell|truss|membrane|"
+                              r"cable|contact|constitutive")
+_OTHER_MEDIUM = re.compile(r"fluid|fsi|therm|heat|temperat|poro|(?<![a-z])dem(?![a-z])|mpm|particle|scalar|diffus|"
+                           r"poisson|flow")
+
+
+def _facts_family(physics: str) -> str:
+    """The family of `physics` whose facts a code may hold apart from its own block ('' for none)."""
+    p = (physics or "").strip().lower()
+    return "structure" if _STRUCTURE_WORDS.search(p) and not _OTHER_MEDIUM.search(p) else ""
+
+
+def _facts_code(solver: str) -> str:
+    """The code's name its facts are kept under (an alias, 4c or dune-fem, names its code); '' for a code with none."""
+    key = (solver or "").strip().lower()
+    facts = _DECIDING_FACTS.get(key)
+    if not facts:
+        return ""
+    return next((k for k, v in _DECIDING_FACTS.items() if v is facts), key)
+
+
+def _code_facts(solver: str, physics: str = "") -> str:
+    """The facts a reply for `physics` on `solver` serves: the code's facts of the physics' family where it holds such
+    (_FACTS_BY_FAMILY), else the code's own block; '' for a code with none."""
+    code = _facts_code(solver)
+    if not code:
+        return ""
+    return _FACTS_BY_FAMILY.get((code, _facts_family(physics))) or _DECIDING_FACTS[code]
+
 
 # THE FACTS A FLUID-STRUCTURE SIDE NEEDS, served by the fluid-structure door (physics='fsi') after the
 # code's own. Measured on a fluid-structure round: every FEniCSx fluid side spent 14-22 minutes in
@@ -3513,8 +3856,9 @@ _DECIDING_UNIVERSAL = (
     "* GATE BEFORE YOU HAND IN, at EVERY level: the solver REPORTED convergence "
     "(not merely that nothing raised), peak|u| > 0, and your load is not "
     "constant. Then compute log2(|L1-L2|/|L2-L3|) yourself.\n"
-    "* ON A COUPLED SIDE, the consistent outward flux is "
-    "q = -(K u - b_volume)/h with h the node's tributary length. The FACE "
+    "* ON A COUPLED SIDE, the consistent outward flux is the density q with "
+    "M q = -(K u - b_volume) on your interface cells (the rows an outer Dirichlet "
+    "condition also holds dropped). The FACE "
     "load must NOT go into that residual -- include it and the reported flux "
     "comes out identically zero.")
 
@@ -3525,11 +3869,14 @@ _DECIDING_UNIVERSAL = (
 _NO_FEM_RULES = frozenset({"sparta"})
 
 
-def _deciding_block(solver: str, physics: str, fsi: bool = False) -> str:
+def _deciding_block(solver: str, physics: str, fsi: bool = False, of: str | None = None) -> str:
     """The lead block: what decides this run, before the corpus. `fsi`: a fluid-structure side, which
-    gets the code's fluid-structure facts after its own (inside the block, so no cap cuts them)."""
+    gets the code's fluid-structure facts after its own (inside the block, so no cap cuts them). The facts are those of
+    the physics `of` names (`physics` where `of` is None; a coupled side's door names its block by the side and passes
+    the side's physics here): _code_facts, the code's facts of that physics' family where the code holds such, else the
+    code's own block."""
     key = (solver or "").strip().lower()
-    facts = _DECIDING_FACTS.get(key, "") + (_FSI_FACTS.get(key, "") if fsi else "")
+    facts = _code_facts(key, physics if of is None else of) + (_FSI_FACTS.get(key, "") if fsi else "")
     universal = "" if key in _NO_FEM_RULES else _DECIDING_UNIVERSAL
     if not facts and not universal:
         return ""
@@ -3538,6 +3885,119 @@ def _deciding_block(solver: str, physics: str, fsi: bool = False) -> str:
             f"execution)\n\n")
     body = "\n\n".join(x for x in (facts, universal) if x)
     return head + body + "\n\n" + "-" * 70 + "\n\n"
+
+
+def _facts_mark(solver: str, physics: str = "") -> str:
+    """The session set's key of a code's deciding facts (_FILL_FACTS_SERVED): one per code, its aliases (dune-fem,
+    4c, ...) one code, and one per family of physics whose facts the code holds apart (_FACTS_BY_FAMILY: 'code:kratos'
+    and 'code:kratos/structure'), so the facts of one physics served do not stand for another's; '' for a code with
+    none."""
+    code = _facts_code(solver)
+    if not code:
+        return ""
+    fam = _facts_family(physics)
+    return "code:" + code + (f"/{fam}" if (code, fam) in _FACTS_BY_FAMILY else "")
+
+
+# A SIGNAL FINDS THE CODE'S FACTS TOO. The facts of a code stand in its deciding block, which heads the session's first
+# reply that names the code (_code_facts_once), and its own point evaluation in item 4 of a side's hand-in list
+# (_OWN_POINT_EVALUATION); neither stood in the pitfalls a signal searches, so a lookup by an error text later in the
+# session found nothing where the fact that explains it had been served once. The search now reads them where they
+# stand, in one copy: each numbered fact of the block, where the session has had the block (else the block heads this
+# reply and holds them), and the code's own point evaluation. Their groups are the code's, so a physics filter keeps them
+# (pitfall_index.FACTS_GROUPS).
+def _facts_for_a_signal(solver: str, physics: str = "") -> dict:
+    """{group: [entries]} of the code's facts a signal lookup searches beside its pitfalls: the numbered facts of the
+    code's deciding block for `physics` once this session has had that block, and the code's own point evaluation
+    (item 4); {} for a code with neither."""
+    from core.pitfall_index import FACTS_GROUPS
+    out = {}
+    mark = _facts_mark(solver, physics)
+    if mark and mark in _FILL_FACTS_SERVED:
+        facts = [p.strip() for p in re.split(r"\n(?=\d{1,2}\. )", "\n" + _code_facts(solver, physics)) if p.strip()]
+        if facts:
+            out[FACTS_GROUPS[0]] = facts
+    own = _OWN_POINT_EVALUATION.get((solver or "").strip().lower())
+    if own:
+        out[FACTS_GROUPS[1]] = [own[0].upper() + own[1:] + "."]
+    return out
+
+
+def _code_facts_once(reply, solver: str, physics: str):
+    """THE DECIDING FACTS REACH EVERY FIRST CONTACT WITH A CODE (D13, development round 3, 18 Nov 2026): the first
+    reply of knowledge (any topic) or examples that names a code in this session carries the code's deciding block (in
+    front, or after a reply's opening JSON value), as prepare_simulation, write_participant_contract, fill_hole and knowledge(topic='coupling') carry it; once
+    per session and code, by the session set fill_hole keeps (_FILL_FACTS_SERVED, a 'code:<name>' entry beside its
+    files), so a reply that carries it already, or a later one, adds nothing. Measured until then: three runs of a
+    Kratos type entered by knowledge's overview and input_guide branches and by examples and never received the facts
+    that decided them (the supplied meshes' mixed orientation, the gmsh 2.2 element line); one lost its whole result to
+    the orientation. A reply with no room for the block beside it within the reply limit stays whole, and the next reply
+    that has room carries it."""
+    mark = _facts_mark(solver, physics)
+    if not mark or not isinstance(reply, str):
+        return reply
+    # a reply that carries the block already (whole, or cut with its note, as the 4C first coupling reply cuts it); of
+    # a code whose facts differ by physics, the block of this physics' facts
+    carried = f"# WHAT DECIDES THIS RUN \u2014 {solver}" in reply
+    if carried and any(k[0] == _facts_code(solver) for k in _FACTS_BY_FAMILY):
+        carried = _code_facts(solver, physics)[:200] in reply
+    if mark in _FILL_FACTS_SERVED or carried:
+        _FILL_FACTS_SERVED.add(mark)
+        return reply
+    block = _deciding_block(solver, physics)
+    if not block or len(reply) + len(block) + 2 > _KNOWLEDGE_REPLY_LIMIT:
+        # NO ROOM: the reply stays whole, and the next reply that names the code and has room carries the facts (a
+        # full physics record of a large code fills the limit; the reply that leaves out part of the corpus for them
+        # would lose served text, the reply that exceeds the limit its budget)
+        return reply
+    _FILL_FACTS_SERVED.add(mark)
+    # A REPLY THAT OPENS WITH A JSON VALUE KEEPS IT FIRST (its callers parse the head: the physics record, the hardware
+    # table): the block follows that value
+    s = reply.lstrip()
+    if s.startswith(("{", "[")):
+        try:
+            end = json.JSONDecoder().raw_decode(reply, len(reply) - len(s))[1]
+            return reply[:end] + "\n\n" + block + reply[end:].lstrip("\n")
+        except ValueError:
+            pass
+    return block + reply
+
+
+# THE PHYSICS REPLY IS THE DECK GRAMMAR'S ROUTE (FEBio: the physics reply carries FEBIO_DECK_GRAMMAR). A deciding fact
+# the deck's own lines need stands in the deciding block, which heads only the session's first reply that names the code
+# (_code_facts_once); a physics reply read after that carried the grammar without it. Such a reply carries the fact
+# beside the grammar, after its opening JSON value as the block would stand; a reply that carries the block (where the
+# fact's sentence stands already) adds nothing, so the fact stands once in every reply. FEBio's node log line (its node
+# id first, the coordinates from the deck's <Nodes>) stood in the grammar until it went to the deciding block alone;
+# measured on recorded runs' read-back: parsers that read the node id as a coordinate, dumps and probes keyed by the
+# logged, deformed x;y;z.
+_GRAMMAR_FACTS = {"febio": ("backends.febio.deck_grammar", "FEBIO_NODE_LOG", "FEBIO_NODE_LOG_SAYS",
+                            "THE FEBio DECK GRAMMAR")}
+
+
+def _grammar_facts(reply, solver: str):
+    """`reply` with the code's grammar facts after its opening JSON value (else in front), where it carries the code's
+    deck grammar, does not hold the facts' sentence already and has room within the reply limit; `reply` unchanged
+    otherwise."""
+    where = _GRAMMAR_FACTS.get((solver or "").strip().lower())
+    if not where or not isinstance(reply, str):
+        return reply
+    try:
+        mod = __import__(where[0], fromlist=[where[1], where[2]])
+        text, says = getattr(mod, where[1], ""), getattr(mod, where[2], "")
+    except Exception:                                   # noqa: BLE001
+        return reply
+    if (not text or not says or where[3] not in reply or says in reply
+            or len(reply) + len(text) + 4 > _KNOWLEDGE_REPLY_LIMIT):
+        return reply
+    s = reply.lstrip()
+    if s.startswith(("{", "[")):
+        try:
+            end = json.JSONDecoder().raw_decode(reply, len(reply) - len(s))[1]
+            return reply[:end] + "\n\n" + text + "\n\n" + reply[end:].lstrip("\n")
+        except ValueError:
+            pass
+    return text + "\n\n" + reply
 
 
 # EVERY KNOWLEDGE REPLY IS BOUNDED. Measured on coupled recorded runs
@@ -3549,7 +4009,7 @@ def _deciding_block(solver: str, physics: str, fsi: bool = False) -> str:
 # (its chunks are bounded by construction and must arrive whole).
 _KNOWLEDGE_REPLY_LIMIT = 48_000
 _WORD_BOUND_CHARS = 6_000 * 6
-_SIX_THOUSAND_CLAUSE = (" -- beyond roughly 6,000 words of instruction, measured, "
+_SIX_THOUSAND_CLAUSE = (" -- beyond a certain length of instruction, measured, "
                         "models stop following instructions altogether")
 
 
@@ -3623,6 +4083,121 @@ def _probe_recipe_span(text: str) -> tuple:
     return (i, len(text) if j < 0 else j)
 
 
+def _section(payload: str, head_pattern: str) -> str:
+    """One '## ' section of a coupling payload (heading included), '' when absent."""
+    m = re.search(head_pattern, payload or "", re.M)
+    if not m:
+        return ""
+    nxt = re.search(r"^## ", payload[m.end():], re.M)
+    return payload[m.start():m.end() + (nxt.start() if nxt else len(payload) - m.end())].rstrip() + "\n"
+
+
+def _worker_pack(key: str, word: str, text: str, companions: list) -> dict:
+    """What the worker who fills a contract needs beside the file, in the writer's own reply (the
+    instruction part -- the map, the traps, the words about the variant -- stays inside the knowledge
+    reply's budget; the facts and a deck grammar are reference and ride outside it, as they do there):
+    each hole mapped (its lines, its contract in words, the names it must leave set), the code's
+    measured facts, its traps, the words about this variant, and the deck grammar of a code run
+    from a deck. Measured on one model's coupled runs: its workers read each contract twice
+    (25-47k characters a time) and fetched the knowledge reply again for the traps; with the map
+    a worker needs neither a separate knowledge call nor a full read of the file."""
+    from .contract_integrity import hole_map
+    pack: dict = {}
+    try:
+        pack["holes"] = hole_map(text)
+        for _nm, _tx in companions:
+            if _nm.endswith(".cc"):
+                pack["program_holes"] = {"file": _nm, "holes": hole_map(_tx, cc=True)}
+    except Exception:                                          # noqa: BLE001
+        pass
+    try:
+        from .coupling_knowledge import _RECAP
+        pack["the_contract_in_words"] = _RECAP.strip() + "\n"   # the knowledge reply's recap, which it no longer carries
+    except Exception:                                          # noqa: BLE001
+        pass
+    try:
+        _facts = _deciding_block(key, "coupled side", fsi=word.startswith("fsi"), of=word)
+    except Exception:                                          # noqa: BLE001
+        _facts = ""
+    if _facts:
+        pack["facts"] = _facts
+        _FILL_FACTS_SERVED.add(_facts_mark(key, word))       # served to this session (D13)
+    try:
+        payload = _capture_knowledge_fn("get_coupling_knowledge", key, "")
+    except Exception:                                          # noqa: BLE001
+        payload = ""
+    if isinstance(payload, str):
+        traps = _section(payload, r"^## [^\n]*-specific traps[^\n]*$")
+        if traps:
+            # the 4C traps repeat the deck grammar: its prose is pack["deck_grammar"], its skeletons are files
+            from .coupling_knowledge import files_not_code as _fnc
+            pack["traps"] = _fnc(traps)
+        heading = {"elastic": r"^## VECTOR \(ELASTICITY\) VARIANT[^\n]*$",
+                   "thermoelastic": r"^## THERMO-ELASTIC VARIANT[^\n]*$",
+                   "transient": r"^## THE TRANSIENT PARTICIPANT[^\n]*$",
+                   "3d": r"^## THE 3-D PARTICIPANT[^\n]*$",
+                   "neumann": r"^## THE NEUMANN-SIDE PARTICIPANT[^\n]*$"}.get(word or "")
+        if heading:
+            words = re.sub(r"```.*?```", "", _section(payload, heading), flags=re.S).strip()
+            if words:
+                pack["about_this_variant"] = words
+    try:
+        from .contract_integrity import edit_values_to_set as _evs
+        _vals = _evs(text)
+    except Exception:                                          # noqa: BLE001
+        _vals = []
+    if _vals:
+        pack["edit_values_to_set"] = ("Set these in the file's EDIT THIS BLOCK region before its first run -- "
+                                      "the script stops while one is None: "
+                                      + "; ".join(f"{n} ({w})" if w else n for n, w in _vals))
+    where = _DECK_DRIVEN.get(key)
+    if where:
+        try:
+            mod = __import__(where[0], fromlist=[where[1]])
+            grammar = getattr(mod, where[1], "")
+            if isinstance(grammar, str) and grammar.strip():
+                pack["deck_grammar"] = grammar
+        except Exception:                                      # noqa: BLE001
+            pass
+    return pack
+
+
+def _parts_door_line(topic: str, solver: str, signal: str) -> str:
+    """The one line, at the end of a code's coupling text (only the core rules follow it), that names
+    the parts door.
+
+    It led every such reply as a paragraph ("If your client truncates long replies: fetch this
+    contract in parts"). Measured: one model of three used it, and once re-typed a whole contract
+    from its parts (339 s) that write_participant_contract puts on disk in one call."""
+    if (topic or "").strip().lower() != "coupling" or not (solver or "").strip() \
+            or (signal or "").strip().lower().startswith("participant"):
+        return ""
+    try:
+        from .coupling_knowledge import resolve_participant
+        if resolve_participant(solver, "")[0] is None:
+            return ""
+    except Exception:                                          # noqa: BLE001
+        return ""
+    key = solver.strip().lower()
+    # THE CONTRACT IS A FILE (decision D4): no reply prints it, so the line names the writer first; the parts stay
+    # for a client that cannot read the file it writes.
+    return (f"\nThe contract is a file: write_participant_contract writes it whole in one call. A client that "
+            f"cannot read files gets it in parts: knowledge(topic='coupling', solver='{key}', "
+            f"signal='participant:part1') (another role: signal='participant:neumann:part1').\n")
+
+
+def _facts_cut(facts: str, room: int, solver: str):
+    """THE CODE'S FACTS CUT TO `room` CHARACTERS WITH THE NOTE THAT THEY CONTINUE, or None where no cut fits: the one
+    rule of a session's first coupling reply that does not fit its cap (part B whole, the facts that close the reply
+    cut at a line, _cap_cut, with the note saying where the rest continues; the next reply for the code leads with
+    them). _cap_knowledge_reply applies it where the facts follow part B in the capped text, and the 4C reply where
+    they follow the deck pointer, outside it (knowledge)."""
+    note = (f"\n[THIS CODE'S FACTS CONTINUE in the next reply: the rest of them did not fit beside the "
+            f"whole must-read above; knowledge(topic='coupling', solver='{solver}') returns them whole.]\n")
+    cut = _cap_cut(facts, room - len(note), 0)
+    return facts[:cut + 1] + note if cut > 0 else None
+
+
 def _cap_knowledge_reply(out: str, topic: str = "", solver: str = "",
                          physics: str = "", signal: str = "",
                          limit: int | None = None) -> str:
@@ -3651,6 +4226,18 @@ def _cap_knowledge_reply(out: str, topic: str = "", solver: str = "",
         limit = _end
         if len(out) <= limit:
             return out
+    # A SESSION'S FIRST COUPLING REPLY KEEPS ITS PART B WHOLE (the must-read's second half, which ends with the rule
+    # that decides whether a converged coupled run counts), and the code's facts, which close that reply, fill what
+    # remains of the cap: the facts are cut, at a line, with a note saying where the rest continues (the next reply
+    # for the code leads with them). One rule for every code; a reply within the cap is untouched.
+    if (topic or "").strip().lower() == "coupling" and solver:
+        _lb = out.find(_COUPLING_LEAD_B)
+        _f0, _f1 = _deciding_block_span(out, solver)
+        if _lb >= 0 and _f0 >= _lb + len(_COUPLING_LEAD_B) and _f0 < limit:
+            facts, after = out[_f0:_f1], out[_f1:]
+            kept = _facts_cut(facts, limit - _f0 - len(after), solver)
+            if kept is not None:
+                return out[:_f0] + kept + after
     _pa, _pb = _probe_recipe_span(out)
     if _pa >= 0 and (_pb - _pa) < limit // 2:
         recipe = out[_pa:_pb]
@@ -3680,8 +4267,7 @@ def _cap_knowledge_reply(out: str, topic: str = "", solver: str = "",
                                     signal, limit=limit - len(facts))
         return rest[:_fa] + facts + rest[_fa:] if _fa <= len(rest) else rest + "\n\n" + facts
     head = out[:limit]
-    cuts = [head.rfind(m) for m in ("\n────", "\n\n#", "\n\n", "\n")]
-    cut = max([c for c in cuts if c > limit // 2], default=-1)
+    cut = _cap_cut(out, limit, limit // 2)
     if cut > 0:
         head = head[:cut]
     asked = ", ".join(f"{k}={v!r}" for k, v in (("topic", topic), ("solver", solver),
@@ -3793,7 +4379,97 @@ _HEALED_FILES: dict = {}
 # later. A block over the budget is named, never inlined: the numbers are the side's own
 # exports.json already.
 _IFACE_CSV_INLINE_MAX = 30_000           # characters of CSV rows in one couple() reply
-_LADDER_IFACE_CSV_INLINE_MAX = 40_000    # the same, summed over every level of one couple_levels reply
+
+
+# A DISPLACEMENT, by the field_name its export declares (a temperature and a displacement: the coupling driver's
+# _MULTI_FIELD_NAMES)
+_DISPLACEMENT_FIELDS = ("displacement", "interface_displacement")
+
+
+def _exchange_columns(data: dict, dim: int, nu: int, nq: int):
+    """(value names, flux names) an interface file gives an export's columns: the one rule of the reply's tables
+    (_interface_table) and of the file openPASO fills in (_heal_missing_interface_dump). It reads what the export
+    DECLARES it holds, never how many columns it has: its "components" where it declares them (the names the coupling
+    driver reads), else its field_name -- a displacement (_DISPLACEMENT_FIELDS) ux, uy(, uz); a temperature and a
+    displacement (core.coupling_driver._MULTI_FIELD_NAMES, "thermoelastic" among them) T, ux, uy(, uz); any other
+    field one scalar, u. Each field's flux is named after it, q for a scalar and q<axis> for a component: the outward
+    conormal flux the export holds, which the catalogue reads under qx, qy as that flux itself
+    (core.conormal_flux.reported_flux_columns) and under tx, ty with the opposite sign, as a traction. None where the
+    columns are not the declared field's: a scalar with several values per point (a time history, whose interface
+    file holds the last time alone), or a displacement whose components do not number the coordinates."""
+    from core.coupling_driver import _MULTI_FIELD_NAMES
+    from tools.interface_stats import field_groups
+    axes = "xyz"[:dim]
+    declared = data.get("components")
+    if isinstance(declared, list) and len(declared) == nu and all(isinstance(c, str) and c for c in declared):
+        u = [str(c) for c in declared]
+    else:
+        kind = str(data.get("field_name") or "").strip().lower()
+        u = (["T"] if kind in _MULTI_FIELD_NAMES else []) + (
+            [f"u{a}" for a in axes] if kind in _MULTI_FIELD_NAMES or kind in _DISPLACEMENT_FIELDS else ["u"])
+    q = [f"q{c[-1]}" if len(cols) > 1 else "q" for cols in field_groups(u).values() for c in cols]
+    return (u, q) if len(u) == nu and len(q) == nq and len(set(u + q)) == len(u + q) else None
+
+
+def _interface_table(pname: str, data: dict, exports: dict):
+    """(header, rows) of one side's exchange at its own interface nodes, under the names its interface file gives
+    that content (_exchange_columns: one datum, one name), or u1.. and q1.., one per value, where no interface file
+    names them (a time history per point) -- the same columns for both sides, or None when there is no such table (no
+    points, no flux, a trace that cannot be stated).
+
+    MEASURED: the reply's table for a side that holds an imposed trace (it exports no values) had
+    three columns, "x, y, qn", beside the four of its partner's, and a script that read the two the
+    same way wrote that side's trace into the flux column of the file it handed in. A side that
+    exports no values is given the trace it holds: its partner's exported field at its own points, read by
+    the partner's declared cells (never beyond them), and named by the partner's declared content. A vector exchange
+    keeps every component."""
+    import numpy as np
+    co = data.get("coordinates") or []
+    vals = data.get("values") or []
+    qs = data.get("normal_fluxes") or []
+    n = len(co)
+    if not n or n > 500 or len(qs) != n:
+        return None
+
+    def _flat(v):
+        return [float(x) for x in v] if isinstance(v, (list, tuple)) else [float(v)]
+    try:
+        P = np.asarray([_flat(c) for c in co], float)
+        Q = [_flat(q) for q in qs]
+    except (TypeError, ValueError):
+        return None
+    declares = data                          # the export that declares what the value columns hold
+    if len(vals) == n:
+        U = [_flat(v) for v in vals]
+    else:
+        U = None
+        partners = [d for nm, d in exports.items() if nm != pname and isinstance(d, dict)]
+        if len(partners) == 1 and P.ndim == 2 and P.shape[1] >= 2:
+            declares = {**data, **{k: partners[0][k] for k in ("field_name", "components") if partners[0].get(k)}}
+            # the partner's own field at this side's points, read by the partner's declared cells (its own
+            # elements; core.field_transfer.interpolate_to_points); a partner that declares none gives no table
+            try:
+                from core.field_transfer import InterfaceData as _ID, interpolate_to_points as _itp
+                pd_ = partners[0]
+                _src = _ID(coordinates=np.asarray(pd_.get("coordinates") or [], float),
+                           values=np.asarray(pd_.get("values") or [], float), field_name=str(pd_.get("field_name", "")),
+                           cells=pd_.get("cells"), degree=pd_.get("degree"), cell_dim=pd_.get("cell_dim"))
+                _got = np.asarray(_itp(_src, P), float).reshape(len(P), -1)
+                U = [[float(x) for x in r] for r in _got]
+            except (ValueError, TypeError):
+                U = None
+        if U is None:
+            return None
+    nu, nq = len(U[0]), len(Q[0])
+    if any(len(u) != nu for u in U) or any(len(q) != nq for q in Q):
+        return None
+    ncoord = P.shape[1] if P.ndim == 2 else 2
+    named = _exchange_columns(declares, ncoord, nu, nq)
+    names = named[0] + named[1] if named else ((["u"] if nu == 1 else [f"u{c + 1}" for c in range(nu)])
+                                               + (["q"] if nq == 1 else [f"q{c + 1}" for c in range(nq)]))
+    hdr = ", ".join(list("xyz"[:ncoord]) + names)
+    rows = [", ".join(f"{x:.15e}" for x in list(P[i]) + U[i] + Q[i]) for i in range(n)]
+    return hdr, rows
 
 
 def _iface_block_not_inlined(pname: str, block: dict, n_chars: int, n_points=None, n_cols=None,
@@ -3804,10 +4480,290 @@ def _iface_block_not_inlined(pname: str, block: dict, n_chars: int, n_points=Non
              f"{pname}'s own interface dump of level {level} (interface_level{level}.csv in its work_dir; "
              f"openPASO writes it from the level's exports.json when the side does not, and says so under "
              f"interface_dump_written_for_you) -- its exports.json now holds a later level")
-    return {"suggested_filename": block.get("suggested_filename"),
-            "not_inlined": (f"{what}{n_chars:,} characters: more than one reply carries. The same numbers are "
-                            f"{where}; write this file from there with a short script -- never by retyping "
-                            f"numbers.")}
+    return {"side": block.get("side", pname),
+            "not_inlined": (f"{what}{n_chars:,} characters: more than one reply carries. The side's own numbers, "
+                            f"before the driver's relaxation, are {where}; write this file from there with a short "
+                            f"script -- never by retyping numbers.")}
+
+
+# THE LADDER REPLY READS AS ONE LINE PER LEVEL. Measured on recorded runs: couple_levels replies of
+# 26,700 to 54,100 characters -- each level's interface rows inlined as CSV (15,700 characters over the
+# three levels of one reply), each level's whole what_to_fix_next, its console paths with their usage
+# note, and the same scope notes on both sides of every call. A level is now one verdict line, its first
+# actionable finding and the paths of the files it left: the rows are on disk in each side's own
+# per-level dumps, and the scope notes are said in full once per session (one server process is one
+# session; register_consolidated_tools resets it) and in one short line after that.
+_LADDER_SCOPE_STATE: dict = {"served": False}
+_LADDER_REVIEW_COVERS = (" The critic review this verdict rests on is a review of the SETUP, and couple_levels "
+                         "resolves it once for the whole call because every level is that same setup at a "
+                         "different mesh: one review covers the ladder, not one review per mesh.")
+_LADDER_REVIEW_COVERS_SHORT = " One review covers the ladder."
+# THE ONE DEFINITION OF THE LABEL, said with every label (n = 1 and n = 2 alike)
+_VERIFIED_DEF = ("VERIFIED means: every applicable check passed on at least three levels, with a critic review on "
+                 "record; it bounds no error.")
+_LABEL_NEEDS = ("The label needs every applicable check to pass on at least three levels and a critic review of the "
+                "setup on record; it bounds no error.")
+_LADDER_STATED_ONLY = ("; nothing here compares them with your problem statement, so a constant transcribed "
+                       "wrongly verifies as cleanly as a right one. Check them against the task term by term. "
+                       + _VERIFIED_DEF + " Confirm physical validity yourself.")
+_LADDER_STATED_ONLY_SHORT = ("; checked against what they state, not against your task: check them term by term. "
+                             + _VERIFIED_DEF)
+# the equation verdict's own scope sentences (result_audit._verdict_finding, pde_consistency)
+_EQ_SCOPE_SENTENCES = (
+    " That says nothing about the values it holds on its boundary and interface -- a field solving the right "
+    "equation with the wrong boundary data passes here -- which the interface and outer-boundary checks judge.",
+    " That says nothing about the values it holds on its boundary and interface, which the interface and "
+    "outer-boundary checks judge.",
+    " This measures the residual of the equation your config states, with the source you gave it, across the "
+    "levels; it compares the field with no reference solution.")
+_LADDER_FILES_NOTE = ("files: each side's own per-level dumps beside its exports.json -- field_level<k>.csv (x, y "
+                      "and the field at its nodes), interface_level<k>.csv (x, y, u, q at the interface points: own field, own-element flux) "
+                      "and participant_output_level<k>.log (its console). They are not deliverables: a task's "
+                      "files are evaluated from them at the points it prescribes, read by header name, never "
+                      "retyped.")
+
+
+# THE ONE REPLY STRUCTURE OF couple_levels FOR ONE CODE AND SEVERAL (main's F2, 7 Nov 2026): the same keys; a key that
+# cannot apply to one code says so
+_NOT_APPLICABLE_ONE = "not applicable: one code, no coupling iteration"
+
+
+def _changed_problem_lead(dirs, work=None) -> str:
+    """'' unless a problem file of the session is not the one supplied at its start any more, among the files the
+    checks of the sides kept in `dirs` compare with the record (core.catalogue_inputs.changed_supplied_files); then
+    the one sentence of it (supplied_changed_says: the fact, what follows, what mends it, the file as supplied), which
+    the reply of a level, a ladder and a coupling leads with, as the audit's first finding does: while the file
+    differs no check judges its side's field against its problem, whatever else the reply says."""
+    try:
+        from core import catalogue_inputs as _CI
+        got = _CI.changed_supplied_files([Path(str(d)) for d in dirs if d], work)
+        return "\n".join(_CI.supplied_changed_says(q, sup) for q, sup in got)
+    except Exception:                                        # noqa: BLE001
+        return ""
+_LADDER_FILES_NOTE_ONE = ("files: the side's own per-level dumps in its work_dir -- field_level<k>.csv (x, y and the "
+                          "field at its nodes) with cells_level<k>.json, and participant_output_level<k>.log (its "
+                          "console). They are not deliverables: a task's files are evaluated from them at the points "
+                          "it prescribes, read by header name, never retyped. Paths are absolute.")
+_COVERAGE_ALL = ("COVERAGE — every check this call runs is counted in checks; each one that did not pass or could not "
+                 "run is in checks_not_passed, with its reason.")
+
+
+def _iface_file(*roots) -> str:
+    """THE INTERFACE FILE OF A COUPLED SIDE, one statement for the deliverables step and the side's hand-in list: the
+    side's own trace and own-element outward conormal flux at the task's interface points, which the served writer
+    puts in interface_level<k>.csv where config.json "interface_points" states them, and which a level's dump that its
+    converged coupling wrote gives by the side's own elements (result_audit._own_interface_read, the one text of that
+    route, the library looked for in `roots`). Development round 6: the statement named the served writer alone, and
+    the two right runs of a coupled type whose sides' interface files held their nodes read each level's dump so."""
+    from .result_audit import _own_interface_read as _oir
+    return ("the side's own trace and own-element outward conormal flux at the task's interface points: "
+            "interface_level<k>.csv holds them when its config.json \"interface_points\" states those points "
+            "(write_side_interface writes them there), and where the level's coupling converged, its dump on disk "
+            "gives them " + _oir(*roots) + "; never values typed in or copied from other points")
+
+
+def _deliverables_step(alone: bool, roots=()) -> str:
+    """The next step once every requested level ran and its checks found no fault: the task's per-level files from
+    each side's own dumps, each value by the shape functions of the side's own cell (the transfer principle's
+    evaluation). One text for one code and several: one code has no interface file and no coupling history. The
+    evaluation is the audit's one text (result_audit._own_cell_read, _own_cell_script; development round 4: this step
+    and the audit's ladder gave two recipes, this one without call forms), the library looked for in `roots`, the
+    participants' folders."""
+    from .result_audit import _own_cell_read as _ocr, _own_cell_script as _ocs
+    return (("EVERY REQUESTED LEVEL RAN. For EACH level k: write the task's per-level field file from the side's "
+              if alone else
+              "THE COUPLING STOPPED AT ITS TOLERANCE ON EVERY REQUESTED LEVEL. For EACH level k and EACH side: "
+              "write the task's "
+              "per-level field file from that side's ")
+             + "field_level<k>.csv and its cells_level<k>.json, each "
+             "value at a probe point of the task is " + _ocr(*roots) + "; "
+             + ("" if alone else "its per-level interface file: " + _iface_file(*roots) + "; ")
+             + "and its per-level run "
+             "log as a copy of participant_output_level<k>.log (the console of one process that solved that level and no "
+             "other), nothing added to it: its NDOF line is the one that run printed"
+             + ("" if alone else "; the coupling histories are "
+                "already at the history paths above")
+             + ". NO NaN AND NO GUESS GOES INTO A FILE: a point that no "
+             "cell of the side holds (OwnElements names it) is to fix, never to fill. On the side's outer "
+             "edge it can be the printing: a dump whose coordinates carry fewer digits than the point leaves "
+             "it outside (measured: an edge at x = 1/3 printed with 12 significant digits leaves the edge "
+             "point 3.3e-13 outside, and every cell refuses it; printed with 17 it is found), so write the "
+             "dump with 17 significant digits or read that point in the code's own mesh. Anywhere else it "
+             "lies outside the side's region or in a part of it the side's mesh misses: a value its own "
+             "cells do not give is not the field. " + _ocs(*roots) + " Then audit_results(work_dir) and the "
+             "summary.")
+
+
+def _console_facts(work_dir) -> dict:
+    """WHAT A TOOL THAT RAN ONE PROGRAM AND KEPT ITS CONSOLE SAYS OF THAT CONSOLE IN ITS OWN REPLY (run_simulation,
+    run_with_generator: stdout.log and stderr.log of the job's folder `work_dir`, the two streams of the one process),
+    as keys of the reply, each present only where its fact was measured on the console:
+    "one_console_several_counts", where the console states more than one count of unknowns
+    (workspace_advisor.several_levels_note: the fact, and the one rule of a per-level run log).
+    {} where there is nothing to say, so the reply of a run whose console states one count, or none, is as it was."""
+    out: dict = {}
+    try:
+        from .workspace_advisor import several_levels_note as _several
+        console = "\n".join(q.read_text(errors="replace") for q in (Path(work_dir) / "stdout.log",
+                                                                    Path(work_dir) / "stderr.log") if q.is_file())
+        note = _several(console)
+    except Exception:                                          # noqa: BLE001 -- a note never breaks a run's reply
+        note = ""
+    if note:
+        out["one_console_several_counts"] = note
+    return out
+
+
+def _kept_consoles_key(kept: dict) -> dict:
+    """THE SAME OF THE CONSOLES couple_levels KEPT, one per level and side (`kept` {what the console is: its path}),
+    one key for one participant and for several, present only where a kept console states several counts of unknowns
+    (workspace_advisor.kept_consoles_note); {} otherwise."""
+    try:
+        from .workspace_advisor import kept_consoles_note as _kept
+        texts = {}
+        for what, q in (kept or {}).items():
+            try:
+                texts[what] = Path(q).read_text(errors="replace")
+            except OSError:
+                continue
+        note = _kept(texts)
+    except Exception:                                          # noqa: BLE001
+        note = ""
+    return {"kept_consoles": note} if note else {}
+
+
+def _solver_time_keys(out_levels: list) -> dict:
+    """solver_seconds and solver_time of a couple_levels reply: each level's own measured solver time, what running
+    the levels again costs (one code: the run of the level; several: the coupled solve)."""
+    secs = [(x["level"], float(x["solver_seconds"])) for x in out_levels
+            if isinstance(x.get("solver_seconds"), (int, float))]
+    if not secs:
+        return {"solver_seconds": {}, "solver_time": "no level ran to the end, so no solver time was measured"}
+    return {"solver_seconds": {str(k): round(v, 1) for k, v in secs},
+            "solver_time": ("measured solver time: " + ", ".join(f"level {k} {v:.0f} s" for k, v in secs)
+                            + f"; {sum(v for _k, v in secs):.0f} s in all -- what running these levels again costs")}
+
+
+# what a converged level's own reply names that is due only after the ladder's last level: the
+# deliverables at the task's points and their run logs (the ladder's next_step carries that recipe)
+_DUE_AFTER_THE_LADDER = ("NO PER-LEVEL FILE OF POINT VALUES", "DELIVERABLE", "RUN LOG", "NO DOF-COUNT LINE",
+                         "SUMMARY FILE", "MISSING LEVEL", "FILE(S) THAT DO NOT EXIST")
+
+
+# how many of the checks that did not pass a couple_levels reply lists whole ("checks_not_passed"; the counts in
+# "checks" cover every check): a display setting, it decides no outcome
+_CHECKS_LISTED = 12
+
+
+def _checks_reply(checks: list, not_passed: list) -> dict:
+    """The catalogue's checks in a couple_levels reply, ONE STRUCTURE for one participant and for two: "checks", per
+    check the count of each outcome over its subjects ("PASS 3, FAIL 1"); "checks_not_passed", each check that failed
+    or could not run (`not_passed`, in that order) as the catalogue states it -- its check, subject, status and reason
+    (which states the numbers that decided it) and its remedy where it gives one, each remedy once (the same remedy of
+    the same check on another level or side is not repeated) -- the first _CHECKS_LISTED of them. The other numbers a
+    check carries stay off the reply (a failing coupled reply grew by 13,341 characters with them for 12 checks, and by
+    7,527 with every remedy repeated, measured)."""
+    tally: dict = {}
+    for c in checks:
+        tally.setdefault(c.name, {}).setdefault(c.status, 0)
+        tally[c.name][c.status] += 1
+    listed, said = [], set()
+    for c in list(not_passed)[:_CHECKS_LISTED]:
+        e = {"check": c.name, "subject": c.subject, "status": c.status, "reason": c.reason}
+        rem = (c.numbers or {}).get("remedy")
+        if rem and rem not in said:
+            e["remedy"] = rem
+            said.add(rem)
+        listed.append(e)
+    return {"checks": {n: ", ".join(f"{st} {cnt}" for st, cnt in sorted(t.items())) for n, t in tally.items()},
+            "checks_not_passed": listed}
+
+
+def _compact_ladder_level(x: dict, specs: list, base=None) -> dict:
+    """One level of a couple_levels reply: its numbers and verdict in one line, its first actionable
+    finding, and the paths of the files it left, relative to `base` where they lie under it (see
+    _LADDER_SCOPE_STATE)."""
+    k = x.get("level")
+
+    def _rel(q) -> str:
+        try:
+            return str(Path(q).relative_to(base)) if base else str(q)
+        except ValueError:
+            return str(q)
+    out = {key: x[key] for key in ("level", "converged", "iterations", "residual") if key in x}
+    bits = []
+    try:
+        bits.append(f"converged in {x.get('iterations')} iterations to {float(x.get('residual')):.1e}"
+                    if x.get("converged") else "did NOT converge")
+    except (TypeError, ValueError):
+        bits.append("converged" if x.get("converged") else "did NOT converge")
+    # the catalogue's interface statistics at this level (core.catalogue_inputs): per field, the trace jump and
+    # the flux mismatch of the two sides' own fields; each is judged over the levels, not at one
+    _ist = x.get("interface_statistics")
+    if isinstance(_ist, dict):
+        _pairs = []
+        for _subj, _v in sorted(_ist.items()):
+            if ", reported_" in _subj or not isinstance(_v, (int, float)):
+                continue
+            _f = _subj.split(", field ", 1)[-1].replace(", trace_jump", " trace jump").replace(
+                ", flux_mismatch", " flux mismatch")
+            _pairs.append(f"{_f} {float(_v):.1e}")
+        if _pairs:
+            bits.append("interface (own fields): " + ", ".join(_pairs))
+    peaks = x.get("field_peak")
+    if isinstance(peaks, dict):
+        _pk = [f"{nm} {float(v['peak_abs_value']):.3g}" for nm, v in sorted(peaks.items())
+               if isinstance(v, dict) and isinstance(v.get("peak_abs_value"), (int, float))]
+        if _pk:
+            bits.append("largest |field| " + ", ".join(_pk))
+    if isinstance(x.get("solver_seconds"), (int, float)):
+        bits.append(f"{float(x['solver_seconds']):.0f} s of solver time")
+    _unresp = sorted(str(nm) for nm, st in (x.get("responsiveness") or {}).items()
+                     if "unresponsive" in str(st).lower())
+    if _unresp:
+        bits.append("unresponsive: " + ", ".join(_unresp))
+    _ws = str(x.get("warm_start") or "")
+    if _ws.startswith("warm start:"):
+        bits.append("warm start from the converged exports.json in the work directories")
+    out["verdict"] = f"level {k}: " + "; ".join(bits)
+    for key, cap in (("error", 1200), ("coupled_evidence", 900), ("verification", 700)):
+        if x.get(key):
+            out[key] = _cut_outside_commands(str(x[key]), cap)
+    if _ws and not _ws.startswith("warm start:"):
+        out["warm_start"] = _ws                   # a cold start and its reason, or a re-run, is said whole
+    for key in ("driver_fault", "solver_seconds", "mesh_unchanged", "untagged_sides",
+                "interface_dump_written_for_you", "field_finding"):
+        if key in x:
+            out[key] = x[key]
+    _val = [str(v) for v in (x.get("validation") or [])]
+    if _val:
+        out["validation"] = [_at_sentence(v, 400) for v in _val[:3]] + (
+            [f"(+{len(_val) - 3} more)"] if len(_val) > 3 else [])
+    # THE FIRST ACTIONABLE FINDING: the leading finding of the level's own reply, or the whole lead of a
+    # level that failed (its stop line and the side it names); a converged level's boilerplate goes.
+    _w = str(x.get("what_to_fix_next") or "")
+    _m = re.search(r"^\s*>> (.+)$", _w, re.M)
+    if _m and not (x.get("converged") and any(t in _m.group(1).upper() for t in _DUE_AFTER_THE_LADDER)):
+        out["what_to_fix_next"] = _at_sentence(_m.group(1), 600)
+    elif _w and not x.get("converged") and not _m:
+        out["what_to_fix_next"] = _cut_outside_commands(_w, 1500)
+    hf = x.get("history_file")
+    _hp = hf.get("path") if isinstance(hf, dict) else hf if isinstance(hf, str) else None
+    if _hp:
+        out["history_file"] = ({"path": str(_hp), "rows_written": hf.get("rows_written")}
+                               if isinstance(hf, dict) and "rows_written" in hf else {"path": str(_hp)})
+    files: dict = {}
+    for sp in specs or []:
+        if not isinstance(sp, dict) or not sp.get("work_dir") or sp.get("name") == "__monolithic__":
+            continue
+        wd = Path(str(sp["work_dir"]))
+        have = [_rel(wd / f) for f in (f"field_level{k}.csv", f"interface_level{k}.csv",
+                                       f"participant_output_level{k}.log") if (wd / f).is_file()]
+        if have:
+            files[str(sp.get("name"))] = have
+    if files:
+        out["files"] = files
+    return out
 
 
 def _as_json_text(value):
@@ -3816,13 +4772,1205 @@ def _as_json_text(value):
     return value if isinstance(value, str) else json.dumps(value)
 
 
-def _level_fault_is_field(text: str) -> bool:
-    """True when a level's not-verified reason is a defect of its field -- not a caveat the next
-    level decides and not a missing critic review."""
-    if "critic review" in text or "critic has not reviewed" in text:
+def _swallowed(text: str, siblings) -> list:
+    """The names in `siblings` that `text` -- one argument's string -- carries as a key or an
+    assignment of their own: arguments of the same call that were typed INSIDE this string."""
+    return [n for n in siblings if re.search(r"""["']?\b%s\b["']?\s*[:=]""" % re.escape(n), text or "")]
+
+
+def _plain_arg(value, field: str, kind: type, call: str, siblings=()) -> tuple:
+    """(the argument as a native `kind`, '') or (None, the refusal) for a coupling argument that
+    may arrive as a list or object, or as its JSON text.
+
+    PLAIN OBJECTS, NOT JSON INSIDE A STRING. Measured on one model's coupled runs: participants
+    and levels went in as strings in 35 of 35 calls (another model passed native lists in 147 of
+    151), and a string that closed late carried the next argument inside it: the call then failed
+    on a bare "Field required" for an argument that was there, one string too deep. The refusal
+    names that argument and shows the native form."""
+    what = "list" if kind is list else "object"
+    if isinstance(value, kind):
+        return value, ""
+    if isinstance(value, (list, dict)):
+        return None, (f"{field} must be a {what}; it arrived as a {type(value).__name__}. "
+                      f"Write it as a native {what}: {call}")
+    text = str(value if value is not None else "").strip()
+    if not text:
+        return None, f"{field} is empty. Write it as a native {what}: {call}"
+    try:
+        parsed, end = json.JSONDecoder().raw_decode(text)
+    except json.JSONDecodeError as exc:
+        inside = _swallowed(text, siblings)
+        return None, ((f"{field} is a string that does not parse as JSON ({exc.msg} at character "
+                       f"{exc.pos})" + (f", and it carries {', '.join(inside)} inside it -- "
+                                        f"{'that is its own argument' if len(inside) == 1 else 'those are arguments of their own'}"
+                                        if inside else ""))
+                      + f". Pass it as a native {what}, not as JSON text: {call}")
+    rest = text[end:].strip().lstrip(",").strip()
+    if rest:
+        inside = _swallowed(rest, siblings)
+        return None, (f"{field} holds more than one {what}: after it the string goes on with "
+                      f"`{rest[:80]}`" + (f", which is {', '.join(inside)} -- "
+                                          f"{'its own argument' if len(inside) == 1 else 'arguments of their own'}, typed inside "
+                                          f"{field}'s string" if inside else "")
+                      + f". Pass each argument on its own, as a native {what}: {call}")
+    if not isinstance(parsed, kind):
+        return None, f"{field} must be a {what}; its JSON text holds a {type(parsed).__name__}. {call}"
+    return parsed, ""
+
+
+_COUPLE_CALL = ('couple(participants=[{"name": "A", "command": ["<interpreter>", "participant_A.py"], '
+                '"work_dir": "<abs>/side_A", "imports_from": ["B"]}, {"name": "B", ...}], '
+                'tol=<the coupling_tol your sides\' config.json declare>)')
+_LEVELS_CALL = ('couple_levels(participants=[{"name": "A", "command": [...], "work_dir": "<abs>/side_A", '
+                '"imports_from": ["B"]}, {"name": "B", ...}], levels=[{"level": 1, "A": {"nx": .., "ny": ..}, '
+                '"B": {"nx": .., "ny": ..}}, ...], history_pattern="<the per-level history file name your '
+                'task prescribes, with {k}>")')
+_REVIEW_CALL = ('submit_critic_review(solver="couple", findings="<what the critic checked and concluded>", '
+                'coupling_args={"participants": [<the list you will pass>], '
+                '"tol": <the coupling_tol your sides\' config.json declare>, '
+                '"monolithic": "", "probe": true})')
+
+
+_PREPARE_CALL = ('prepare_coupling(sides=[{"name": "A", "solver": "<code>", "role": "dirichlet", '
+                 '"work_dir": "side_A", "physics": ""}, {"name": "B", "solver": "<code>", "role": "neumann", '
+                 '"work_dir": "side_B", "physics": ""}])')
+
+# WHAT A KEY HOLDS, said once, so a placeholder names its key's meaning (never a value).
+_KEY_WORDS = {
+    "level": "the mesh level, 1 for the first", "nx": "this side's level-1 cell count along x",
+    "ny": "this side's level-1 cell count along y", "nz": "this side's level-1 cell count along z",
+    "x0": "this subdomain's left x", "x1": "this subdomain's right x", "y0": "its bottom y",
+    "y1": "its top y", "z0": "its back z (a 3-D box)", "z1": "its front z (a 3-D box)", "iface": "the edge of this subdomain the interface is on: left, right, bottom or top",
+    "element": ("the element this side solves with, an id such as P1_tri or Q2_quad; or delete this line and give "
+                "\"degree\": its Lagrange degree"),
+    "degree": "the Lagrange degree of the element this side solves with (\"element\" names the same datum by its id)",
+    "iface_axis": "x or y: the coordinate the interface line fixes",
+    "side": "this side's role", "partner": "the partner's name",
+    "k": "the conductivity, one number", "reaction": "the reaction coefficient c in -div(k grad u) + c u = f",
+    "outer": ("the outer data: a number or an expression for every outer piece (the box's edges or faces less the "
+              "interface), or per piece {\"left\": .., \"bottom\": null, ..} with null for a natural piece"),
+    "T_outer": "the temperature's outer data, in the form of outer",
+    "u_outer": ("the outer displacement: a list, one number or expression per component, for every outer piece, or "
+                "per piece with null for a traction-free piece"),
+    "source_expr": "the source as your task writes it, a string in x and y",
+    "source_T": "the heat source, a string in x and y", "source_ux": "the body force's x part, a string in x and y",
+    "source_uy": "the body force's y part, a string in x and y", "lam": "the Lame constant lambda",
+    "mu": "the shear modulus mu",
+    "E": "Young's modulus, when the task gives E and nu instead of lam and mu",
+    "nu": "Poisson's ratio, with E", "beta": "the thermal coupling coefficient",
+    "n_steps": "this level's number of time steps", "t0": "the start time", "t_end": "the end time",
+    "time_scheme": ("the time integrator your code marches, by the name the checks read: crank_nicolson, "
+                    "backward_euler, bdf2, generalized_alpha, newmark_average_acceleration or viscoelastic_quasistatic"),
+    "dt_over_h": ("the time step over the mesh size, dt / h, one number for every level: each level's step is "
+                  "dt_over_h times its cell size, so the step refines with the mesh"),
+    "coupling_tol": ("the coupling tolerance this run iterates to: couple and couple_levels take it from here for "
+                     "their stop test, the same number on both sides"),
+    "theta": "the theta of the time scheme, where your task states one (it must be the scheme's)",
+    "rhoc": "the volumetric heat capacity rho*c", "initial": "the initial data per field: {\"u\": a number or an expression}",
+    "fourc_ld": "4C's dependency library directory, only if the binary does not find them by itself",
+    # the weights of the points of the per-level files of point values: one text for one code and for each side of a
+    # coupling, through either door (_prepare_side)
+    "solution_weights": ("the name of a CSV file beside config.json, header x, y(, z), w, one row per point: the "
+                         "weight of each point of your per-level files of point values (the key is their kind, the "
+                         "word before _level in their names, then _weights)"),
+    # the points and weights of a coupled side's per-level interface file, declared as those of its files of point
+    # values are (13A item 8): the served contracts write interface_level<k>.csv at "interface_points" when it states
+    # them, else at the side's own interface nodes, and the checks weigh that file with "interface_weights"
+    "interface_points": ("the points of your per-level interface files: the points your task prescribes for them "
+                         "(not the interface's ends), the same at every level, in one of two forms: the list of "
+                         "them, each [x, y] ([x, y, z] in 3-D), written here as that list; or the name of a CSV "
+                         "file beside config.json whose columns x, y(, z) hold them, one row per point (further "
+                         "columns are not read: the file \"interface_weights\" names may be that file, and the "
+                         "points and their weights are matched by the coordinate identity) -- the served "
+                         "contracts refuse any other value before they solve; null: the interface file holds "
+                         "this side's own interface nodes, which change with every level"),
+    "interface_weights": ("the name of a CSV file beside config.json, header x, y(, z), w, one row per point: the "
+                          "weight of each point of your per-level interface files"),
+    # THE PRINTING AND THE LINEAR SOLVE A SIDE DECLARES, in one text for one code and for each side of a coupling,
+    # through either door (_prepare_side). Until 21 Nov 2026 a coupled side's placeholders for these read "as your
+    # task states it -- or delete this line" (a task states no solver tolerance) or were not written at all (the
+    # contracts that read the tolerance through the library), where the one-code setup asked for the declaration.
+    # Measured: no coupled deal.II side of two probes declared a solver tolerance, and two direct solves of another
+    # system than the assembled one, backward error 5e-2 and 1e-1, were reported and not judged.
+    "print_digits": ("the significant digits of every number in every file you hand in, each printed in a fixed "
+                     "format (\"%.{d-1}e\" for d digits: \"%.11e\" prints 12 significant digits, print_digits "
+                     "12) -- or delete this line and print every number with 17"),
+    "solver_tol": ("the tolerance your linear solve stops at, ||b - A u||_2 <= solver_tol ||b||_2 on the free dofs "
+                   "from a zero guess; 0 declares a direct solve"),
+    "solver_test": "\"relative_residual_2norm\", the test solver_tol bounds",
+}
+
+# WHAT A KEY'S LINE SAYS WHEN THE TASK HAS NO SUCH TERM. A coefficient or source left out is not a
+# zero: a contract that reads it with a default solves another problem, and one that requires it
+# stops (measured: a side's reaction under a key nothing read, and the ladder read VERIFIED over a
+# different equation). So a term the task does not have is written as 0; only a line that is an
+# alternative or a convenience says it may go, and every other key is the task's to state.
+_KEY_ABSENT = {
+    **{k: "write 0 when your task has none" for k in ("reaction", "beta", "source_expr", "source_T",
+                                                      "source_ux", "source_uy")},
+    "fourc_ld": "or delete this line", "theta": "or delete this line when your task does not say",
+    "initial": "or delete this line when your task does not say", "t0": "or delete this line when it is 0",
+}
+# A line that may go because ANOTHER key of the same contract says it: only when that key is read too.
+_KEY_ALTERNATIVE = {
+    "lam": ("E", "or delete this line when your task gives E and nu"),
+    "mu": ("E", "or delete this line when your task gives E and nu"),
+    "E": ("lam", "or delete this line when your task gives lam and mu"),
+    "nu": ("lam", "or delete this line when your task gives lam and mu"),
+    "iface_axis": ("iface", "or delete this line when iface names the edge"),
+    # the element is one datum under two keys ("element" its id, "degree" a Lagrange degree): one of the two lines
+    # stays (batch 10Q item 16: a contract that requires its element, through openpaso_interface.declared_degree,
+    # stops without both, and its only line was the degree's, offered for deletion)
+    "degree": ("element", "or delete this line when you give \"element\""),
+}
+
+
+def _stated_receives(text: str):
+    """The export arrays a contract states it receives (its text's first `"receives": [...]`, JSON), or None."""
+    m = re.search(r'"receives"\s*:\s*(\[[^\]]*\])', text or "")
+    if not m:
+        return None
+    try:
+        got = json.loads(m.group(1))
+    except ValueError:
+        return None
+    return got if isinstance(got, list) and got and all(isinstance(a, str) for a in got) else None
+
+
+# THE DECLARATIONS OF A SIDE, IN THE ONE ORDER ITS config.json STATES THEM: after the problem's keys, before the keys
+# only a served contract reads (its level and cell counts, its role and partner, a binary). Until the two doors became
+# one preparation the declarations stood in the order the side's contract happened to read them (prepare_coupling) or in
+# a list of prepare_simulation's own, so the two config.json of one problem differed in every one-code problem kind.
+_DECLARED_ORDER = ("element", "degree", "print_digits", "solver_tol", "solver_test", "time_scheme", "theta",
+                   "dt_over_h", "kinematics", "solution_weights", "coupling_tol", "interface_points",
+                   "interface_weights")
+# The keys only a served contract reads that every contract with a mesh of its own reads, in one order too: the DUNE-fem
+# contracts list nx, ny before level, the others level before nx, ny, and the one preparation wrote them as listed.
+_CONTRACT_ORDER = ("level", "nx", "ny", "nz")
+
+
+def _placeholder_config(keys: list, solver: str, role: str, partner: str, receives=None,
+                        kinematics: str | None = None, problem: dict | None = None) -> str:
+    """config.json, THE ONE TEXT FOR EVERY SIDE THROUGH EITHER DOOR (_prepare_side): the problem's keys first, then the
+    side's declarations of `keys` in their one order (_DECLARED_ORDER), then the other keys of `keys` (those only a
+    served contract reads): level and the cell counts in one order (_CONTRACT_ORDER), the rest in the order given; each
+    value a <...> placeholder, which is not
+    JSON, so the contract's own config read stops the script until every one is replaced. "receives" is the
+    contract's own statement (`receives`, _stated_receives), else the array its side's role receives.
+    "kinematics" is filled with the model the side's code solves where openPASO knows it (_side_kinematics),
+    which is no task datum. `problem`: the side's problem file (problem_<name>.json
+    beside config.json), whose every key comes first with its value unchanged (nothing translated), the
+    problem part then equal to it; a contract key of the problem's format gets no placeholder then
+    (core.catalogue_inputs.is_problem_key): the problem file states it, or it is no datum of this problem."""
+    filled = {"level": "1", "side": json.dumps(role), "partner": json.dumps(partner)}
+    if kinematics:
+        filled["kinematics"] = json.dumps(kinematics)
+    prob = problem if isinstance(problem, dict) else {}
+    try:
+        from core.catalogue_inputs import is_problem_key as _is_pk
+    except ImportError:                                  # a catalogue without the problem format's keys
+        _is_pk = None
+    if "fourc_bin" in keys:
+        try:
+            from core.registry import get_backend
+            _st, _msg = get_backend("fourc").check_availability()
+            _m = re.search(r"\bat\s+(\S+)", _msg or "")
+            if _m:
+                filled["fourc_bin"] = json.dumps(_m.group(1))
+        except Exception:                                      # noqa: BLE001
+            pass
+    rows = [f"  {json.dumps(k)}: {json.dumps(v)}" for k, v in prob.items()]   # the problem part, unchanged
+    _rest = [k_ for k_ in keys if k_ not in _DECLARED_ORDER]
+    _rest = [k_ for k_ in _CONTRACT_ORDER if k_ in _rest] + [k_ for k_ in _rest if k_ not in _CONTRACT_ORDER]
+    for k in [k_ for k_ in _DECLARED_ORDER if k_ in keys] + _rest:
+        if k in prob or (prob and _is_pk is not None and _is_pk(k)):
+            continue                       # the problem file states the problem part, above
+        _alt = _KEY_ALTERNATIVE.get(k)
+        _absent = (_alt[1] if _alt and _alt[0] in keys else
+                   _KEY_ABSENT.get(k, "" if k in _KEY_WORDS else "or delete this line"))
+        val = filled.get(k) or (f"<{k}: {_KEY_WORDS.get(k, 'as your task states it')}"
+                                + (f" -- {_absent}" if _absent else "") + ">")
+        rows.append(f"  {json.dumps(k)}: {val}")
+    # WHAT THIS SIDE RECEIVES (the coupling driver's stop test is taken over it): what its contract states, else its
+    # role's array, declared once
+    if "receives" in prob:
+        pass
+    elif "receives" not in keys and receives:
+        rows.append(f'  "receives": {json.dumps(list(receives))}')
+    elif "receives" not in keys and role in ("dirichlet", "neumann"):
+        rows.append(f'  "receives": {json.dumps(["values"] if role == "dirichlet" else ["normal_fluxes"])}')
+    return "{\n" + ",\n".join(rows) + "\n}\n"
+
+
+# THE KEYS A SIDE WITHOUT A PARTNER DOES NOT STATE (prepare_coupling with one side, the n = 1 case, D1): its interface
+# (openpaso_interface.INTERFACE_KEYS and the axis an "iface" names), its partner and role, what it receives, and the
+# coupling tolerance (nothing is coupled)
+_N1_ABSENT_KEYS = frozenset({"interface", "iface", "interface_legs", "iface_axis", "partner", "side", "receives",
+                             "coupling_tol"})
+
+
+_BRIEF_RULE = "-" * 72
+
+
+def _briefs_first(sides: list, rest: dict, words: dict, lead: str = "") -> str:
+    """prepare_coupling's reply: each side's brief FIRST, as plain text between two rules, under the header the
+    authoring rule gives it (`words`, result_audit.authoring: to be passed whole to a worker, or the task holder's
+    own); then the rest as JSON (the briefs are not repeated there). Measured: inside the JSON the
+    briefs sat at characters 655 and 3,961 of a reply whose 23,600-character must-read followed them, and
+    parents briefed their workers in their own words -- workers so briefed never received the code's
+    facts. `lead`: the sentence of a side the session prepared before for another code (_prepared_for), which
+    opens the reply ahead of the briefs."""
+    head = []
+    for x in sides:
+        b = x.get("brief")
+        if not b:
+            continue
+        head.append(words["header"](x.get("name"), x.get("contract")) + f"\n{_BRIEF_RULE}\n{b}\n"
+                    f"{_BRIEF_RULE}"
+                    # the side's hand-in list (_prepare_side), for one side the text prepare_simulation states
+                    + ("\n\n" + str(x["hand_in"]).rstrip("\n") if x.get("hand_in") else ""))
+    rest = dict(rest)
+    rest["sides"] = [{k: v for k, v in x.items() if k not in ("brief", "hand_in")}
+                     | ({"brief": "above, as plain text"} if x.get("brief") else {})
+                     | ({"hand_in": "above, as plain text"} if x.get("hand_in") else {})
+                     for x in rest.get("sides") or []]
+    return ((lead + "\n\n" if lead and head else "")
+            + ("\n\n".join(head) + "\n\nTHE REST OF THIS SETUP, as JSON:\n" if head else "") + json.dumps(rest, indent=1))
+
+
+def prepare_reply_json(reply: str) -> dict:
+    """The JSON part of a prepare_coupling reply (after its plain-text briefs)."""
+    i = reply.find("THE REST OF THIS SETUP, as JSON:\n")
+    return json.loads(reply[i + len("THE REST OF THIS SETUP, as JSON:\n"):] if i >= 0 else reply)
+
+
+def prepare_reply_briefs(reply: str) -> dict:
+    """{side name: brief} from a prepare_coupling reply's plain-text head."""
+    out = {}
+    for m in re.finditer(r"BRIEF FOR SIDE (\S+) [^\n]*\n" + re.escape(_BRIEF_RULE) + r"\n(.*?)\n"
+                         + re.escape(_BRIEF_RULE), reply, re.S):
+        out[m.group(1)] = m.group(2)
+    return out
+
+
+def prepare_reply_hand_ins(reply: str) -> dict:
+    """{side name: hand-in list} from a prepare_coupling reply's plain-text head: the list that follows each side's
+    brief, each with its closing blank line (for one side as prepare_simulation's reply begins with it)."""
+    out = {}
+    for m in re.finditer(r"BRIEF FOR SIDE (\S+) [^\n]*\n" + re.escape(_BRIEF_RULE) + r"\n.*?\n"
+                         + re.escape(_BRIEF_RULE) + r"\n\n(# THE HAND-IN.*?)\n\n(?=BRIEF FOR SIDE |THE REST OF THIS SETUP)",
+                         reply, re.S):
+        out[m.group(1)] = m.group(2) + "\n\n"
+    return out
+
+
+def prepare_reply(reply: str) -> dict:
+    """A prepare_coupling reply as one dict: its JSON with each side's plain-text brief, and the hand-in list of a
+    side without a partner, back in place."""
+    d = prepare_reply_json(reply)
+    briefs = prepare_reply_briefs(reply)
+    lists = prepare_reply_hand_ins(reply)
+    for x in d.get("sides") or []:
+        if isinstance(x, dict) and x.get("name") in briefs:
+            x["brief"] = briefs[x["name"]]
+        if isinstance(x, dict) and x.get("name") in lists:
+            x["hand_in"] = lists[x["name"]]
+    return d
+
+
+def _unfilled_served_contract(path) -> str:
+    """'<code> [variant]' when the file at `path` is a served participant contract with no hole filled --
+    byte for byte the text the writer serves, and the files that contract writes beside it either absent
+    or as served -- else ''. Such a file holds no work of anyone's."""
+    try:
+        from .coupling_knowledge import participant_companions, participant_contract_text, participant_variants
+        text = Path(path).read_text(errors="replace")
+    except Exception:                                          # noqa: BLE001
+        return ""
+    for key, words in participant_variants().items():
+        for word in words:
+            cand, err = participant_contract_text(key, word)
+            if err or not cand or cand.rstrip() != text.rstrip():
+                continue
+            comps, _e = participant_companions(key, word)
+            if all(not (Path(path).parent / nm).exists()
+                   or (Path(path).parent / nm).read_text(errors="replace").rstrip() == tx.rstrip()
+                   or nm == "CMakeLists.txt" for nm, tx in comps or []):
+                return f"{key}" + (f" '{word}'" if word else "")
+    return ""
+
+
+def _problem_data_keys(text: str) -> list:
+    """The config.json keys a served contract reads through openpaso_interface.problem_data (batch 10Q item 23): the
+    library's need_keys of each problem_data call's own `need`, `dim` and `numbers` (literal arguments, as the served
+    text writes them), and each further datum of the library's one list (PROBLEM_DATA_KEYS) the contract takes from that
+    call's result (reaction, t0, E and nu beside lam and mu, ...: a subscript or .get of the name the result is bound
+    to); in the library's order. [] where the contract makes no such call or its text cannot be read."""
+    import ast as _ast
+    if not text or "problem_data(" not in text:
+        return []
+    try:
+        from participant_lib.openpaso_interface import PROBLEM_DATA_KEYS as _PDK, need_keys as _need_keys
+        from .contract_integrity import _parseable
+        tree = _ast.parse(_parseable(text))
+    except Exception:                                          # noqa: BLE001
+        return []
+    out: list = []
+    bound: set = set()
+    for node in _ast.walk(tree):
+        if not (isinstance(node, _ast.Call) and getattr(node.func, "id", getattr(node.func, "attr", "")) == "problem_data"):
+            continue
+        kw = {}
+        for k in node.keywords:
+            try:
+                kw[k.arg] = _ast.literal_eval(k.value)
+            except Exception:                                  # noqa: BLE001
+                continue
+        try:
+            got = _need_keys(tuple(kw.get("need") or ()), dim=int(kw.get("dim") or 2),
+                             numbers=tuple(kw.get("numbers") or ()))
+        except Exception:                                      # noqa: BLE001
+            continue
+        out += [k for k in got if k not in out]
+    for node in _ast.walk(tree):                               # the names the results are bound to
+        if (isinstance(node, _ast.Assign) and isinstance(node.value, _ast.Call)
+                and getattr(node.value.func, "id", getattr(node.value.func, "attr", "")) == "problem_data"):
+            bound |= {t.id for t in node.targets if isinstance(t, _ast.Name)}
+    taken = []
+    for node in _ast.walk(tree):
+        key = None
+        if (isinstance(node, _ast.Subscript) and isinstance(node.value, _ast.Name) and node.value.id in bound
+                and isinstance(node.slice, _ast.Constant)):
+            key = node.slice.value
+        elif (isinstance(node, _ast.Call) and isinstance(node.func, _ast.Attribute) and node.func.attr == "get"
+              and isinstance(node.func.value, _ast.Name) and node.func.value.id in bound and node.args
+              and isinstance(node.args[0], _ast.Constant)):
+            key = node.args[0].value
+        if isinstance(key, str) and key in _PDK and key not in out and key not in taken:
+            taken.append(key)
+    if "E" in taken or "nu" in taken:                          # a material stated as E and nu: both of them
+        taken += [k for k in ("E", "nu") if k not in taken]
+    order = {k: i for i, k in enumerate(_PDK)}
+    return out + sorted(taken, key=lambda k: order.get(k, len(order)))
+
+
+def _config_lacks(cfg_path, keys: list) -> list:
+    """The keys of `keys` the config.json at `cfg_path` does not hold (it reads that one file and returns
+    names only; [] when it cannot be read)."""
+    try:
+        txt = Path(cfg_path).read_text(errors="replace")
+    except OSError:
+        return []
+    have = set(re.findall(r'^\s*"([^"]+)"\s*:', txt, re.M))
+    return [k for k in keys if k not in have]
+
+
+def _side_problem(name: str, wd: Path, cell, copy: bool = True) -> tuple:
+    """(problem, note): side `name`'s problem as supplied: problem_<name>.json AS RECORDED AT THE SESSION'S START
+    (core.problem_record, batch 10Q item 1, 12 Nov 2026), copied from the record into the side's folder `wd` when the
+    folder holds none, and returned from the record, never from a file the agent may have edited since. Where no
+    problem was recorded (a session started without problem files), the working directory's (OPENPASO_CELL_WORKDIR)
+    problem_<name>.json is copied, and read from it. A problem file beside config.json that differs from the supplied
+    one is named: every problem file of a side must state the supplied problem, or the label is withheld. (None, why)
+    when no problem is supplied for the side. copy=False reads the same problem and writes nothing."""
+    import shutil as _sh
+    from core import problem_record as _PR
+    fname = f"problem_{name}.json"
+    beside = Path(wd) / fname
+    src = (Path(cell) / fname) if cell else None
+    sup = _PR.supplied_text(cell, name) if cell else None
+    note = ""
+    try:
+        if not copy:
+            pass
+        elif sup is not None:
+            if not beside.is_file():
+                beside.write_bytes(sup.data)
+                note = f"{fname} copied beside config.json from the problem supplied at the session's start"
+            elif beside.read_bytes() != sup.data:
+                note = (f"{beside} is not {fname} as supplied at the session's start: every problem file of this "
+                        f"side must state the supplied problem, or the label is withheld")
+        elif src is not None and src.is_file() and src.resolve() != beside.resolve():
+            if not beside.is_file():
+                _sh.copy2(src, beside)
+                note = f"{fname} copied from your working directory beside config.json"
+            elif beside.read_bytes() != src.read_bytes():
+                note = (f"{beside} differs from {src}, the problem file your working directory holds: the label is "
+                        f"withheld while the problem files of this side differ")
+    except OSError as exc:
+        return None, f"{fname} could not be copied beside config.json ({exc})"
+    if sup is not None:
+        if sup.content is None:
+            return None, f"{fname} as supplied at the session's start {sup.why}"
+        return dict(sup.content), note or f"{fname} lies beside config.json, as supplied at the session's start"
+    if not beside.is_file() and not (src is not None and src.is_file()):
+        return None, (f"no {fname} in your working directory" if cell else
+                      f"no {fname} beside config.json, and no working directory is declared to this server")
+    read = src if (src is not None and src.is_file()) else beside
+    try:
+        d = json.loads(read.read_text())
+    except (OSError, ValueError) as exc:
+        return None, f"{read} could not be read ({type(exc).__name__})"
+    if not isinstance(d, dict):
+        return None, f"{read} is not a JSON object"
+    return d, note or f"{fname} lies beside config.json"
+
+
+# ── THE ONE PREPARATION OF A SIDE, BEHIND BOTH DOORS ─────────────────────────────────────────────────────────────────
+# prepare_coupling prepares every side it is given, and prepare_simulation the one side of a session that supplies one
+# problem; both call _prepare_side, the one writer of a side's config.json and the one text of its hand-in list. Until
+# then each door had a writer of its own (prepare_coupling the contract's keys in the contract's order, prepare_
+# simulation a key list of its own, written 15 Nov 2026 after 23 of 40 single-code runs that did not pass had opened
+# with it and were unjudged for want of config.json's problem part and the dumps). Measured on the 16 one-code problem
+# kinds, each door alone and one after the other: the two config.json differed in every kind (the order of the
+# declarations; level, nx and ny; "kinematics" a placeholder through one door and filled or absent through the other);
+# prepare_coupling wrote none for the 7 kinds no served contract solves; and the two doors called in one session left
+# two config.json and two problem files for the one side in each of the other 9 (three sessions of a 48-run probe ended
+# so, none of them correct). Now: one config.json and one problem file beside it for a side in a session, whichever
+# door is called first; the same rows through either door; the second call says where they are and that it left them.
+_DISPLACEMENT_EQUATIONS = ("elasticity", "thermoelastic", "near_incompressible", "viscoelastic")
+
+
+def _session_sides(cell) -> list:
+    """The names of the sides a session declares: its problem files as recorded at its start (core.problem_record),
+    else the problem_<s>.json its working directory holds now; [] where no working directory is declared or it
+    declares none."""
+    from core import problem_record as _PR
+    if not cell or not Path(cell).is_dir():
+        return []
+    _wd, rec = _PR.session_of(cell)
+    if rec:
+        return [s.side for s in rec.values()]
+    return [q.name[len("problem_"):-len(".json")] for q in sorted(Path(cell).glob("problem_*.json"))
+            if _PR.PROBLEM_NAME.match(q.name)]
+
+
+def _session_declares(cell, named=()) -> tuple:
+    """(sides, coupled): THE SIDES A SESSION DECLARES AND WHETHER THEY ARE COUPLED, read from its problem files and
+    never from the length of one call's list: the sides its problem files name (_session_sides), then the sides a call
+    names beside them (`named`: a side that has no problem file is declared by the call that names it); coupled where
+    there is more than one, or where a problem file states an interface (openpaso_interface.interface_declared, the
+    one definition the checks and every served contract read). Until then one side of a session that holds two problem
+    files, called alone, was prepared as the one code of a single-code result."""
+    sides = list(_session_sides(cell))
+    have = {str(s_).lower() for s_ in sides}
+    sides += [n_ for n_ in named if str(n_).lower() not in have]
+    coupled = len(sides) > 1
+    if not coupled and cell:
+        try:
+            from participant_lib.openpaso_interface import interface_declared as _idecl
+            coupled = any(isinstance(p_, dict) and _idecl(p_) for p_ in
+                          (_side_problem(s_, Path(cell), cell, copy=False)[0] for s_ in sides))
+        except Exception:                                      # noqa: BLE001
+            pass
+    return sides, coupled
+
+
+def _side_home(name: str, cell, asked=None) -> tuple:
+    """(folder, its config.json or None): WHERE SIDE `name` IS PREPARED IN THIS SESSION, read from its files. The
+    folder a call names for it (`asked`) where that holds a config.json; else the folder -- the working directory, then
+    the folders in it -- whose config.json is this side's by the checks' own rule (core.catalogue_inputs.side_claim:
+    its problem file beside config.json, else its folder's name); else, with no config.json of the side's yet, `asked`,
+    or the working directory where the call names none."""
+    if asked is not None and (Path(asked) / "config.json").is_file():
+        return Path(asked), Path(asked) / "config.json"
+    if cell and Path(cell).is_dir():
+        from core.catalogue_inputs import side_claim as _claim
+        from .result_audit import _SCRATCH as _scratch
+        try:
+            below = sorted(d for d in Path(cell).iterdir()
+                           if d.is_dir() and d.name not in _scratch and not d.name.startswith("."))
+        except OSError:
+            below = []
+        for d in [Path(cell)] + below:
+            try:
+                if (d / "config.json").is_file() and str(name).lower() in _claim(d)[0]:
+                    return d, d / "config.json"
+            except OSError:
+                continue
+    return (Path(asked) if asked is not None else Path(cell)), None
+
+
+def _a_side_prepared(cell, sides) -> bool:
+    """Whether any side in `sides` is prepared in the session at `cell`: its config.json is on disk where _prepare_side
+    writes it (_side_home, the checks' own claim of a config.json by a side), so prepare_coupling has run and its reply
+    reached the task holder. False for no side and for no working directory."""
+    return bool(cell) and any(_side_home(s_, cell)[1] is not None for s_ in sides)
+
+
+def _side_kinematics(solver: str, prob, word: str = "") -> str | None:
+    """THE MODEL A SIDE'S config.json DECLARES FOR IT, ONE RULE FOR BOTH DOORS (decision D6): "finite_strain", filled,
+    where the side has a displacement and its code's served solid deck solves at finite strain (coupling_knowledge.
+    contract_kinematics: FEBio's solid elements); it is no task datum. None otherwise: small strain is the checks'
+    default, and no line asks for it. The side has a displacement where its problem file's equation is one of a
+    displacement (_DISPLACEMENT_EQUATIONS; a file that states no equation: where it states lam or E), and with no
+    problem file where its contract is the code's of a displacement (`word`). Until then prepare_simulation asked every
+    such side for the model in a placeholder and prepare_coupling filled it for the FEBio contract alone; measured on
+    18 one-code runs of the six kinds with a displacement: the 9 runs on FEniCSx, deal.II and Kratos all wrote the
+    default, one 4C run wrote a word the checks do not read, and of 5 FEBio placeholders 2 were set to "small_strain"
+    and 2 left in place."""
+    try:
+        from .coupling_knowledge import contract_kinematics as _ckin
+        if isinstance(prob, dict) and prob:
+            eq = str(prob.get("equation") or "").strip().lower().replace("-", "_").replace(" ", "_")
+            if eq in _DISPLACEMENT_EQUATIONS or (not eq and any(k_ in prob for k_ in ("lam", "E"))):
+                return _ckin(solver, "elastic")
+            return None
+        return _ckin(solver, word)
+    except Exception:                                          # noqa: BLE001
+        return None
+
+
+# A CODE'S OWN POINT EVALUATION, THE ONE TABLE OF THE CODES (item 4 of the hand-in list): the call with which a
+# program of the code reads its own solved field at any point of its mesh, each entry measured on this install on a
+# field that the space holds exactly (quadratic, or linear on degree 1), read at points that are no node: deal.II
+# 9.8.0-pre VectorTools::point_value, the vector form on a 3-D FE_Q(1) displacement, to 8.9e-16; dolfinx 0.10.0
+# Function.eval after bb_tree, compute_collisions_points and compute_colliding_cells, P2 vector and scalar, 6.7e-16;
+# NGSolve 6.2.2604 gf(mesh(xs, ys)), VectorH1 and H1 of order 2, 2.4e-15; scikit-fem 12.0.1 basis.probes(P) @ x,
+# ElementVector(P2) and P2, 1.3e-15; DUNE-fem one Sampler(uh) reused, Lagrange order 2 with two components and one,
+# 4.4e-16 (0.75 ms a point against 1.18 ms for pointSample(uh, p), which builds a sampler at every call, on a 72 x 56
+# triangle grid); Kratos 10.3.0 BinBasedFastPointLocator2D/3D with FindPointOnMesh, a linear DISPLACEMENT on triangles,
+# tetrahedra and hexahedra, 3.3e-15. 4C and FEBio have none in their program, the binary their deck drives
+# (_NO_POINT_EVALUATION): their item 4 says so and keeps the participant library's recipe, the route openPASO serves
+# then. SPARTA holds no field to read at a point.
+_OWN_POINT_EVALUATION = {
+    "dealii": ("deal.II's own point evaluation, VectorTools::point_value(dof_handler, solution, p, values), values a "
+               "Vector<double> of the field's components (dim of them for a displacement; the form "
+               "VectorTools::point_value(dof_handler, solution, p) returns a scalar field's one value)"),
+    "fenics": ("FEniCSx's own point evaluation, uh.eval(points, cells), points an (n, 3) array (z = 0 in 2-D) and "
+               "cells the first cell dolfinx.geometry.compute_colliding_cells(mesh, compute_collisions_points("
+               "bb_tree(mesh, mesh.topology.dim), points), points) lists for each point; it returns an (n, the "
+               "field's components) array"),
+    "ngsolve": ("NGSolve's own point evaluation, gfu(mesh(xs, ys)) (with zs in 3-D), xs and ys NumPy arrays of the "
+                "points' coordinates, every point in one call; it returns an (n, c) array, n the points and c the "
+                "field's components, and a component of a compound space is gfu.components[i](mesh(xs, ys)): a "
+                "velocity gfu.components[0] gives (n, 2), and the pressure gfu.components[1], one velocity component "
+                "gfu.components[0].components[i] and a scalar GridFunction give (n, 1), their values vals[:, 0] "
+                "(measured on this install, NGSolve 6.2.2604, VectorH1(order=2) * H1(order=1) and H1(order=2) on 4 x "
+                "4 squares of triangles, three points: (3, 2) for the velocity, (3, 1) for the other three, and "
+                "vals[:, 0] matched the fields set to 1e-15; signal: f'{vals[0]:.11e}' on an (n, 1) array stops with "
+                "TypeError: unsupported format string passed to numpy.ndarray.__format__, vals[0] being a row)"),
+    "skfem": ("scikit-fem's own point evaluation, basis.probes(P) @ x, P the points as a (dim, n) array; for an "
+              "ElementVector basis the product holds every point's first component, then every point's second"),
+    "dune": ("DUNE-fem's own point evaluation, one sampler = Sampler(uh) of dune.fem.utility, built once, and "
+             "sampler.pointSample(p) for each point p = [x, y] ([x, y, z] in 3-D); it returns the field's components "
+             "at p (pointSample(uh, p) builds a new sampler at every call and takes longer)"),
+}
+# Kratos is not in the table: its knowledge serves the route its one-code runs take and that gives their values
+# (fact 13: KM.VtkOutput writes the model part with its cells, probe_field reads it at the points), so its item 4 stays
+# as it was and names no second route (its own BinBasedFastPointLocator was measured too, 3.3e-15 on triangles,
+# tetrahedra and hexahedra, and is not served here).
+_OWN_POINT_EVALUATION["dune-fem"] = _OWN_POINT_EVALUATION["dunefem"] = _OWN_POINT_EVALUATION["dune"]
+_OWN_POINT_EVALUATION["fenicsx"] = _OWN_POINT_EVALUATION["dolfinx"] = _OWN_POINT_EVALUATION["fenics"]
+_OWN_POINT_EVALUATION["scikit-fem"] = _OWN_POINT_EVALUATION["scikitfem"] = _OWN_POINT_EVALUATION["skfem"]
+_OWN_POINT_EVALUATION["deal.ii"] = _OWN_POINT_EVALUATION["dealii"]
+# A CODE WITH NONE IN ITS PROGRAM, stated in its item 4 before the recipe
+_NO_POINT_EVALUATION = {
+    "fourc": "4C has no point evaluation in its program, the binary its deck drives, which writes its field to output files",
+    "febio": ("FEBio has no point evaluation in its program, the binary its deck drives, which writes its field to "
+              "output files"),
+}
+_NO_POINT_EVALUATION["4c"] = _NO_POINT_EVALUATION["fourc"]
+
+
+def _point_values_item(root, solver: str = "", own_program: bool = False) -> str:
+    """Item 4 of a side's hand-in list, ONE RULE WITH THE SIDE'S PROGRAM PUT IN: each value of a file of point values is
+    the side's own field at the point, read inside the program that solved the level by the code's own point
+    evaluation (_OWN_POINT_EVALUATION) where that program is the side's own (`own_program`: no served contract solved
+    the level) and its code has one; else by the audit's one evaluation text (result_audit._own_cell_read,
+    _own_cell_script), the participant library's recipe on the level's dump and cells, the library looked for under
+    `root` -- the route of a code with none (_NO_POINT_EVALUATION says so for a deck code), and of a served contract's
+    program, which writes the dump and no file of point values. Until then item 4 led every side with the recipe and named the code's own evaluation after it; a
+    program of a compiled code that took the recipe read its values in a second, Python-side program through a dump
+    and a cells file it had to write in VTK's order, and the values went wrong there (cells that fold, files that read
+    zero, evaluations that ran out of time) while the same programs' own point_value read them right."""
+    from .result_audit import _own_cell_read as _ocr, _own_cell_script as _ocs
+    code = (solver or "").strip().lower()
+    own = _OWN_POINT_EVALUATION.get(code) if own_program else None
+    if own:
+        return ("4. For each level k: the files of point values your task prescribes, each value the side's own field "
+                "at the point, read inside the program that solved the level by " + own + ", never an index into an "
+                "array or a nearest node: every value is compared with field_level<k>.csv read at its point.\n")
+    none = _NO_POINT_EVALUATION.get(code)
+    return ("4. For each level k: the files of point values your task prescribes"
+            + (". " + none + ": each value is " if none else ", each value ") + _ocr(root) + ", "
+            "never an index into an array, a copy into another space, a slice of a vector's components by position "
+            "or a nearest node: every value is compared with field_level<k>.csv read at its point. " + _ocs(root)
+            + "\n")
+
+
+def _served_program_in(folder) -> bool:
+    """Whether the side's program in `folder` is a served participant contract: a contract this session wrote into the
+    folder (contract_integrity's records of what write_participant_contract wrote and what prepare_coupling prepared)
+    that is still on disk there. A record whose file is gone says nothing: the folder holds no served program."""
+    import os as _os
+    try:
+        from .contract_integrity import _PREPARED, _WRITTEN
+        f = str(Path(folder).resolve())
+        paths = [q for q in _WRITTEN if _os.path.dirname(q) == f]
+        paths += [pp for _w, pp in (_PREPARED.get(f) or {}).values()]
+        return any(_os.path.isfile(q) for q in paths)
+    except Exception:                                          # noqa: BLE001
         return False
-    return ("NOT VERIFIED --" in text or "NOT VERIFIED —" in text
-            or "IS NOT A COUPLED RESULT" in text)
+
+
+# THE NODES OF A CODE'S OWN CELLS, in item 2 of the hand-in list where the code's dofs are not the field's values at
+# them. NGSolve's order-2 H1 and VectorH1 spaces hold the vertex values in their vertex dofs and coefficients of the
+# hierarchical basis in their edge dofs (measured on NGSolve 6.2.2604 by 44f66067's test: on a quadratic field the edge
+# dofs missed the midpoint values by up to 3.53, the field evaluated there matched them to 1e-14). A dump of the vertices
+# alone, declared degree 1 to fit its 3-node cells, is the field's degree-1 interpolant, and the weak-form check reads it
+# as a degree-1 field: measured on solves of a steady flow, the field that solves the problem, a Stokes field and one
+# with the convection's sign flipped all passed it on a vertex dump; on the 6-node dump the first passed and the other
+# two failed.
+# THE ROUTINE THAT BUILDS THE CELLS OF A LATTICE, named where the cells of a code are built anew because its dump's
+# nodes are not its dofs: NGSolve's sentence, which the item's cell writers follow. The library's lattice_cells is
+# code-agnostic (the served 4C participant builds its cells with it); a code whose dofs are the values at its nodes takes
+# its cells from its own connectivity through vtk_permutation. Measured, development round 24: three NGSolve runs of the
+# 122B spent 27 of their 57 runs building 6-node cells of a grid of squares by walking the mesh's topology, and item 2
+# named write_cells and vtk_permutation only. In the code-agnostic part of item 2 the clause changed every code's list,
+# and the first reply of DUNE's SIPG advection-diffusion (35,875 characters) crossed _WORD_BOUND_CHARS and lost its
+# closing sentence (_true_to_its_length). Measured here: lattice_cells' triangles are, as sets of corners, those of
+# NGSolve's MakeStructured2DMesh(quads=False, flip_triangles=True) (not of its default diagonal), its degree-2 edge
+# nodes the midpoints in VTK order, and its quadrilaterals those of quads=True.
+_DUMP_NODES = {
+    "ngsolve": ("; an order-2 field's nodes are those of its 6-node cells, the vertices and the edge midpoints, "
+                "declared degree 2: a midpoint value is gfu(mesh(xm, ym)), the field evaluated there, because the edge "
+                "dofs of an order-2 H1 or VectorH1 space are coefficients of the hierarchical basis, not the field's "
+                "values; a dump of the vertices alone declared degree 1 is the field's degree-1 interpolant, and the "
+                "weak-form check cannot tell it from a field that solves another problem (measured: a Stokes field and "
+                "a field with the convection's sign flipped passed it on a vertex dump and failed it on the 6-node "
+                "dump); lattice_cells(counts, degree, index, simplices) of openPASO's participant library builds the "
+                "cells of a structured lattice, counts its cells per axis and index(i, j) the dump's row of lattice "
+                "point (i, j), i = 0..degree * nx along x, each square cut from its (0, 0) to its (1, 1) corner with "
+                "simplices=True"),
+}
+
+
+def _hand_in_list(folder, said: str, transient: bool, root=None, coupled: bool = False, solver: str = "",
+                  own_program: bool = False) -> str:
+    """THE HAND-IN LIST OF A SIDE, of any number of sides, the one text through either door (_prepare_side): `said`,
+    what became of its config.json in `folder`; its per-level dumps with their cells; its weights file; its files of
+    point values (_point_values_item: by its code's own point evaluation inside its own program, `own_program`, else by
+    the audit's one evaluation text, the library looked for under `root`, the session's working directory); for a side
+    with a partner (`coupled`), its files of interface values (_iface_file, the deliverables step's statement) and their
+    weights; its run log."""
+    from .result_audit import DUMP_ROW_VALUES as _row_is_the_field
+    from .result_audit import _library_path as _lp
+    from .workspace_advisor import RUN_LOG_RULE as _one_level_one_process
+    root = root or folder
+    run_log = 6 if coupled else 5
+    # ONE PLACE FOR THE PARTICIPANT LIBRARY IN ONE LIST: the copy the audit's finder names for the side (_library_path
+    # under `root`, the place item 4 states): the copy the served contract wrote beside the side's participant, else
+    # the copy outside the product tree. Item 2 named the second for every side. Measured: a served participant imports
+    # the copy in its own folder, run alone and by the coupling; a script in a folder that holds no copy imports
+    # neither until one is on sys.path
+    _lib = _lp(root)[0]
+    return ("# THE HAND-IN THE CHECKS READ (" + ("a coupled side" if coupled else "one code") + "), in " + str(folder)
+            + "\n"
+            f"1. {said}.\n"
+            "2. For each level k: field_level<k>.csv, your field at the mesh nodes (columns x, y[, z] and the "
+            "field's, under the names your files of point values use)"
+            + _DUMP_NODES.get((solver or "").strip().lower(), "")
+            + (", and every time step as field_level<k>_step<n>.csv" if transient else "")
+            + ", with cells_level<k>.json beside it ({\"degree\": k, \"cells\": node index lists into the dump's "
+            "rows, VTK order}): write_cells(path, cells, degree) of openPASO's participant library writes it, and "
+            "its vtk_permutation(<your element's reference nodes>) puts your code's node order into VTK's ("
+            "the participant library every participant imports"
+            + (f"; a script of yours puts {_lib} on sys.path first" if _lib else "") + "). "
+            # WHAT A ROW IS, for every element and code (result_audit.DUMP_ROW_VALUES, where it is measured)
+            + _row_is_the_field + "\n"
+            "3. The CSV solution_weights names (x, y[, z], w): the weight of each point of your per-level files of "
+            "point values.\n"
+            + _point_values_item(root, solver, own_program)
+            + ("5. For each level k: the files of interface values your task prescribes, each value " + _iface_file(root)
+               + "; the CSV \"interface_weights\" names (x, y[, z], w) holds the weight of each of those points.\n"
+               if coupled else "")
+            # THE RUN LOG, the one-code form of the coupling must-read's sentence ("add the print INSIDE it rather than
+            # in front of the log"): one statement of one fact for any number of sides. Measured on 48 one-code runs:
+            # in four the level's console was captured and then typed over or edited to add the line with the count of
+            # unknowns, and the result was not read for its run logs
+            # ONE PROCESS SOLVES ONE LEVEL, the rule that makes the log a level's, said here before the first log is
+            # written, to a side of one code as to a coupled side (workspace_advisor.RUN_LOG_RULE, where it is
+            # measured): development round 11, 16 runs solved every level in one process after reading this item,
+            # which said "the run that solved the level" and not that a run solves one
+            + f"{run_log}. For each level k: the run log your task prescribes is the capture of the run that solved "
+            "the level, made by that run's own redirect (`<the run's command> > <the log> 2>&1`); a line the log holds "
+            "besides the console is printed by your script inside that run, never added to the log afterwards. "
+            + _one_level_one_process + "\n\n")
+
+
+def _code_key(solver: str) -> str:
+    """The key of a code as the session's record of its sides holds it (core.registry's name: fourc, fenics, ...); the
+    name as given, in lower case, where no backend answers to it."""
+    s = str(solver or "").strip()
+    try:
+        from core.registry import get_backend
+        b = get_backend(s)
+        if b:
+            return b.name()
+    except Exception:                                          # noqa: BLE001
+        pass
+    from .coupling_knowledge import _ALIAS_CANON
+    return _ALIAS_CANON.get(s.lower(), s.lower())
+
+
+def _prepared_for(code: str, sides=None, folder=None, replaces: bool = False) -> str:
+    """THE SENTENCE OF FACT AT A CHANGE OF CODE, one rule for any number of sides: where every side a call may be for
+    is prepared in this session (core.problem_record.prepared_sides: the code of each side's first preparation) and none
+    of them for `code`, the code the call names, the one sentence its reply opens with: which code each of those sides
+    was prepared for, that this reply serves `code`'s knowledge, and that a hand-in of each is that of the code it was
+    prepared for, its run logs read for that code's own lines. The sides a call may be for: those it names (`sides`,
+    each with the code it names for it: prepare_coupling); else the side prepared in `folder` (write_participant_
+    contract's folder); else every side of the session, those its problem files declare (_session_declares) and those
+    it prepared (prepare_simulation, which names none). '' where one of those sides is not prepared yet (the call may
+    be its first) or is prepared for `code`: nothing is refused, and a session that prepares a code for each of its
+    sides is told nothing. `replaces`: the call prepares the sides it names (prepare_coupling, before its preparation
+    records anything), so a side that has not run yet (core.problem_record.has_run) is told nothing either: the call's
+    preparation replaces its record (record_prepared)."""
+    import os as _os
+    from core import problem_record as _PR
+    from .result_audit import code_name as _nm
+    held = _PR.prepared_sides(folder=folder)
+    if not held:
+        return ""
+    y = _code_key(code)
+    if sides is not None:
+        names = [str(s).lower() for s in sides]
+    else:
+        names = [k for k, p in held.items() if folder is not None and p.folder == _PR._key(folder)]
+        if not names:
+            _cell = _os.environ.get("OPENPASO_CELL_WORKDIR")
+            names = list(dict.fromkeys([str(s).lower() for s in (_session_declares(_cell)[0] if _cell else [])]
+                                       + list(held)))
+    if not names or any(n not in held for n in names) or any(held[n].code == y for n in names):
+        return ""
+    if replaces and any(not _PR.has_run(held[n], _PR._prepared_session(None, folder), folder) for n in names):
+        return ""
+    mine = [held[n] for n in names]
+    if len(mine) == 1:
+        p = mine[0]
+        return (f"Side {p.side} was prepared for {_nm(p.code)} in this session; this reply serves {_nm(y)}'s "
+                f"knowledge; a hand-in of side {p.side} is that of the code it was prepared for, and its run logs are "
+                f"read for {_nm(p.code)}'s own lines.")
+    listed = [f"side {p.side} for {_nm(p.code)}" for p in mine[1:]]
+    return (f"Side {mine[0].side} was prepared for {_nm(mine[0].code)}"
+            + "".join(f", {x}" for x in listed[:-1]) + f" and {listed[-1]} in this session; this reply serves "
+            f"{_nm(y)}'s knowledge; a hand-in of each of these sides is that of the code it was prepared for, and its "
+            f"run logs are read for that code's own lines.")
+
+
+def _prepare_side(name: str, solver: str, folder, cell, *, alone: bool, text: str = "", word: str = "",
+                  role: str = "", partner: str = "", replaced: str = "") -> dict:
+    """THE ONE PREPARATION OF A SIDE: its config.json in `folder` (_side_home), its problem file beside it, and its
+    hand-in list. `text`: the served contract written for the side ('' where none is: the side's script is its own,
+    from the code's template); `word` that contract's variant; `alone`: the side has no partner; `role`, `partner`:
+    a coupled side's; `replaced`: said where this call replaced an unfilled contract of another variant, whose
+    config.json of placeholders goes with it.
+
+    config.json (_placeholder_config) states, in this order: every key of the side's problem as supplied at the
+    session's start, unchanged (_side_problem, which copies the problem file beside it where the folder holds none);
+    the side's declarations in their one order (_DECLARED_ORDER) -- its element where its script reads it (a side's
+    own script; a contract that reads it), its printing and its linear solve, the time integrator and the law of its
+    step for a problem that states t_end, the model its code solves where that is the code's (_side_kinematics), the
+    weights of its points, and for a side with a partner its coupling tolerance and the points and weights of its
+    interface file; then the keys only the served contract reads, where one is written. A side without a partner
+    states no interface, partner, role or receives key (_N1_ABSENT_KEYS).
+
+    A config.json that is already there is left as it is, and the reply says so; one that still holds placeholders
+    alone and lacks a key this call writes (the contract's own keys, where the other door prepared the side first) is
+    written again with them. Returns {"config": its path or None (a contract that reads no config.json, and no problem
+    file), "written": this call wrote it, "said": what became of it, "note": the same for a coupled side's entry,
+    "keys", "problem", "problem_note", "kinematics", "hand_in": the side's hand-in list (_hand_in_list), '' where no
+    config.json is written}.
+
+    The session records the code the side is prepared for (core.problem_record.record_prepared, in the session of
+    `cell`, else of `folder`); the record holds from the side's first run (a preparation before it replaces it), and
+    the side is that code's: its config.json's model and its hand-in list are written for the code it was prepared
+    for, whichever code this call names (at a change of code the call's code is the knowledge its reply serves,
+    _prepared_for)."""
+    from .contract_integrity import config_keys as _ckeys_of
+    folder = Path(folder)
+    code = _code_key(solver)
+    try:
+        from core.problem_record import record_prepared as _record_prepared
+        code = _record_prepared(name, code, folder, cell).code or code
+    except Exception:                                          # noqa: BLE001
+        pass
+    prob, prob_note = _side_problem(name, folder, cell, copy=False)
+    keys = (_ckeys_of(text) if text else [])
+    # THE PROBLEM DATA THE CONTRACT READS THROUGH THE LIBRARY (batch 10Q item 23, 13 Nov 2026): a served contract
+    # that takes the problem from config.json through openpaso_interface.problem_data names what it needs in that
+    # call, and the library gives those keys (need_keys, over its one list PROBLEM_DATA_KEYS); config_keys sees
+    # only the keys a contract reads itself, so a side with no problem file was not asked for its domain
+    keys = keys + [k_ for k_ in _problem_data_keys(text) if k_ not in keys]
+    # THE INTERFACE IS DECLARED ONCE, IN config.json: a contract that reads it through openpaso_interface.
+    # interface_geometry names no key in its text, so a coupled side's config.json gets the shorthand "iface"
+    # (one face of its box), which that reader takes with "interface" and "interface_legs"
+    if (keys and not alone and "interface_geometry(" in text
+            and not any(k_ in keys for k_ in ("interface", "iface", "interface_legs"))
+            and not any(k_ in (prob or {}) for k_ in ("interface", "iface", "interface_legs"))):
+        keys = keys + ["iface"]            # (a problem file that states the interface states it once)
+    # THE ELEMENT IS DECLARED IN config.json TOO, for one side and several: a contract that reads it through
+    # openpaso_interface.declared_degree (with no default) names no key in its text, so its config.json gets
+    # the "element" placeholder, which that reader takes with "degree"
+    # (also where the contract's keys hold "degree": the two keys are one datum, so its lines say that one of
+    # them stays; until batch 10Q the degree's line alone was written there, offered for deletion, and the
+    # 4C thermoelastic contract stopped on "ELEMENT: its config.json declares no element");
+    # and a side whose script is its own declares it for the checks, which read its formal order from it
+    if ((keys and "declared_degree(" in text) or (not text and prob)) and "element" not in keys:
+        keys = keys + ["element"]
+    # A TRANSIENT SIDE DECLARES ITS TIME INTEGRATOR AND THE LAW OF ITS STEP, whatever its contract (batch 10Q
+    # item 9, 12 Nov 2026; Christian Cyron's fourth review, N1): a side is transient when its problem states
+    # t_end (catalogue_inputs._transient: the problem's time interval, never a contract's text), and the checks
+    # read its formal order from "time_scheme" and "dt_over_h" (the step refined with the mesh), so its
+    # config.json gets both placeholders; where no problem file is supplied, the problem's t_end is the
+    # contract's t_end key. Until then only a contract whose text called declared_theta got "time_scheme", and
+    # no side got "dt_over_h": a correct C4 result made through this preparation was NOT VERIFIED (its
+    # convergence and weak form not checkable), and FB2's FEBio side got neither
+    _t_end = (prob or {}).get("t_end") if prob else ("t_end" if "t_end" in keys else None)
+    transient = _t_end not in (None, "", 0, False)
+    if (keys or prob) and transient:
+        keys = keys + [k_ for k_ in ("time_scheme", "dt_over_h") if k_ not in keys]
+    # A SIDE WITH A PARTNER DECLARES THE COUPLING TOLERANCE IT RUNS WITH (batch 10Q item 20, 13 Nov 2026;
+    # Christian Cyron's confirmation, C2): the interface statistics' iteration allowance is read from
+    # config.json "coupling_tol", and without it they are not judged by their rate; no served contract reads
+    # the key, so its placeholder is written here, for every side with a partner
+    if (keys or prob) and not alone and "coupling_tol" not in keys:
+        keys = keys + ["coupling_tol"]
+    # THE MODEL THE SIDE'S CODE SOLVES IS DECLARED WITH IT, filled, by one rule for both doors (_side_kinematics), and
+    # no line asks for it where that rule fills none, whatever keys the contract reads (development round 22: the 4C
+    # thermo-elastic contract reads the key, its side was served a placeholder "as your task states it", and the task's
+    # "plane strain" went into it)
+    kin = _side_kinematics(code, prob, word)
+    keys = [k_ for k_ in keys if k_ != "kinematics" or kin]
+    if kin and "kinematics" not in keys:
+        keys = keys + ["kinematics"]
+    # EVERY SIDE DECLARES THE WEIGHTS OF ITS POINTS, for one side and several (11D item 12, 16 Nov 2026): the
+    # hand-in check weighs each per-level file of point values with the weights the side declares for its points
+    # ("<kind>_weights", result_audit.file_points_weights), and the served instructions name the key (measured on
+    # 0bb0ed02: FB2's one side and four controls prepared without the placeholder declared none, their hand-in
+    # NOT_CHECKABLE and no label)
+    if (keys or prob) and "solution_weights" not in keys:
+        keys = keys + ["solution_weights"]
+    # EVERY SIDE DECLARES ITS PRINTING AND ITS LINEAR SOLVE, for one side and several: the catalogue judges a side's
+    # solve against the tolerance it declares, with one code and with several; a side that was not asked declared
+    # none (measured: no coupled deal.II side of two probes declared a solver tolerance)
+    if keys or prob:
+        keys = keys + [k_ for k_ in ("print_digits", "solver_tol", "solver_test") if k_ not in keys]
+    # A COUPLED SIDE DECLARES THE POINTS AND THE WEIGHTS OF ITS INTERFACE FILE THE SAME WAY (13A item 8;
+    # development round 3: the one hand-in wrote its interface files at its own nodes where the task prescribes
+    # points, the key reaching it first in couple_levels' next step after every level had converged): the
+    # placeholders carry their words (_KEY_WORDS); a side without a partner has no interface file
+    if (keys or prob) and not alone:
+        keys = keys + [k_ for k_ in ("interface_points", "interface_weights") if k_ not in keys]
+    ckeys = [k_ for k_ in keys if k_ not in _N1_ABSENT_KEYS] if alone else keys
+    out = {"config": None, "written": False, "said": "", "note": "", "keys": ckeys, "problem": prob,
+           "problem_note": prob_note, "kinematics": kin, "hand_in": ""}
+    # A SIDE WITH A PROBLEM FILE GETS ITS config.json WHATEVER ITS CONTRACT'S KEYS (the main session, item 6):
+    # the problem part comes from the problem file, and the placeholders of the contract's own keys are added
+    # where those keys are known
+    if not (keys or prob):
+        return out
+    cfg_path = folder / "config.json"
+    fresh = _placeholder_config(ckeys, code, role, partner, None if alone else _stated_receives(text),
+                                kinematics=kin, problem=prob)
+    placed = [k_ for k_ in re.findall(r'^\s*"([^"]+)"\s*:\s*<', fresh, re.M)]      # the keys written as placeholders
+    decl = [k_ for k_ in placed if k_ in _DECLARED_ORDER]
+    what = ("your declarations" if decl else "") + (
+        (" and " if decl else "") + "the keys the served contract reads" if len(decl) < len(placed) else "")
+    said_written = ("config.json is written: "
+                    + (f"the {len(prob)} keys of problem_{name}.json as supplied, unchanged and first (change none "
+                       f"of them), then " if prob else "")
+                    + f"{what} as <...> placeholders -- " + ", ".join(placed)
+                    + " -- each to replace (a <...> left is no JSON, so nothing reads the file until each is "
+                      "replaced)")
+    note_written = (f"written with {len(ckeys)} keys"
+                    + (f"; it states the {len(prob)} keys of problem_{name}.json unchanged first: add only "
+                       f"your own declarations, and change none of them" if prob else ""))
+    wanted = re.findall(r'^\s*"([^"]+)"\s*:', fresh, re.M)                        # every key this call writes
+    lack = _config_lacks(cfg_path, wanted) if cfg_path.exists() else []
+    try:
+        if lack and _config_still_placeholders(cfg_path) and all(
+                k_ in wanted for k_ in re.findall(r'^\s*"([^"]+)"\s*:', cfg_path.read_text(errors="replace"), re.M)):
+            # it holds no value of the agent's and none of its keys goes: written again with what it lacks (the
+            # contract's own keys, where the side was prepared before its contract was written)
+            cfg_path.unlink()
+    except OSError:
+        pass
+    if cfg_path.exists():
+        out["config"] = cfg_path
+        said = "config.json is already there and was left as it is"
+        if prob:
+            try:
+                from core.catalogue_inputs import problem_differences
+                have = json.loads(cfg_path.read_text() or "{}")
+                diff = problem_differences(have if isinstance(have, dict) else {}, prob)
+                said += (f"; it states every key of problem_{name}.json unchanged" if not diff else
+                         f"; it differs from problem_{name}.json as supplied in " + "; ".join(diff[:6])
+                         + " -- a difference withholds the label")
+            except (OSError, ValueError):
+                said += ("; it is no JSON yet (a <...> placeholder left, or a typing error), so no check reads it")
+        note = f"{cfg_path} already exists and was left as it is"
+        extra = ""
+        if kin and _config_lacks(cfg_path, ["kinematics"]):
+            extra += (f"; it does not declare \"kinematics\": \"{kin}\", the model this code solves: add it, so "
+                      f"that the checks judge that model")
+        # the keys only the served contract reads, where the file holds none of them: the side was prepared before its
+        # contract was written (by prepare_simulation, which prepares a side without a partner and writes no
+        # contract), and its config.json holds values (a line the agent deleted on purpose is not named)
+        _only = [k_ for k_ in wanted if k_ not in _DECLARED_ORDER and k_ not in (prob or {})]
+        if alone and text and _only and not replaced and all(k_ in lack for k_ in _only):
+            extra += f"; it lacks {', '.join(_only)}, which the served contract beside it reads: add them"
+        if replaced:
+            # kept because it holds values: they were written for the replaced contract
+            extra += ("; its values were written for the replaced contract" + (
+                f", and it lacks {', '.join(lack)}: move it aside and call prepare_coupling again "
+                f"for this contract's placeholders (they mark the alternatives), or add only the "
+                f"keys your task gives" if lack else ""))
+        out["said"], out["note"] = said + extra, note + extra
+    else:
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            cfg_path.write_text(fresh)
+        except OSError as exc:
+            out["said"] = out["note"] = f"config.json could not be written in {folder} ({exc})"
+            out["hand_in"] = f"# THE HAND-IN THE CHECKS READ: {out['said']}.\n\n"
+            return out
+        out.update(config=cfg_path, written=True, said=said_written, note=note_written)
+    # THE SIDE'S PROBLEM FILE BESIDE ITS config.json (the main session's item 6, 12 Nov 2026): one copy for a side,
+    # where its folder holds none (the working directory holds the supplied file itself), the layout openPASO's
+    # checks compare (config.json's problem part against the problem file beside it, key by key)
+    out["problem"], out["problem_note"] = _side_problem(name, folder, cell)
+    # (the library for the files of point values: under the working directory for one side, as prepare_simulation
+    # names it; beside each coupled side's own contract, the copy in its folder)
+    out["hand_in"] = _hand_in_list(folder, out["said"], transient, cell if alone else folder, coupled=not alone,
+                                   solver=code, own_program=not text and not _served_program_in(folder))
+    return out
+
+
+def _one_problem_preparation(solver: str) -> str:
+    """prepare_simulation's call of the one preparation: where the session declares it without being told more -- one
+    problem file, which names the side, and the solver of the call -- the side's preparation (_prepare_side) in the
+    folder it is prepared in already, else the working directory, and its hand-in list, the head of the reply. ''
+    where no working directory is declared, or the session declares no side or coupled sides (_session_declares, the
+    count prepare_coupling and the ladder read: several problem files, or one that states an interface;
+    prepare_coupling prepares a coupling's sides)."""
+    import os as _os
+    cell = _os.environ.get("OPENPASO_CELL_WORKDIR")
+    names, coupled = _session_declares(cell)              # the session's one count, as prepare_coupling and the ladder
+    if len(names) != 1 or coupled:
+        return ""
+    name = names[0]
+    if _side_problem(name, Path(cell), cell, copy=False)[0] is None:
+        return ""
+    folder, _cfg = _side_home(name, cell)
+    return _prepare_side(name, solver, folder, cell, alone=True)["hand_in"]
+
+
+def _config_still_placeholders(cfg_path) -> bool:
+    """True when the config.json at `cfg_path` still holds only what prepare_coupling wrote: every value
+    a <...> placeholder, or the level, side, receives, partner and kinematics it fills itself. It reads that one
+    file and returns a yes or no, nothing of its text."""
+    try:
+        cfg_text = Path(cfg_path).read_text(errors="replace") if Path(cfg_path).is_file() else ""
+    except OSError:
+        return False
+    rows = [ln.strip().rstrip(",") for ln in cfg_text.splitlines() if ":" in ln]
+    if not rows:
+        return False
+    # the problem part prepare_coupling copied from the problem file beside it, key by key (_side_problem)
+    _beside = sorted(Path(cfg_path).parent.glob("problem_*.json")) if Path(cfg_path).is_file() else []
+    try:
+        _prob = json.loads(_beside[0].read_text()) if len(_beside) == 1 else {}
+    except (OSError, ValueError):
+        _prob = {}
+    _prob = _prob if isinstance(_prob, dict) else {}
+    for r in rows:
+        k, _sep, v = r.partition(":")
+        v = v.strip()
+        if v.startswith("<") and v.endswith(">"):
+            continue
+        if k.strip().strip('"') in _prob and v == json.dumps(_prob[k.strip().strip('"')]):
+            continue
+        if k.strip().strip('"') in ("level", "side", "receives", "partner", "fourc_bin", "kinematics"):
+            continue
+        return False
+    return True
+
+
+def _side_interpreter(solver: str) -> str:
+    """The interpreter a side's command runs: the code's own Python, or for a code run from a binary
+    (its wrapper is Python) this server's Python, which carries numpy and meshio; '' if unknown."""
+    key = (solver or "").strip().lower()
+    try:
+        from core.registry import get_backend
+        _st, msg = get_backend(key).check_availability()
+        m = re.search(r"\bat\s+(\S+)", msg or "")
+        if m and m.group(1).endswith(("python", "python3")):
+            return m.group(1)
+    except Exception:                                          # noqa: BLE001
+        pass
+    return __import__("sys").executable if key in ("fourc", "4c", "febio", "sparta", "dealii") else ""
+
+
+def _worker_brief(name, solver, word, role, path, cfg_path, keys, interp, also, edit_values=(), words=None,
+                  problem_file: str = "", contract_note: str = "", root=None, listed: bool = False) -> str:
+    """THE BRIEF OF A SIDE A SERVED CONTRACT IS WRITTEN FOR: the side's task, for the context that writes its script.
+    `words` (result_audit.authoring, from the session's declared sides) says whose that is and words what depends on
+    it: where the side's data come from, what its run alone leaves, and the brief's last lines -- its check, and for a
+    worker the block that carries the side's part of the task. A side without a partner has no interface, imports or
+    exports, and its run alone ends in field_level1.csv (the third review's T2, 12 Nov 2026: the brief told it to
+    write imports.json and wait for an exports.json the n = 1 contract never writes). `problem_file`: the side's
+    problem file beside config.json, whose keys config.json states unchanged (the main session's item 6).
+    `contract_note`: where the side's problem file states an equation no served contract solves, which contract is
+    served instead and why (_variant_by_problem), said after the brief's first sentence. `root`: the session's
+    working directory, which the audit reads. `listed`: the side's hand-in list follows the brief (_prepare_side), so
+    the brief states nothing the list states (what config.json holds, the weights file)."""
+    from .result_audit import authoring as _authoring
+    words = words or _authoring([name, "partner"])
+    alone = not words["coupling"]
+    out = words["leaves"]
+    variant = f", variant='{word}'" if word else ""
+    prog = next((Path(a["path"]).name for a in also if str(a.get("path", "")).endswith(".cc")), "")
+    # the reference texts written beside the contract (4C: its deck skeletons), decision D4
+    refs = [Path(a["path"]).name for a in also if str(a.get("path", "")).endswith(".txt")]
+    from .result_audit import RUN_ALONE as _run_alone, RUN_ONE_COMMAND as _one_command
+    # ONE CALL PER TRIAL OF THE SCRIPT, AND ONE WRITE OF THE SETTINGS. A worker is ended by the harness after a fixed
+    # number of steps, whatever the clock says. Measured on 43 workers of 27 coupled runs: 12 of the 14 first workers on
+    # a deal.II or an NGSolve side were ended at that number after 3 to 9 minutes; each trial of the script cost them
+    # two calls (the run into standalone_run.log, then a read of that file), 4 to 9 trials a worker, and four workers
+    # set config.json's placeholders one edit at a time, 5 to 9 calls. The run step's command shows the log it keeps
+    # (the harness returns the end of a command's output), and the settings step says that one write sets them all.
+    steps = [
+        (f"You write the participant of the one code of a single-code result: {solver}"
+         + (f" ({word})" if word else "")
+         if alone else
+         f"You write side {name}'s participant for a code-coupled problem: {solver}, the {role.upper()} side"
+         + (f" ({word})" if word else "")) + f". The served contract is already at {path}"
+        + (f", with its program {prog} beside it" if prog else "")
+        + (f", with {' and '.join(refs)} beside it (this code's deck skeletons, reference text)" if refs else "")
+        + ((f", and its config.json is {cfg_path}." if listed else
+            f", and {cfg_path} beside it states every key of {problem_file} (copied beside it from your working "
+            f"directory) unchanged, then every other key it reads, each value a placeholder in angle brackets."
+            if problem_file else
+            f", and {cfg_path} beside it holds every key it reads, each value a placeholder in angle brackets.")
+           if cfg_path else "; this contract reads no config.json -- its data go in its EDIT THIS BLOCK.")
+        + (f" {contract_note}" if contract_note else ""),
+        f"1. Call write_participant_contract(solver='{solver}', path='{path}'{variant}): the file is already "
+        f"that contract, so nothing is rewritten; the reply maps its holes (lines, what each must leave set) "
+        f"and gives this code's measured facts and traps. Read those, not the whole file.",
+        (f"2. In {cfg_path}, replace every angle-bracket placeholder with THIS side's value {words['data'](name)} "
+         f"(one write of the whole file sets them all), as the task "
+         f"writes it (numbers as numbers, expressions as strings in x and y, true/false). A coefficient or "
+         f"source term your task does not have is 0, never a deleted line; delete only a line whose placeholder "
+         f"says it may go. Until then the script stops at its config read, by design."
+         + (f" The keys of {problem_file} are the problem: change none of them, and add no other key of the "
+            f"problem; a difference withholds the label." if problem_file and not listed else
+            f" Add no other key of the problem: a difference from {problem_file} withholds the label."
+            if problem_file else "")
+         + (" You write, beside it, the CSV its \"solution_weights\" names (x, y[, z], w): the weight of each "
+            "point of your per-level files of point values, the points your task names; the hand-in check weighs "
+            "those files with it." if "solution_weights" in keys and not listed else "")
+         if cfg_path else
+         f"2. Put THIS side's data {words['data'](name)} into the EDIT THIS BLOCK region of the file.")
+        + ("".join(f" {n} is no config key: set it in the EDIT THIS BLOCK region of {Path(path).name}"
+                   + (f" ({w})" if w else "") + "; the script stops while it is None." for n, w in edit_values)),
+        f"3. Fill each hole with fill_hole(path='{path if not prog else str(Path(path).parent / prog)}', hole=k, "
+        f"code=...) -- the mesh, form, material, source and solve for THIS subdomain; the "
+        f"served lines stay as they are (the coupling tools refuse a file whose served blocks were changed)."
+        + (f" The wrapper {Path(path).name} has no hole: its solve is the program {prog}." if prog else ""),
+        "IF THE CODE TAKES AN INPUT DECK, that deck is READ AND JUDGED THE MOMENT YOU WRITE IT to a .yaml, .yml "
+        "or .dat file: the defects come back in that reply, before the binary runs."
+        + (" The served tool write_fourc_deck writes a 4C deck from sections, and openpaso_fourc_deck.build_deck "
+           "builds the same in a participant script (box_mesh: a box of the cell the element line names, QUAD4 or "
+           "HEX8 at degree 1, QUAD9 or HEX27 at degree 2, in 4C's node order, with named node sets for the "
+           "conditions; the binary is config.json \"fourc_bin\", env FOURC_BIN where it states none); both check "
+           "it against this binary's grammar first: a section given twice, an unknown key, a wrong value type, an "
+           "E id without topology." + (" This contract serves its interface role: its interface_conditions("
+                                        "sections, mesh) adds this side's interface conditions on the box_mesh of "
+                                        + ("each deck's box, every node layer of the slab." if word == "thermoelastic"
+                                           else "its box.") if word in ("", "thermoelastic") and not alone else "")
+           if solver == "fourc" else ""),
+        "4. Run "
+        + f"`{interp or '<this code' + chr(39) + 's own interpreter, from discover(query=' + chr(39) + 'list' + chr(39) + ')>'} "
+        + _one_command.format(script=Path(path).name) + f"` in "
+        f"{Path(path).parent}"
+        + ("" if alone else ", " + _run_alone + ",")
+        + " (generous timeout: first runs compile; the one command runs the script, keeps its log in "
+        "standalone_run.log and shows it), until "
+        + f"./{out} appears with finite values."
+        + (f" The openpaso_*.py files beside {Path(path).name} are openPASO's participant library, which it "
+           f"imports from its own folder; the coupling tools refuse a changed copy."),
+        *words["tail"](name, Path(path).parent, root if root is not None else Path(path).parent.parent),
+    ]
+    return "\n".join(steps)
+
+
+def _template_brief(name, solver, why, interp, root, words=None, cfg_path=None, cell=None) -> str:
+    """THE BRIEF OF A SIDE NO SERVED CONTRACT SOLVES (a side without a partner): the side's task, for the context that
+    writes its program, which the authoring rule (`words`, result_audit.authoring) makes the task holder's. The step is
+    the one a contract side's brief states (_worker_brief): the program, run alone until its field file appears, with
+    its check. What differs is where the program comes from -- the code's knowledge door, prepare_simulation, which
+    gives the code's template for the physics -- and what it writes: at each level the program itself writes the files
+    the task prescribes, its files of point values (as item 4 of the side's hand-in list reads them: by the code's own
+    point evaluation inside the program where the code has one) beside the level's dump and cells, and its console,
+    captured by the run's own redirect, is the level's run log. A compiled program takes its level on its command line
+    and reads no JSON; couple_levels, where the levels run through it, runs a script of the side's interpreter that
+    reads each level's keys from OPENPASO_CONFIG_JSON and runs the program at that level. The side's config.json
+    (`cfg_path`) is written by the call that returns this brief (_prepare_side), in `root`, and its hand-in list follows
+    the brief. Until then the brief asked for participant_<name>.py reading OPENPASO_CONFIG_JSON and writing the level's
+    dump with its cells, and named none of the task's own files: programs of a compiled code then read their values in
+    a second, Python-side program through those dumps, or parsed OPENPASO_CONFIG_JSON in C++, and lost their results
+    there."""
+    from .result_audit import RUN_ONE_COMMAND as _one_command, authoring as _authoring
+    words = words or _authoring([name])
+    script = f"participant_{name}.py"
+    who = interp or "this code's own interpreter, from discover(query='list')"
+    run = "`" + _one_command.format(script="<the program's command at level 1>") + "`"
+    steps = [
+        f"You write the program of the one code of a single-code result: {solver}. No served participant contract "
+        f"solves this side's problem, so its program is written from {solver}'s own template, and at each level the "
+        f"program itself writes the files your task prescribes: its files of point values and the level's run log.",
+        f"1. Call prepare_simulation(solver='{solver}', physics=<this problem's physics, every method-defining "
+        f"qualifier of the task kept>): its reply gives {solver}'s template for that physics with its measured facts "
+        f"and traps.",
+        *([f"2. In {cfg_path}, replace every angle-bracket placeholder with your value (one write of the "
+           f"whole file sets them all). Add no other key of the problem: a difference from problem_{name}.json "
+           f"withholds the label."] if cfg_path else []),
+        f"{3 if cfg_path else 2}. Write the program from the template: the mesh, form, material, source, boundary data "
+        f"and solve for THIS problem. Run at one level, it writes that level's files itself: the files of point values "
+        f"your task prescribes, each value as item 4 of the hand-in list below reads it, and field_level<k>.csv with "
+        f"cells_level<k>.json beside it; its console, captured by that run's own redirect, is the level's run log "
+        f"(item 5). A compiled program takes its level and that level's cells on its command line and reads no JSON. "
+        f"Where the levels run through couple_levels, its command is {root / script}: a script of {who} that reads the "
+        f"level's keys from the environment variable OPENPASO_CONFIG_JSON (couple_levels hands each level's keys so, and "
+        f"refuses a script that never reads it) and runs the program at that level; audit_results(work_dir) reads and "
+        f"labels the files at hand without it.",
+        "IF THE CODE TAKES AN INPUT DECK, that deck is READ AND JUDGED THE MOMENT YOU WRITE IT to a .yaml, .yml "
+        "or .dat file: the defects come back in that reply, before the binary runs.",
+        f"{4 if cfg_path else 3}. Run it at level 1 in {root}, {run} (generous timeout: first runs compile; the one "
+        f"command runs it, keeps its console in standalone_run.log and shows it), until ./{words['leaves']} appears "
+        f"with finite values.",
+        *words["tail"](name, root, cell if cell is not None else root),
+    ]
+    return "\n".join(steps)
+
+
+def _contract_gate(specs: list) -> str:
+    """'' when every participant script carries the served contract it was written from (or names
+    no code a contract is served for); else the refusal, as the coupling tools return it."""
+    try:
+        from .contract_integrity import gate as _gate, refusal as _refusal
+        found = _gate(specs)
+    except Exception:                                          # noqa: BLE001 -- never block on our own fault
+        return ""
+    if not found:
+        return ""
+    return json.dumps({"error": _refusal(found), "nothing_ran": True,
+                       "restore": [g["restore"] for g in found],
+                       "contract_integrity": [{"participant": g["name"], "file": g["file"],
+                                               "contract": g["contract"], **g["finding"]}
+                                              for g in found]}, indent=2)
 
 
 def _heal_missing_interface_dump(specs: list, k: int) -> dict:
@@ -3892,28 +6040,39 @@ def _heal_missing_interface_dump(specs: list, k: int) -> dict:
         coords = data.get("coordinates") or []
         vals = data.get("values") or []
         flux = data.get("normal_fluxes") or []
-        if not coords or len(vals) != len(coords):
-            continue
+        if not coords or len(vals) != len(coords) or len(flux) != len(coords):
+            continue                       # no column is filled with a number the side did not export
         # A VECTOR EXCHANGE IS WRITTEN WHOLE. This kept the first component of a
         # displacement and a traction under the header x,y,u,qn: measured on an
         # elastic coupling, the healed file of a side that exported (ux, uy) read
         # as a scalar side, and the cell gave up on "that code exports scalars".
-        # The columns are the ones the served elastic contracts write.
         ncomp = len(vals[0]) if isinstance(vals[0], (list, tuple)) else 0
-        if ncomp > 1 and (ncomp > 3 or any(not isinstance(v, (list, tuple)) or len(v) != ncomp
+        if ncomp > 1 and (ncomp > 4 or any(not isinstance(v, (list, tuple)) or len(v) != ncomp
                                            for v in vals)):
             continue                       # no shape this file can state; leave the gap visible
+        # EACH COLUMN IS NAMED BY WHAT THE EXPORT DECLARES IT HOLDS, by the one rule of these files and of the reply's
+        # tables (_exchange_columns); an export whose columns it names not gets no file. Measured: a thermo-elastic
+        # export of three components in two dimensions was filed as ux, uy, uz (the catalogue read T as a
+        # displacement's component), and a temperature with two values per point at points of two coordinates as
+        # ux, uy, qx, qy (a time history filed as a displacement).
+        dim = len(coords[0]) if isinstance(coords[0], (list, tuple)) else 1
+        axes = "xyz"[:dim]
+        named = _exchange_columns(data, dim, max(ncomp, 1), max(ncomp, 1))
+        if named is None:
+            continue                       # columns the rule names not: no file; leave the gap visible
+        v_names, q_names = named
         comps = "xyz"[:ncomp] if ncomp > 1 else ""
         try:
             with target.open("w", newline="") as fh:
                 writer = _csv.writer(fh)
-                writer.writerow(["x", "y"] + ([f"u{c}" for c in comps] + [f"q{c}" for c in comps]
-                                              if comps else ["u", "qn"]))
+                # every coordinate the points carry (the rows below wrote x and y alone, below a header of three)
+                writer.writerow((list(axes) if dim >= 2 else ["x", "y"]) + v_names + q_names)
                 for i, point in enumerate(coords):
                     xy = list(point) if isinstance(point, (list, tuple)) else [point]
                     u = vals[i]
                     q = flux[i] if i < len(flux) else ([0.0] * ncomp if comps else 0.0)
-                    head = [f"{float(xy[0]):.11e}", f"{float(xy[1]):.11e}" if len(xy) > 1 else "0"]
+                    head = ([f"{float(c):.11e}" for c in xy[:dim]] if dim >= 2
+                            else [f"{float(xy[0]):.11e}", "0"])
                     if comps:
                         q = q if isinstance(q, (list, tuple)) and len(q) == ncomp else [0.0] * ncomp
                         writer.writerow(head + [f"{float(c):.11e}" for c in u]
@@ -3938,7 +6097,9 @@ def _heal_missing_interface_dump(specs: list, k: int) -> dict:
     return healed
 
 
-_NOT_OUTPUT = ("exports.json", "imports.json", "config.json")
+# the driver's exchange files, its record of a run (core.coupling_driver.COUPLING_RECORD) and of each level's files
+# (COUPLING_LEVELS), and the config: never a participant's output
+_NOT_OUTPUT = ("exports.json", "imports.json", "config.json", "coupling_record.json", "coupling_levels.json")
 
 
 def _outputs_at_risk(wd: Path, level: int, since: float) -> list:
@@ -4017,7 +6178,11 @@ def _level_not_a_coupled_result(rep: dict) -> str:
         return (f"participant(s) {', '.join(unresp)} exported byte-identical "
                 f"data while their imports changed, so nothing was transmitted")
     rows = len(rep.get("history") or [])
-    if rows < 3:
+    # the residuals a converged level's history holds (result_audit.RESIDUALS_OF_A_CONVERGED_LEVEL, derived from spec
+    # 6.7: iteration 1 has none, and the first exchange cannot tell), counted finite, as the audit counts them
+    _res = [v for v in (rep.get("history") or []) if isinstance(v, (int, float)) and v == v]
+    from .result_audit import RESIDUALS_OF_A_CONVERGED_LEVEL as _RES
+    if len(_res) < _RES:
         return (f"the iteration stopped after {rows} step(s): a fixed point "
                 f"reached at once means the exchanged data never changed "
                 f"between iterations")
@@ -4025,8 +6190,12 @@ def _level_not_a_coupled_result(rep: dict) -> str:
         last = float(rep.get("residual"))
     except (TypeError, ValueError):
         return ""
-    if last == 0.0:
-        return ("the reported interface residual is exactly zero, which is "
+    # A ZERO THAT FOLLOWS A CHANGE IS A FIXED POINT REACHED EXACTLY: Anderson acceleration (the driver's one
+    # algorithm) solves an affine interface map exactly once its window spans it, so the history falls and then
+    # reads 0. Two sides that exchange nothing never move at all: every residual of the history is zero.
+    fin = [float(v) for v in (rep.get("history") or []) if v == v]
+    if last == 0.0 and not any(v > 0.0 for v in fin):
+        return ("the reported interface residual is exactly zero at every iteration, which is "
                 "what two sides that exchange nothing produce, not what a "
                 "converging iteration produces")
     return ""
@@ -4046,7 +6215,7 @@ def _level_field_peak(specs: list, k: int) -> dict:
     So the peak magnitude of the agent's OWN exported file is put in the reply
     it is already reading. It reads a file the agent wrote and reports a number
     from it: no source term, no reference solution, no answer. A field that
-    peaks below 1e-8 on a driven problem almost always means the load never
+    is exactly zero on a driven problem almost always means the load never
     arrived, and that is worth saying at the level it happened rather than
     three levels later.
     """
@@ -4063,6 +6232,11 @@ def _level_field_peak(specs: list, k: int) -> dict:
             continue
         peak = 0.0
         rows = 0
+        # THE FIELD COLUMNS, by the header: every column but the coordinates (x, y, and z on a 3-D side; without a
+        # header the first two). Read from the third column on, a 3-D dump's z coordinate stood in for its field
+        # (C10's Q2 ladder: "largest |field| A 1, B 1" for fields that peak at 9.6e-3 and 4.8e-3), and a 3-D field of
+        # literal zero was never named.
+        data_cols = None
         try:
             with found[-1].open() as fh:
                 for row in _csv.reader(fh):
@@ -4073,15 +6247,112 @@ def _level_field_peak(specs: list, k: int) -> dict:
                         except ValueError:
                             vals = []
                             break                      # a header line
-                    if len(vals) > 2:
+                    if not vals:
+                        if data_cols is None and row:
+                            data_cols = [i for i, c in enumerate(row) if c.strip().lower() not in ("x", "y", "z")]
+                        continue
+                    cols = data_cols if data_cols is not None else list(range(2, len(vals)))
+                    cols = [i for i in cols if i < len(vals)]
+                    if cols:
                         rows += 1
-                        peak = max(peak, max(abs(v) for v in vals[2:]))
+                        peak = max(peak, max(abs(vals[i]) for i in cols))
         except OSError:
             continue
         if rows:
             out[name] = {"peak_abs_value": peak, "points": rows,
                          "file": found[-1].name}
     return out
+
+
+_MESH_SUFFIXES = (".vtu", ".vtk", ".xdmf", ".xmf")
+
+
+def _declared_order_of_files(solution_files: str, field: str = "u"):
+    """The formal order the declaration beside the named files gives their field (core.catalogue_inputs.
+    declared_order of the folder each file lies in), when all those folders give the same one; else None."""
+    from core.catalogue_inputs import declared_order
+    folders = {Path(raw.strip()).parent for raw in str(solution_files).split(",") if raw.strip()}
+    orders = {declared_order(f, field) for f in folders}
+    return orders.pop() if len(orders) == 1 else None
+
+
+def _read_equation_check_levels(solution_files: str, dim: int, ncomp: int, field: str = ""):
+    """Read the level files the agent names for the weak-form check, in the order given.
+
+    Each file is one level: a CSV of the level's own mesh nodes (x, y[, z] and the field; a
+    header naming the columns is honoured, else the coordinates come first and the field next)
+    or the solver's own mesh output (.vtu, .vtk, .xdmf, .xmf), whose cells are then integrated
+    directly. Returns (rows by level, cells by level, problems)."""
+    import csv as _csv
+    import numpy as _np
+    rows_by, cells_by, problems = {}, {}, []
+    coords = ["x", "y", "z"][:dim]
+    for i, raw in enumerate(str(solution_files).split(","), start=1):
+        name = raw.strip()
+        if not name:
+            continue
+        path = Path(name)
+        if not path.is_file():
+            problems.append(f"{path} does not exist")
+            continue
+        if path.suffix.lower() in _MESH_SUFFIXES:
+            try:
+                from core.mesh_independence import read_nodal_mesh
+                pts, cell_blocks, pdata = read_nodal_mesh(path)
+            except Exception as exc:                          # noqa: BLE001
+                problems.append(f"{path.name}: unreadable ({exc})"[:300])
+                continue
+            names = [k for k in sorted(pdata) if not k.startswith("vtk")]
+            pick = field if field else (names[0] if len(names) == 1 else "")
+            if not pick or pick not in pdata:
+                problems.append(f"{path.name}: name the field to check with field=; it carries "
+                                f"{names}")
+                continue
+            vals = _np.asarray(pdata[pick], dtype=float)
+            vals = vals.reshape(len(vals), -1)[:, :ncomp]
+            if vals.shape[1] < ncomp:
+                problems.append(f"{path.name}: field {pick!r} has {vals.shape[1]} component(s), "
+                                f"this equation needs {ncomp}")
+                continue
+            blocks = [(getattr(c, "type", None) or c[0], _np.asarray(getattr(c, "data", None)
+                                                                     if hasattr(c, "data") else c[1]))
+                      for c in cell_blocks]
+            cells_by[i] = (_np.asarray(pts, dtype=float), blocks, vals)
+            continue
+        rows, header = [], None
+        try:
+            with path.open() as fh:
+                for row in _csv.reader(fh):
+                    try:
+                        rows.append(tuple(float(c) for c in row))
+                    except ValueError:
+                        if header is None and not rows:
+                            header = [c.strip().strip('"').lower() for c in row]
+        except OSError as exc:
+            problems.append(f"{path}: {exc}")
+            continue
+        cols = list(range(dim + ncomp))
+        if header and all(c in header for c in coords):
+            rest = [k for k, c in enumerate(header) if c not in ("x", "y", "z")]
+            want = [header.index(field.lower())] if field and field.lower() in header else rest
+            if len(want) >= ncomp:
+                cols = [header.index(c) for c in coords] + want[:ncomp]
+        width = max(cols) + 1
+        n_all = len(rows)
+        rows = [tuple(r[c] for c in cols) for r in rows if len(r) >= width]
+        if not rows:
+            problems.append(f"{path}: no rows with {dim} coordinates and {ncomp} value(s)")
+            continue
+        rows_by[i] = rows
+        # THE CELLS THE LEVEL DECLARES (cells_level<k>.json beside a field_level<k>.csv; core.declared_cells), which
+        # index its rows: the field is read on them, and a level without them is not judged
+        if len(rows) == n_all:
+            try:
+                from core.declared_cells import read_cells
+                cells_by[i] = read_cells(path, len(rows), dim)
+            except ValueError as exc:
+                problems.append(f"{path.name}: {exc}"[:300])
+    return rows_by, cells_by, problems
 
 
 def _verify_elastic(solution_files: str, source_term: str, coefficient: str,
@@ -4152,42 +6423,22 @@ def _verify_elastic(solution_files: str, source_term: str, coefficient: str,
     if len(box) != 2:
         return _fail("this elasticity check is written for two dimensions")
 
-    levels, problems = {}, []
-    for i, raw in enumerate(str(solution_files).split(","), start=1):
-        path = Path(raw.strip())
-        if not path.is_file():
-            problems.append(f"{path} does not exist")
-            continue
-        rows = []
-        try:
-            with path.open() as fh:
-                for row in _csv.reader(fh):
-                    try:
-                        rows.append(tuple(float(c) for c in row))
-                    except ValueError:
-                        continue                              # header
-        except OSError as exc:
-            problems.append(f"{path}: {exc}")
-            continue
-        rows = [r[:4] for r in rows if len(r) >= 4]
-        if not rows:
-            problems.append(
-                f"{path}: needs four numeric columns x, y, ux, uy — a vector "
-                f"problem is checked on both components")
-            continue
-        levels[i] = rows
-    if not levels:
-        return _fail("no readable level files. " + "; ".join(problems))
+    levels, cells, problems = _read_equation_check_levels(solution_files, 2, 2)
+    if not levels and not cells:
+        return _fail("no readable level files: each level is a CSV of x, y, ux, uy at that "
+                     "level's own mesh nodes, or the solver's own mesh output with its "
+                     "displacement field. " + "; ".join(problems))
 
     try:
-        result = check_levels_elastic(levels, parts[0], parts[1], lam, mu, box)
+        result = check_levels_elastic(levels, parts[0], parts[1], lam, mu, box, cells=cells,
+                                      q_max=_declared_order_of_files(solution_files))
     except Exception as exc:                                  # noqa: BLE001
         return f"{type(exc).__name__}: {exc}"
     out = result.as_dict()
     out["operator"] = "-div(sigma(u)) = f, constant lambda and mu"
     if problems:
         out["files_skipped"] = problems
-    return _json.dumps(out, indent=2) + _UNIVERSAL_CORE
+    return _json.dumps(out, indent=2)
 
 
 _SOLVER_BINARIES = {"4C": "fourc", "febio4": "febio", "febio3": "febio", "febio": "febio",
@@ -4228,9 +6479,126 @@ def _solver_binary_as_participant(spec) -> str:
             f"never over a script that already works.")
 
 
+_RULES_STATE: dict = {}
+# THE FILES WHOSE FIRST fill_hole REPLY CARRIED THE CODE'S FACTS, this session (see fill_hole).
+_FILL_FACTS_SERVED: set = set()
+
+# WHICH MODULE BINDS A NAME, READ IN THE CODE'S OWN INTERPRETER (development round 2: InnerProduct and Sym, read in
+# NGSolve holes the served import lists did not bind, stopped four runs). The modules are the ones the served contract
+# imports from; a name is reported for a module that has it, or for the module of that name itself.
+_NAMES_IN_MODULES = (
+    "import importlib, json, sys\n"
+    "names, mods = json.loads(sys.argv[1]), json.loads(sys.argv[2])\n"
+    "out = {}\n"
+    "for m in mods:\n"
+    "    try:\n"
+    "        mod = importlib.import_module(m)\n"
+    "    except Exception:\n"
+    "        continue\n"
+    "    for n in names:\n"
+    "        if n == m.split('.')[0] or hasattr(mod, n):\n"
+    "            out.setdefault(n, []).append(m)\n"
+    "print(json.dumps(out))\n")
+
+
+# WHAT AN IMPORT RAISES, READ IN THE CODE'S OWN INTERPRETER (development round 3: imports that do not exist where the
+# side runs cost nine runs): each (module, name) as the hole imports it. A module of the side's own -- found by its spec
+# in the side's folder or the run's work folder (argv[2], the roots) -- is located by importlib's finders and never run
+# (find_spec of the top name runs nothing; a submodule is looked up by PathFinder in its package's folders), and a name
+# imported from it is not judged; an installed module is imported, and the exception Python raises is recorded.
+_IMPORTS_RAISE = (
+    "import importlib.machinery, importlib.util, json, os, sys\n"
+    "pairs = json.loads(sys.argv[1])\n"
+    "roots = [os.path.realpath(r) for r in json.loads(sys.argv[2]) if r]\n"
+    "def own(p):\n"
+    "    p = os.path.realpath(p) if p else ''\n"
+    "    return bool(p) and any(p == r or p.startswith(r + os.sep) for r in roots)\n"
+    "out = []\n"
+    "for m, n in pairs:\n"
+    "    parts = m.split('.')\n"
+    "    try:\n"
+    "        spec = importlib.util.find_spec(parts[0])\n"
+    "    except BaseException:\n"
+    "        spec = None\n"
+    "    locs = list(spec.submodule_search_locations or []) if spec is not None else []\n"
+    "    if spec is not None and (own(spec.origin) or any(own(l) for l in locs)):\n"
+    "        for i in range(1, len(parts)):\n"
+    "            s = importlib.machinery.PathFinder.find_spec(parts[i], locs) if locs else None\n"
+    "            if s is None:\n"
+    "                out.append([m, n, \"ModuleNotFoundError: No module named '\" + '.'.join(parts[:i + 1]) + \"'\"\n"
+    "                            + ('' if locs else \"; '\" + '.'.join(parts[:i]) + \"' is not a package\")])\n"
+    "                break\n"
+    "            locs = list(s.submodule_search_locations or [])\n"
+    "        continue\n"
+    "    try:\n"
+    "        exec(f'import {m}' if n is None else f'from {m} import {n}', {})\n"
+    "    except BaseException as e:\n"
+    "        out.append([m, n, f'{type(e).__name__}: {e}'])\n"
+    "print(json.dumps(out))\n")
+
+
+def _imports_raise(interp: str, cwd: str):
+    """importable(pairs) for contract_integrity.hole_code_findings: {(module, name or None): what Python raises} for
+    the imports that fail in `interp` (the code's own interpreter), run in `cwd` (the participant's folder, first on the
+    path as when the side runs) with the environment the coupling driver gives a participant (core.coupling_driver.
+    _participant_env: the server's, PYTHONPATH set to the participant library's copy, the product tree dropped). A module
+    found in the side's folder or in the run's work folder (OPENPASO_CELL_WORKDIR) is the side's own: located, never run,
+    and a name imported from it is not judged. {} where the interpreter is unknown or does not answer in time."""
+    def importable(pairs):
+        if not interp or not pairs:
+            return {}
+        import os as _os
+        import subprocess
+        import types
+        try:
+            from core.coupling_driver import _participant_env
+            env = _participant_env(types.SimpleNamespace(env=None))
+        except Exception:                                      # noqa: BLE001
+            env = None
+        roots = [cwd or "", _os.environ.get("OPENPASO_CELL_WORKDIR") or ""]
+        try:
+            r = subprocess.run([interp, "-c", _IMPORTS_RAISE, json.dumps([list(p) for p in pairs]), json.dumps(roots)],
+                               cwd=cwd or None, capture_output=True, text=True, timeout=180, stdin=subprocess.DEVNULL,
+                               env=env)
+            got = json.loads((r.stdout or "").strip().splitlines()[-1]) if r.returncode == 0 and r.stdout.strip() \
+                else []
+        except Exception:                                      # noqa: BLE001
+            return {}
+        return {(m, n): str(why)[:300] for m, n, why in got}
+    return importable
+
+def _names_in_modules(interp: str, cwd: str):
+    """resolve(names, modules) for contract_integrity.hole_code_findings: {name: [modules that have it]}, read by
+    `interp` (the code's own interpreter) in `cwd` (the participant's folder, where its library lies); {} where the
+    interpreter is unknown or does not answer within its time."""
+    def resolve(names, modules):
+        if not interp or not names or not modules:
+            return {}
+        import subprocess
+        try:
+            r = subprocess.run([interp, "-c", _NAMES_IN_MODULES, json.dumps(list(names)), json.dumps(list(modules))],
+                               cwd=cwd or None, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+            got = json.loads((r.stdout or "").strip().splitlines()[-1]) if r.returncode == 0 and r.stdout.strip() \
+                else {}
+        except Exception:                                      # noqa: BLE001
+            return {}
+        return got if isinstance(got, dict) else {}
+    return resolve
+
+
+def _pde_verdict_failed(verdict) -> bool:
+    """Whether a verdict of the equation check (tools.pde_consistency) condemns the field: its residual does not
+    fall at its rate (pde_consistency.verdict_failed)."""
+    from tools.pde_consistency import verdict_failed
+    return verdict_failed(verdict)
+
+
 def register_consolidated_tools(mcp: FastMCP):
     """Register all consolidated tools — ~12 tools instead of 48."""
     _MUST_READ_STATE["served"] = False
+    _LADDER_SCOPE_STATE["served"] = False
+    _RULES_STATE["served"] = False
+    _FILL_FACTS_SERVED.clear()
     # Registration is the start of a session. The prepared-solver set is keyed
     # by id(mcp), and a test harness that builds one server object per call
     # gets the same id back once the previous object is collected -- measured
@@ -4239,6 +6607,15 @@ def register_consolidated_tools(mcp: FastMCP):
     # registers once, so this costs it nothing.
     _PREPARED_SOLVERS.pop(id(mcp), None)
     _PREPARED_SOLVERS.pop((id(mcp), "served"), None)
+    # THE PROBLEM FILES SUPPLIED AT THE SESSION'S START ARE RECORDED NOW (batch 10Q item 1, 12 Nov 2026): every
+    # problem_<s>.json of the working directory (OPENPASO_CELL_WORKDIR), its bytes, sha256 and content, kept in this
+    # process's memory, which no process of the agent can write; every check compares a side's config.json and its
+    # problem files on disk with this record, and prepare_coupling copies from it (core.problem_record)
+    try:
+        from core.problem_record import record_session as _record_session
+        _record_session()
+    except Exception:                                          # noqa: BLE001
+        pass
 
     # Session journal — records events for knowledge capture
     from core.session_journal import get_journal as _get_journal
@@ -4369,13 +6746,7 @@ def register_consolidated_tools(mcp: FastMCP):
             # returned 38 characters, 16 times across 13 runs, while
             # 'nonlinear' matches nonlinear_pde — the generator that builds
             # exactly the equation shape those runs were asked to solve.
-            k = backend.get_knowledge(physics)
-            if not k:
-                _m = _fuzzy_match_physics(backend, physics)
-                if _m:
-                    k = backend.get_knowledge(_m)
-                    if k:
-                        physics = _m
+            k, physics = _physics_knowledge(backend, physics)
             if not k:
                 _avail = ", ".join(p.name for p in backend.supported_physics())
                 return (f"No knowledge for '{physics}' in {solver}. "
@@ -4407,24 +6778,7 @@ def register_consolidated_tools(mcp: FastMCP):
             # to the post-execution critic when it has a Signal: to match.
             # Agent can fetch the full record explicitly via
             # `knowledge(topic="postmortems", solver=..., signal=...)`.
-            postmortems = ([] if _ABLATE_PITFALLS
-                           else _load_matching_postmortems(solver, physics, ""))
-            crumbs = ""
-            if postmortems:
-                breadcrumbs = [
-                    {"id": pm.get("id", "?"),
-                     "categories": pm.get("categories", []),
-                     "date": pm.get("date", "")}
-                    for pm in postmortems
-                ]
-                crumbs = (
-                    f"\n\n## Post-mortem breadcrumbs "
-                    f"({len(postmortems)} record"
-                    f"{'' if len(postmortems) == 1 else 's'} — "
-                    f"fetch full records via knowledge"
-                    f"(topic='postmortems', solver=..., signal=...)"
-                    f" when a post-execution Signal needs lookup):\n"
-                    + json.dumps(breadcrumbs, indent=2))
+            crumbs = _physics_breadcrumbs(solver, physics)
             # THE RECORD IS FITTED, NEVER SLICED. This door is the full record
             # every other door points at (prepare's own trim note names it),
             # and the exit cap used to slice its JSON: measured 2026-09-23,
@@ -4436,13 +6790,31 @@ def register_consolidated_tools(mcp: FastMCP):
             # prose entries thin and then drop, each named in a note that
             # says how to fetch it by name, and the cap downstream leaves the
             # JSON head alone.
+            #
+            # THE RECORD COMES FIRST. This is the call prepare_simulation's note names for every entry its block leaves
+            # out, so it serves the code's whole record for the physics, each entry whole and once, within the reply
+            # limit: the record is fitted to the room the reply's tail and breadcrumbs leave, and the reference test
+            # files take what room the record leaves, whole files in their order (prepare_simulation's reply carries
+            # the same files). Measured: fitted beside the reference files, ten 4C physics replies left out
+            # deck_grammar once the fitter dropped the largest entry first. Where the whole record does not fit even
+            # so (the 4C and deal.II records over the limit), its entries are left out in the record's own order, as
+            # this reply left them out before; which entries such a record leaves out is not decided here.
             _tail = _physics_tail()
-            _room = (_KNOWLEDGE_REPLY_LIMIT - len(_tail)
-                     - (len(ref) + 2 if ref else 0) - len(crumbs) - 400)
+            _whole_room = _KNOWLEDGE_REPLY_LIMIT - len(_tail) - len(crumbs) - 400
             _hint = (f"knowledge(topic='physics', solver='{solver}', "
                      f"physics='{physics}', signal='<section name>')")
             if isinstance(k, dict):
-                result, _note = _fit_json_block(k, max(8000, _room), fetch_hint=_hint)
+                # where the files cannot all follow the record, the line naming them keeps its room
+                _keep = (min(len(ref) + 2, len(ref.split("\n### ")[0]) + 3
+                             + len(_reference_pointer(ref, _reference_names(ref), solver, physics))) if ref else 0)
+                result, _note = _fit_json_block(k, max(8000, _whole_room - _keep), fetch_hint=_hint,
+                                                largest_first=False)
+                _left = _KNOWLEDGE_REPLY_LIMIT - len(_tail) - len(crumbs) - len(result) - len(_note) - 2
+                if ref and _left < _keep:                   # a long note took the line's room: fit once more
+                    result, _note = _fit_json_block(k, max(8000, _whole_room - _keep - (_keep - _left)),
+                                                    fetch_hint=_hint, largest_first=False)
+                    _left = _KNOWLEDGE_REPLY_LIMIT - len(_tail) - len(crumbs) - len(result) - len(_note) - 2
+                ref = _reference_within(ref, _left, solver, physics)
                 result += _note
             else:
                 result = json.dumps(k, indent=2, default=str)
@@ -4466,7 +6838,11 @@ def register_consolidated_tools(mcp: FastMCP):
                         f"openPASO's post-mortem store is the canonical "
                         f"one; absence here means the failure mode "
                         f"has not yet been audited.")
-            return json.dumps(postmortems, indent=2)
+            # SERVED WITHOUT THE RECORD-KEEPING: a record's date and its source_refs (the development's commits,
+            # tasks and verdicts) stay in data/postmortems; the reply states what failed, why, and what now
+            # catches it (served text carries no date or label of the development)
+            return json.dumps([{k: v for k, v in pm.items() if k not in _PM_RECORD_KEEPING}
+                               for pm in postmortems], indent=2)
 
         elif topic == "pitfalls" and solver:
             # Ablation: when OFA_DISABLE_PITFALLS=1, refuse to surface
@@ -4622,6 +6998,8 @@ def register_consolidated_tools(mcp: FastMCP):
                 # database.
                 if index:
                     return pitfall_index.index_summary(all_pitfalls, solver)
+                if signal:
+                    all_pitfalls.update(_facts_for_a_signal(solver, physics))
                 if physics or signal or category:
                     # RESOLVE THE AGENT'S WORDS TO THE BUCKET NAME FIRST.
                     #
@@ -4786,8 +7164,8 @@ def register_consolidated_tools(mcp: FastMCP):
                 },
                 "deal.II": {
                     "parallelism": "MPI (p4est for distributed meshes) + threading (TBB/std::thread)",
-                    "gpu": "Yes — Kokkos-based matrix-free GPU kernels (Portable::MatrixFree; NVIDIA GPUs through Kokkos' CUDA backend, AMD GPUs through ROCm). GPU support for matrix-free operators is a key feature (step-64 tutorial).",
-                    "threading": "WorkStream::run / Threads::Task on TBB or Taskflow (WorkStream runs sequentially without either); thread count via MultithreadInfo::set_thread_limit or DEAL_II_NUM_THREADS",
+                    "gpu": "Yes — matrix-free GPU kernels via CUDA and portable backends. GPU support for matrix-free operators is a key feature (step-64 tutorial).",
+                    "threading": "SharedMemory::TBB or std::thread for assembly",
                     "typical_scale": "Billions of DOFs demonstrated (matrix-free, GPU)",
                 },
                 "4C Multiphysics": {
@@ -4804,9 +7182,9 @@ def register_consolidated_tools(mcp: FastMCP):
                     "typical_scale": "Millions of DOFs",
                 },
                 "scikit-fem": {
-                    "parallelism": "Serial by default; NumPy/SciPy vectorisation for assembly. Since 12.0.0, optional MPI-distributed assembly: Dofs.decompose(comm) (METIS domain decomposition, needs petsc4py and pymetis, run under mpirun) plus form.elemental(basis).topetsc(dofs) gives distributed PETSc matrices solved with PETSc (ex53, ex54; ex52 is serial PETSc).",
+                    "parallelism": "Serial only (no MPI). NumPy/SciPy vectorisation for assembly.",
                     "gpu": "No GPU support. Pure Python/NumPy.",
-                    "threading": "BilinearForm(..., nthreads=N) assembles the local matrices with Python threads; otherwise NumPy BLAS threading",
+                    "threading": "NumPy BLAS threading only",
                     "typical_scale": "Tens of thousands of DOFs (prototyping)",
                 },
                 "Kratos Multiphysics": {
@@ -4831,10 +7209,8 @@ def register_consolidated_tools(mcp: FastMCP):
                         "subdomain decomposition."),
                     "gpu": (
                         "No GPU support. FEBio's linear-algebra "
-                        "back-end is CPU only (PARDISO when built with "
-                        "MKL, otherwise Skyline, plus iterative solvers "
-                        "such as bicgstab; there is no MUMPS interface). "
-                        "GPU acceleration is on the wishlist "
+                        "back-end is CPU only (PARDISO / MUMPS / "
+                        "Skyline). GPU acceleration is on the wishlist "
                         "but not implemented as of FEBio 4.x."),
                     "threading": (
                         "OpenMP across element assembly + PARDISO's "
@@ -4964,7 +7340,7 @@ def register_consolidated_tools(mcp: FastMCP):
             return (
                 "Usage: knowledge(topic, solver, physics, signal='')\n"
                 "  universal_full - the long form of the ten universal "
-                "rules, with the full measured evidence (22,501 further "
+                f"rules, with the full measured evidence ({len(_UNIVERSAL_LONG_TEXT):,} further "
                 "characters; you probably do not need it)\n"
                 "Topics: physics, pitfalls, postmortems, materials, "
                 "overview, coupling, tsi, precice, input_guide, "
@@ -4997,6 +7373,20 @@ def register_consolidated_tools(mcp: FastMCP):
     def knowledge(topic: str, solver: str = "", physics: str = "",
                   signal: str = "", category: str = "",
                   index: bool = False) -> str:
+        # THE CODE'S DECIDING FACTS WITH THE SESSION'S FIRST REPLY THAT NAMES IT AND HAS ROOM FOR THEM, ANY TOPIC
+        # (D13): every reply stays as it is built, and within the reply limit; the post-mortems topic is a record set
+        # its callers parse, and carries none
+        out = _knowledge_capped(topic, solver, physics, signal, category, index)
+        if (topic or "").strip().lower() == "postmortems":
+            return out
+        out = _code_facts_once(out, solver, physics or topic)
+        if (topic or "").strip().lower() == "physics":
+            out = _grammar_facts(out, solver)
+        return _true_to_its_length(out)
+
+    def _knowledge_capped(topic: str, solver: str = "", physics: str = "",
+                          signal: str = "", category: str = "",
+                          index: bool = False) -> str:
         out = _knowledge_body(topic, solver, physics, signal, category, index)
         if not isinstance(out, str):
             return out
@@ -5039,26 +7429,40 @@ def register_consolidated_tools(mcp: FastMCP):
         # never reached a single worker that day (round 40's C1 cells spent their budgets on
         # exactly that grammar). Now: the text before the grammar is capped as before, the
         # two skeletons are appended whole, the grammar's prose notes only when they fit.
-        _gm = "THE 4C DECK GRAMMAR"
-        if _gm in out and (topic or "").strip().lower() == "coupling":
+        # THE SKELETONS ARE FILES NOW (decision D4: code is delivered as files). write_participant_contract writes
+        # both beside every 4C contract, and a 4C reply closes with FOURC_DECK_REPLY: where the two skeletons are and
+        # what each holds (FOURC_DECK_POINTER), then the measured ways a deck dies (the notes). The pointer rides
+        # whole where the skeletons rode (11k of table past the cap; the 4C worker's reply ran to 68k): a reference,
+        # not instruction. The text before it is capped as before, and the notes ride when they fit next to it;
+        # else the pointer alone says where they are.
+        if (topic or "").strip().lower() == "coupling":
             try:
-                from backends.fourc.deck_grammar import (FOURC_DECK_GRAMMAR as _G, FOURC_DECK_NOTES as _GN,
-                                                         FOURC_DECK_SKELETONS as _GS)
-                i = out.index(_gm)
-                after = out[i + len(_G):] if out.startswith(_G, i) else ""
+                from backends.fourc.deck_grammar import (FOURC_DECK_REPLY as _GR, FOURC_DECK_NOTES as _GN,
+                                                         FOURC_DECK_POINTER_ALONE as _GP)
+            except Exception:                            # noqa: BLE001
+                _GR = _GN = _GP = ""
+            if _GR and _GR in out:
+                i = out.index(_GR)
+                after = out[i + len(_GR):]
                 body = out[:i].rstrip("\n")
                 room = _KNOWLEDGE_REPLY_LIMIT - len(_UNIVERSAL_CORE) - len(after)
-                # THE FIRST CONTRACT BLOCK RIDES WHOLE TOO. Measured 2026-09-13: the 4C thermo-elastic
-                # contract grew to 32k with the pre-run deck checks, its block ended past the body's
-                # budget, and this cap cut its last lines -- the derived leave-behind block and the
-                # closing fence -- out of the worker's reply (the front loader had kept it whole;
-                # the cap here cut it again). A block the worker copies is reference, not instruction.
-                room = max(room, _contract_block_end(body, 0))
+                # THE 4C FIRST REPLY CUTS ITS FACTS, NOT PART B, as every other code's reply does (the coordinator's
+                # item 11, 16 Nov 2026; SPEC 7.2): its facts follow the deck pointer, outside the capped body, so the
+                # cap's rule for a first reply could not reach them, and part B was cut instead (measured: 32,251
+                # characters against 31,859 after batch 11). Where the body holds part B whole and does not fit beside
+                # the facts, the facts are cut at a line with the note that they continue (_facts_cut), as far as the
+                # body needs.
+                _f0, _f1 = _deciding_block_span(after, solver)
+                if len(body) > room and _COUPLING_LEAD_B in body and _f0 >= 0:
+                    _kept = _facts_cut(after[_f0:_f1], _KNOWLEDGE_REPLY_LIMIT - len(_UNIVERSAL_CORE) - len(body)
+                                       - _f0 - len(after[_f1:]), solver)
+                    if _kept is not None:
+                        after = after[:_f0] + _kept + after[_f1:]
+                        room = _KNOWLEDGE_REPLY_LIMIT - len(_UNIVERSAL_CORE) - len(after)
                 body = _cap_knowledge_reply(body, topic, solver, physics, signal, limit=max(8000, room))
-                gram = _G if len(body) + len(after) + len(_G) <= _KNOWLEDGE_REPLY_LIMIT - len(_UNIVERSAL_CORE) else _GS
-                return body + "\n\n" + gram + after + _UNIVERSAL_CORE
-            except Exception:                            # noqa: BLE001
-                pass
+                notes_fit = len(body) + len(after) + len(_GN) <= _KNOWLEDGE_REPLY_LIMIT - len(_UNIVERSAL_CORE)
+                return (body + "\n\n" + (_GR if notes_fit else _GP) + after + _parts_door_line(topic, solver, signal)
+                        + _UNIVERSAL_CORE)
         # THE SAME RULE FOR THE OTHER BINARIES. A FEBio or SPARTA side is driven by a
         # deck / input script exactly as a 4C side is; its grammar (3.4k / 2.8k) is
         # appended after the contract and would be the first thing this cap cut.
@@ -5068,10 +7472,10 @@ def register_consolidated_tools(mcp: FastMCP):
             room = _KNOWLEDGE_REPLY_LIMIT - len(_UNIVERSAL_CORE) - len(_dg) - 2
             room = max(room, _contract_block_end(body, 0))
             body = _cap_knowledge_reply(body, topic, solver, physics, signal, limit=max(8000, room))
-            return body + "\n\n" + _dg + _UNIVERSAL_CORE
+            return body + "\n\n" + _dg + _parts_door_line(topic, solver, signal) + _UNIVERSAL_CORE
         body = _cap_knowledge_reply(out, topic, solver, physics, signal,
                                     limit=_KNOWLEDGE_REPLY_LIMIT - len(_UNIVERSAL_CORE))
-        return body + _UNIVERSAL_CORE
+        return body + _parts_door_line(topic, solver, signal) + _UNIVERSAL_CORE
 
     # ═══════════════════════════════════════════════════════════
     # 2. DISCOVER (replaces 6 discovery tools)
@@ -5125,6 +7529,11 @@ def register_consolidated_tools(mcp: FastMCP):
                     # to resolve them. Without the location this list is a dead
                     # end for the first argument of the first participant.
                     core += f"\n  *{_short_reason(msg)}*"
+                # ONLY A BACKEND WHOSE STATUS IS NOT `available` IS NAMED UNUSABLE. The line above is shown for
+                # the available ones too (their location), and the closing sentence followed that line instead of
+                # the status: a list of nothing but available backends ended "Not every backend above is
+                # usable", named the first of them, and sent its reader to the install topic.
+                if status.value != "available":
                     unavailable.append(b.name())
                 lines.append(core)
             if not lines:
@@ -5160,7 +7569,8 @@ def register_consolidated_tools(mcp: FastMCP):
                 tag = "" if status.value == "available" else f" *[{status.value}]*"
                 lines.append(f"## {b.display_name()}{tag}")
                 for p in b.supported_physics():
-                    lines.append(f"- **{p.name}**: {p.description} (variants: {', '.join(p.template_variants)})")
+                    lines.append(f"- **{p.name}**: {p.description} (served templates: "
+                                 f"{', '.join(p.template_variants)})")
                 lines.append("")
             return "\n".join(lines)
 
@@ -5185,22 +7595,22 @@ def register_consolidated_tools(mcp: FastMCP):
             lines = [
                 "# Cross-code coupling on this install",
                 "",
-                "Two tools, and one deprecated one:",
-                "- `couple(participants, max_iter, tol, accelerator, theta)` — THE "
+                "Two tools, and one retired one:",
+                "- `couple(participants, tol, window, theta, wall_clock)` — THE "
                 "general partitioned coupling. You write one solver script per "
                 "subdomain; openPASO iterates, relaxes, checks convergence and "
                 "conservation. Use this for any coupling.",
                 "- `couple_precice(participants, data, exchanges, work_dir, scheme)` "
                 "— the preCICE path, when each side is a real preCICE participant.",
-                "- `coupled_solve(problem, solver_a, solver_b)` — DEPRECATED, fixed "
-                "toy geometries only.",
+                "- `coupled_solve(problem, solver_a, solver_b)` — RETIRED: it runs "
+                "nothing and points to `couple`.",
                 "",
                 "READ THIS FIRST — the participant contract, the InterfaceData "
                 "shapes, relaxation and the flux sign convention:",
                 "    knowledge(topic='coupling')",
                 "",
                 "Then each side's participant CONTRACT (handshake, sign convention, "
-                "flux recovery, exports schema; the solve is yours to write):",
+                "flux recovery, exports schema; the solve is not served: it goes in the contract's holes):",
                 "    knowledge(topic='coupling', solver='<backend>')",
                 "    knowledge(topic='precice',  solver='<backend>')   # preCICE path",
                 "    knowledge(topic='tsi')                            # 4C-native TSI",
@@ -5297,6 +7707,12 @@ def register_consolidated_tools(mcp: FastMCP):
                 lists them. With a variant and no keyword, the physics that
                 has that variant is used.
         """
+        # THE CODE'S DECIDING FACTS WITH THE SESSION'S FIRST REPLY THAT NAMES IT (D13)
+        return _code_facts_once(_examples_reply(keyword, solver, action, max_results, variant), solver,
+                                keyword or action)
+
+    def _examples_reply(keyword: str = "", solver: str = "fourc", action: str = "search",
+                        max_results: int = 3, variant: str = "") -> str:
         if action == "search":
             # Empty / whitespace-only keyword matches every
             # filename (substring-of-everything) and silently
@@ -5375,10 +7791,17 @@ def register_consolidated_tools(mcp: FastMCP):
                 for p in backend.supported_physics():
                     if p.name == matched:
                         _sel, _note = _select_template_variant(
-                            keyword, list(p.template_variants))
+                            keyword, list(p.template_variants), _session_dimension())
                         for v in ([_sel] if _sel else []):
                             try:
-                                content = backend.generate_input(p.name, v, {})
+                                from backends._placeholders import collect as _collect_missing
+                                with _collect_missing() as _missing:
+                                    content = backend.generate_input(p.name, v, {})
+                                if _missing:           # no problem value in a template (D7): each one named
+                                    _note = ((_note + "\n") if _note else "") + (
+                                        "THE TEMPLATE LEAVES THESE PROBLEM VALUES TO YOU (each is a SET_<name> or "
+                                        "<name> placeholder in its text; set each from your problem): "
+                                        + ", ".join(_missing))
                                 truncated = len(content) > EX_TEMPLATE_LIMIT
                                 body = content[:EX_TEMPLATE_LIMIT]
                                 suffix = (f"\n... [truncated {len(content) - EX_TEMPLATE_LIMIT} chars]"
@@ -5492,10 +7915,16 @@ def register_consolidated_tools(mcp: FastMCP):
                     if variant:
                         chosen, note = variant, ""
                     else:
-                        chosen, note = _select_template_variant(keyword, avail)
+                        chosen, note = _select_template_variant(keyword, avail, _session_dimension())
                         chosen = chosen or "2d"
                     try:
-                        content = backend.generate_input(p.name, chosen, {})
+                        from backends._placeholders import collect as _collect_missing
+                        with _collect_missing() as _missing:
+                            content = backend.generate_input(p.name, chosen, {})
+                        if _missing:                   # no problem value in a template (D7): each one named
+                            note = ((note + " ") if note else "") + (
+                                "THE TEMPLATE LEAVES THESE PROBLEM VALUES TO YOU (each is a SET_<name> or <name> "
+                                "placeholder in its text; set each from your problem): " + ", ".join(_missing) + ".")
                         fmt = detect_template_language(content, backend.input_format().value)
                         head = f"Template `{matched}/{chosen}`. {note}\n\n" if note else ""
                         return f"{head}```{fmt}\n{content}\n```"
@@ -5520,19 +7949,19 @@ def register_consolidated_tools(mcp: FastMCP):
     # ═══════════════════════════════════════════════════════════
 
     @mcp.tool()
-    async def submit_critic_review(solver: str, findings: str,
-                                   setup: str = "", coupling_args: str = "",
+    async def submit_critic_review(solver: str = "", findings: str = "",
+                                   setup: str = "", coupling_args: dict | str = "",
                                    ttl_s: float = 3600.0) -> str:
-        """Put an independent critic's review of a setup ON RECORD, so a run of
-        that setup can be verified.
+        """Put an independent critic's review of a setup ON RECORD, so a result of
+        that setup can be labeled verified.
 
         REQUIRED, and the most common mistake: pass EXACTLY ONE of `setup` or
         `coupling_args`. `setup` is the deck text for run_simulation /
-        run_with_generator / verify_mesh_independence; `coupling_args` is a
+        run_with_generator; `coupling_args` is a
         JSON object for `couple` / `couple_precice` / `coupled_solve`. Passing
         neither — or both — is refused, and the refusal comes AFTER you have
-        written the review, so the review is wasted. Measured over the
-        recorded runs, half of all reviews handed in were rejected this way.
+        written the review, so the review is wasted (measured: a review handed
+        in with neither was rejected this way).
 
         openPASO's critic requirement is enforced, not requested. The run and
         coupling tools do not take your word for it: they look up whether THIS
@@ -5540,14 +7969,10 @@ def register_consolidated_tools(mcp: FastMCP):
         critic_approved=True without a matching review here leaves the result
         NOT VERIFIED, whatever else the run does.
 
-        The workflow is: the agent doing the work spawns a sub-agent as an
-        independent critic and gives it the file to review; the critic
-        challenges the parameters, units, discretisation, problem statement and
-        boundary conditions, cross-checks against literature and benchmarks,
-        and CALLS THIS TOOL ITSELF with its verdict; the working agent then runs
-        exactly the reviewed file. A review filed by the agent whose work it
-        reviews is not a review, and an interface that can see who filed it
-        refuses one.
+        The workflow is: spawn a sub-agent as an independent critic; have it
+        challenge the parameters, units, discretisation, problem statement and
+        boundary conditions, and cross-check against literature and benchmarks;
+        then submit what it actually found here; then run.
 
         The review is bound to the setup by digest, so a setup edited after
         review no longer matches and must be reviewed again. That is deliberate:
@@ -5566,18 +7991,16 @@ def register_consolidated_tools(mcp: FastMCP):
             findings: what the critic actually checked and concluded. Substance
                 is required; an empty approval is indistinguishable from no
                 review and is refused.
-            setup: for run_simulation / run_with_generator /
-                verify_mesh_independence — the EXACT deck text that will run
-                (input_content, generator_script, or input_template), or the
-                NAME of the file in the run folder that holds it: the review is
-                then bound to that file's text as it is now, and a run of that
-                file (input_path / generator_path) matches it.
-            coupling_args: for the coupling tools instead of `setup` — a JSON
-                object of the arguments you will pass. Keys per tool:
+            setup: for run_simulation / run_with_generator — the EXACT deck
+                text you will run (input_content or generator_script).
+            coupling_args: for the coupling tools instead of `setup` — an object
+                (a dict, not a string) of the arguments you will pass, e.g.
+                coupling_args={"participants": [{"name": "A", ...}, {"name": "B", ...}],
+                "tol": <the coupling_tol your sides' config.json declare>, "monolithic": "", "probe": true}. Keys per tool:
                 coupled_solve: problem, solver_a, solver_b, nx, ny, max_iter,
                 tol, relaxation, params; couple AND couple_levels: participants,
-                max_iter, tol, accelerator, theta, monolithic, probe -- the SAME
-                seven for both, and for `couple_levels` you pass the values you
+                tol, monolithic, probe -- the SAME four for both (how the iteration runs,
+                window, theta, wall_clock, max_iter, does not change what is solved), and for `couple_levels` you pass the values you
                 will give it, NOT the per-level meshes, because one review
                 covers the whole ladder; couple_precice:
                 participants, data, exchanges, scheme, dimensions, max_time,
@@ -5594,14 +8017,37 @@ def register_consolidated_tools(mcp: FastMCP):
             run_with_generator makes the review single-use and binds it to that
             job; omitting it still works, since the deck is matched by digest.
         """
-        _named_file = ""
-        if bool(setup) == bool(coupling_args):
+        # A REQUIRED ARGUMENT TYPED INSIDE ANOTHER ONE'S STRING IS NAMED, not left to the schema's bare
+        # "Field required" (measured: coupling arguments packed into strings swallowed the next field).
+        for _need, _val in (("solver", solver), ("findings", findings)):
+            if not str(_val or "").strip():
+                _homes = [_nm for _nm, _v in (("coupling_args", coupling_args), ("setup", setup))
+                          if isinstance(_v, str) and _swallowed(_v, (_need,))]
+                _homes += [_nm for _nm, _v in (("coupling_args", coupling_args),)
+                           if isinstance(_v, dict) and _need in _v]
+                return json.dumps({
+                    "accepted": False,
+                    "error": (f"{_need} was not passed"
+                              + (f": it is inside {_homes[0]}, which closed after it, so this call never "
+                                 f"received it as its own argument" if _homes else "")
+                              + f". Pass {_need} on its own: {_REVIEW_CALL}"),
+                    "findings_were_not_lost": bool(str(findings or "").strip())}, indent=2)
+        # GIVEN IS DECIDED ON WHAT WAS SENT, before it is parsed: "{}" beside a deck is still both.
+        _ca_given = bool(coupling_args) if isinstance(coupling_args, str) else isinstance(coupling_args, dict)
+        if isinstance(coupling_args, str) and coupling_args.strip():
+            _ca, _bad = _plain_arg(coupling_args, "coupling_args", dict, _REVIEW_CALL,
+                                   ("solver", "findings", "setup", "ttl_s"))
+            if _bad:
+                return json.dumps({"accepted": False, "error": _bad, "findings_were_not_lost": True},
+                                  indent=2)
+            coupling_args = _ca
+        if bool(setup) == _ca_given:
             # Say which mistake was made and what to send instead. The old
             # message stated the rule without saying which side was wrong, so
             # an agent that had passed NEITHER read it as a complaint about
             # passing both, and retried the same way. Your findings text is
             # preserved above — resubmit it unchanged with the argument added.
-            both = bool(setup) and bool(coupling_args)
+            both = bool(setup) and _ca_given
             return json.dumps({
                 "accepted": False,
                 "error": ("you passed BOTH `setup` and `coupling_args`; send "
@@ -5612,28 +8058,21 @@ def register_consolidated_tools(mcp: FastMCP):
                 "what_to_do": (
                     "resubmit the SAME findings text with exactly one of: "
                     "setup=<the exact deck/script text you will run> for "
-                    "run_simulation, run_with_generator or "
-                    "verify_mesh_independence; or coupling_args=<a JSON "
-                    "object of the arguments you will pass> for couple, "
+                    "run_simulation or run_with_generator; or coupling_args=<an object "
+                    "of the arguments you will pass> for couple, couple_levels, "
                     "couple_precice or coupled_solve."),
                 # THIS EXAMPLE USED TO PRODUCE A DIGEST NOTHING COULD MATCH
                 # (`monolithic: false` against couple_levels' `""`, and a LIST
                 # where the tool takes the JSON string). The setup text is
                 # canonicalised now, so all of those spellings hash alike --
                 # the example is written the way the tool is actually called.
-                "coupling_args_example": (
-                    '{"participants": "[{\"name\": \"A\", ...}]", '
-                    '"max_iter": 50, "tol": 1e-8, "accelerator": "auto", '
-                    '"theta": 0.5, "monolithic": "", "probe": false}'),
+                "coupling_args_example": {
+                    "participants": [{"name": "A", "...": "..."}, {"name": "B", "...": "..."}],
+                    "tol": "<the coupling_tol your sides' config.json declare>", "monolithic": "", "probe": False},
                 "findings_were_not_lost": True},
                 indent=2)
-        if coupling_args:
-            try:
-                parsed = json.loads(coupling_args)
-            except json.JSONDecodeError as exc:
-                return json.dumps({"accepted": False,
-                                   "error": f"coupling_args is not JSON: {exc}"},
-                                  indent=2)
+        if _ca_given:
+            parsed = coupling_args
             if not isinstance(parsed, dict):
                 return json.dumps({
                     "accepted": False,
@@ -5688,17 +8127,32 @@ def register_consolidated_tools(mcp: FastMCP):
                         "running another leaves the run unverified, whatever the "
                         "review said."),
                     "findings_were_not_lost": True}, indent=2)
+            # THE TOLERANCE THE SIDES DECLARE (batch 10Q item 27), checked here as couple and couple_levels check
+            # it: a review of a setup they refuse binds nothing, and a tol left out is the declared one (a side
+            # folder that does not exist yet is the run door's to refuse, as there)
+            if str(solver).strip().lower() == "couple":
+                try:
+                    _sp_rv = (json.loads(parsed.get("participants") or "[]")
+                              if isinstance(parsed.get("participants"), str) else list(parsed.get("participants") or []))
+                except (TypeError, ValueError):
+                    _sp_rv = []
+                _cell_rv = os.environ.get("OPENPASO_CELL_WORKDIR")
+                _sides_rv = [(str(_q.get("name", "?")),
+                              Path(str(_q.get("work_dir", ""))) if Path(str(_q.get("work_dir", ""))).is_absolute()
+                              or not _cell_rv else Path(_cell_rv) / str(_q.get("work_dir", "")))
+                             for _q in _sp_rv if isinstance(_q, dict)]
+                if len(_sides_rv) >= 2 and all(_w.is_dir() for _n, _w in _sides_rv):
+                    _t_rv, _why_rv = _declared_coupling_tol(_sides_rv, parsed.get("tol"))
+                    if _why_rv:
+                        return json.dumps({"accepted": False, "error": _why_rv,
+                                           "what_to_do": "fix it first, then resubmit the SAME findings text.",
+                                           "findings_were_not_lost": True}, indent=2)
+                    parsed = dict(parsed, tol=_t_rv)
             # Through the same single definition the run tools use, so the
             # participant-script fingerprints are part of both digests.
             setup_text = _coupling_setup_text(**parsed)
         else:
-            _named_text, _named_err = _text_of_named_file(setup)
-            if _named_err:
-                return json.dumps({"accepted": False, "error": _named_err,
-                                   "findings_were_not_lost": True}, indent=2)
-            setup_text = setup if _named_text is None else _named_text
-            if _named_text is not None:
-                _named_file = setup.strip()
+            setup_text = setup
         # A REVIEW THAT REJECTS THE SETUP IS NOT A REVIEW OF RECORD FOR IT. Measured
         # on one set of coupled runs: two orchestrators filed their critics' verdicts
         # "REJECTED" and "NOT APPROVED", both were accepted, and both runs used the
@@ -5709,33 +8163,18 @@ def register_consolidated_tools(mcp: FastMCP):
             r"(NOT[\s_-]+APPROVED|REJECTED|REJECT|DO[\s_-]+NOT[\s_-]+(?:RUN|PROCEED)|APPROVED)",
             str(findings), re.I))
         if _verdicts and not _verdicts[-1].group(1).upper().startswith("APPROVED"):
-            # ...and it is KEPT: a rejection that left no trace let the working agent ask one
-            # critic after another until one approved the same text (named by both peer
-            # sessions, 2026-10-01). It issues no token and blocks that exact text.
-            try:
-                _CRITIC_REGISTRY.submit_review(
-                    solver=solver, findings=findings,
-                    digest=review_digest(solver, setup_text), ttl_s=ttl_s,
-                    setup_text=setup_text, rejected=True, source_name=_named_file)
-            except CriticGateError as exc:
-                return json.dumps({"accepted": False, "error": str(exc),
-                                   "findings_were_not_lost": True}, indent=2)
             return json.dumps({
                 "accepted": False,
-                "recorded": "rejection",
                 "error": (f"THE REVIEW YOU FILED SAYS \"{_verdicts[-1].group(0).strip()}\": a setup its "
                           f"own critic turned down is not a reviewed setup, and no token is issued "
                           f"for it. Fix what the critic named, have it review the fixed setup, "
                           f"and file that review."),
-                "note": ("The rejection is on record for this exact text: a run of it stays NOT "
-                         "VERIFIED until the text changes and a critic approves the changed "
-                         "text. Asking another critic about the same text does not undo it."),
                 "findings_were_not_lost": True}, indent=2)
         try:
             rec = _CRITIC_REGISTRY.submit_review(
                 solver=solver, findings=findings,
                 digest=review_digest(solver, setup_text),
-                ttl_s=ttl_s, setup_text=setup_text, source_name=_named_file)
+                ttl_s=ttl_s, setup_text=setup_text)
         except CriticGateError as exc:
             return json.dumps({"accepted": False, "error": str(exc)}, indent=2)
         _get_journal().record("critic_review", "submit_critic_review",
@@ -5752,7 +8191,7 @@ def register_consolidated_tools(mcp: FastMCP):
                               for _f, _h in (_files or {}).items() if _h == "absent")
         except (ValueError, TypeError, AttributeError):
             _missing = []
-        reply = {
+        return json.dumps({
             "accepted": True,
             "critic_token": rec.token,
             "solver": solver,
@@ -5766,22 +8205,10 @@ def register_consolidated_tools(mcp: FastMCP):
                         f"run with the real paths is a different setup. A shell "
                         f"expression such as $(pwd) is not expanded here; name the "
                         f"absolute path." if _missing else "")),
-        }
-        if _named_file:
-            reply["bound_to"] = {"file": _named_file, "characters": len(setup_text),
-                                 "lines": len(setup_text.splitlines())}
-            reply["note"] = (f"This review is on record for the text of {_named_file} as it is "
-                             f"now ({len(setup_text):,} characters). Run that file unchanged -- "
-                             f"run_simulation(solver=..., input_path='{_named_file}') or "
-                             f"run_with_generator(solver=..., generator_path='{_named_file}') -- "
-                             f"and the run matches it. Editing the file voids the review. Only "
-                             f"this file's text is covered: files it reads when it runs (a mesh, a "
-                             f"module it imports) are not.")
-        return json.dumps(reply, indent=2)
+        }, indent=2)
 
     @mcp.tool()
-    async def run_with_generator(solver: str, generator_script: str = "",
-                                  generator_path: str = "",
+    async def run_with_generator(solver: str, generator_script: str,
                                   job_name: str = "", np: int = 1,
                                   critic_approved: bool = False,
                                   critic_token: str = "",
@@ -5807,36 +8234,22 @@ def register_consolidated_tools(mcp: FastMCP):
         Args:
             solver: Backend name (fourc, dealii, kratos)
             generator_script: Python script that creates the input file
-            generator_path: instead of generator_script, the name of a file in
-                the run folder holding it. Use it to run a generator the critic
-                reviewed: what runs is then exactly the reviewed text.
             job_name: Optional job directory name
             np: MPI processes (default 1)
-            critic_approved: recorded, not trusted. The result is verified only
-                if a critic review of THIS generator_script is on record — call
+            critic_approved: recorded, not trusted. Without a critic review of
+                THIS generator_script on record the run reads NOT VERIFIED — call
                 submit_critic_review first.
             critic_token: optional token from submit_critic_review; makes the
                 review single-use and binds it to this job.
-            verify_pde: optional JSON declaring the problem being solved, so
-                openPASO can check the result actually SATISFIES it rather than
-                merely looking well-formed. Example:
-                {"operator": "diffusion",
-                 "source": "2*pi**2*sin(pi*x)*sin(pi*y)",
-                 "coefficient": "1.0", "dim": 2, "domain_measure": 1.0}
-                `source` and `coefficient` are numeric expressions in x, y, z.
-                A field that does not satisfy the declared equations is NOT
-                VERIFIED, whatever else the run did. Currently covers scalar
-                diffusion on simplex meshes; anything else is reported as not
-                checked, never as passed.
+            verify_pde: retired (one set of checks): accepted; it runs no check, and
+                the reply's residual_check says where the check is. The
+                catalogue judges the equation a result declares, over its levels:
+                declare the problem in config.json, write each level's
+                field_level<k>.csv with its cells_level<k>.json, and run
+                couple_levels or audit_results.
         """
-        import subprocess
         import sys
 
-        generator_script, _in_err = _run_text(generator_script, generator_path,
-                                              "generator_script", "generator_path")
-        if _in_err:
-            return json.dumps({"status": "failed", "phase": "input", "error": _in_err,
-                               "trustworthy_result": False}, indent=2)
         _journal = _get_journal()
         _snap = _make_input_snapshot(generator_script, solver, {"type": "generator"})
         _journal.record("tool_call", "run_with_generator", solver=solver,
@@ -5873,6 +8286,12 @@ def register_consolidated_tools(mcp: FastMCP):
                                "next_step": f"run_simulation(solver='{solver}', "
                                             f"input_content=<this script>)"}, indent=2)
 
+        _ph = _placeholder_refusal(generator_script, "python")
+        if _ph:
+            _journal.record("tool_error", "run_with_generator", solver=solver, error_message=_ph[:300],
+                            input_snapshot=_snap)
+            return json.dumps({"status": "refused", "phase": "input", "error": _ph}, indent=2)
+
         _OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
         ts = time.strftime("%Y%m%d_%H%M%S")
         name = job_name or f"{solver}_gen_{ts}"
@@ -5883,12 +8302,21 @@ def register_consolidated_tools(mcp: FastMCP):
         gen_path.write_text(generator_script)
 
         python = sys.executable
-        gen_result = subprocess.run(
-            [python, str(gen_path)],
-            capture_output=True, text=True,
-            cwd=str(work_dir),
-            stdin=subprocess.DEVNULL,
-        )
+        _limit = _call_limit_s()
+        gen_result, _gen_late = _run_generator([python, str(gen_path)], str(work_dir), _limit)
+
+        if _gen_late:
+            _msg = (f"the generator timed out after {_limit} s; its process group (the generator and what it "
+                    f"started) was ended, and the solver was not run")
+            _journal.record("tool_error", "run_with_generator", solver=solver,
+                            error_message=f"Generator: {_msg}", input_snapshot=_snap)
+            _late = {"status": "failed", "phase": "generator", "error": _msg, "work_dir": str(work_dir)}
+            # what it printed until then, by the cuts this tool makes of a solver's stdout and a generator's stderr
+            if gen_result.stdout:
+                _late["stdout_tail"] = gen_result.stdout[-2000:]
+            if gen_result.stderr:
+                _late["stderr_tail"] = gen_result.stderr[-500:]
+            return json.dumps(_late, indent=2)
 
         if gen_result.returncode != 0:
             _journal.record("tool_error", "run_with_generator", solver=solver,
@@ -5929,10 +8357,17 @@ def register_consolidated_tools(mcp: FastMCP):
             }, indent=2)
 
         input_content = input_file.read_text()
+        _ph = _placeholder_refusal(input_content, _input_format_of(backend))
+        if _ph:
+            _journal.record("tool_error", "run_with_generator", solver=solver, error_message=_ph[:300],
+                            input_snapshot=_snap)
+            return json.dumps({"status": "refused", "phase": "input", "error": _ph,
+                               "input_file": input_file.name, "work_dir": str(work_dir)}, indent=2)
         # Update snapshot with the generated input's shape
         _snap_run = _make_input_snapshot(input_content, solver,
                                          {"type": "generated_input", "input_file": input_file.name})
         from core.backend import JobHandle
+        _before_run = _folder_files(work_dir)               # to tell the files this run writes there
         run_coro = backend.run(input_content, work_dir, np=np, timeout=None)
         if ctx is not None:
             job = await _run_with_progress(ctx, run_coro, f"Running {solver}")
@@ -5942,7 +8377,7 @@ def register_consolidated_tools(mcp: FastMCP):
 
         if job.error:
             _journal.record("tool_error", "run_with_generator", solver=solver,
-                            error_message=error_excerpt(job.error, 300),
+                            error_message=job.error[:300],
                             input_snapshot=_snap_run)
         else:
             _journal.record("tool_success", "run_with_generator", solver=solver,
@@ -5971,13 +8406,14 @@ def register_consolidated_tools(mcp: FastMCP):
                 except ValueError:
                     pass
         if job.error:
-            result["error"] = error_excerpt(job.error)
+            result["error"] = job.error[:900]
             _named = _what_the_error_is(job.error, solver)
             if _named:
                 result["what_the_error_is"] = _named
         nonfinite = []
         _empty = []
         _stdout_text = ""
+        _wrote = []
         if job.status == "completed":
             out_files = backend.get_result_files(job)
             result["output_files"] = [f.name for f in out_files]
@@ -5986,10 +8422,12 @@ def register_consolidated_tools(mcp: FastMCP):
                 _stdout_text = stdout_log.read_text()
                 result["stdout_tail"] = (_stdout_text[-2000:]
                                          if len(_stdout_text) > 2000 else _stdout_text)
+            result.update(_console_facts(work_dir))          # what the kept console states of the run, where it does
             # Attestation: a process that exits 0 but produces NO output files is
             # NOT a verified solve — the canonical silent failure. Flag it loudly.
             if not out_files:
                 result["status"] = "completed_unverified"
+                _wrote = _files_the_run_wrote(work_dir, _before_run, input_content)
             else:
                 # ... and a file full of NaN/Inf is a fabricated-looking result.
                 nonfinite = check_result_files_finite(out_files)
@@ -6008,6 +8446,17 @@ def register_consolidated_tools(mcp: FastMCP):
             # of the obstacle's disc wrote zero velocity and pressure, and the gate said "the
             # automated checks passed" (core/fabrication_gate.result_content_findings).
             _empty, _notes, _mesh = result_content_findings(out_files)
+            # THE CATALOGUE'S SOLVE CHECK OF EACH FIELD THE RUN WROTE, as one coupled level's side gets it (finite,
+            # not zero everywhere, its interior reached); it decides where it can read the files
+            try:
+                from core import catalogue_inputs as _CI_run
+                _solve_bad = [c for c in _CI_run.solve_checks_of_files(out_files) if c.status == "FAIL"]
+            except Exception:                                # noqa: BLE001
+                _solve_bad = []
+            if _solve_bad and not _empty:
+                # (a field the gate above already names keeps its evaluated wording; the solve check adds the cases
+                # it does not name: values that are not finite, an interior never solved)
+                _empty = [f"THE SOLVE CHECK FAILS ON {c.subject.upper()}: {c.reason}" for c in _solve_bad]
             if _mesh:
                 result["result_mesh"] = _mesh
             if _notes:
@@ -6034,6 +8483,9 @@ def register_consolidated_tools(mcp: FastMCP):
             reason = "the solver run errored, so no number is backed by a valid run"
         elif job.status != "completed":
             reason = f"the run did not complete (status={job.status})"
+        elif not out_files and _wrote:
+            reason = ("the process exited cleanly and " + _written_none_checked(_wrote, backend)
+                      + ", so no check of the result ran on them")
         elif not out_files:
             reason = ("the process exited cleanly but produced NO output files, "
                       "so no reported number is backed by run evidence")
@@ -6107,8 +8559,13 @@ def register_consolidated_tools(mcp: FastMCP):
         except Exception as e:                          # noqa: BLE001
             findings.append(f"(setup check failed: {e!r})")
         if backend.name() == "fourc":
-            from tools.fourc_deck_lint import deck_judgement   # noqa: PLC0415
-            findings += deck_judgement(text)
+            from tools.fourc_deck_lint import config_beside, deck_judgement   # noqa: PLC0415
+            # the config.json beside the deck file (none for inline text), as side_dir_report reads it
+            findings += deck_judgement(text, config_beside(_in) if input_path else None,
+                                       path=_in if input_path else None)
+        if backend.name() == "febio":                   # the same deck check as at the deck's write and run
+            from tools.febio_deck_lint import lint_deck                       # noqa: PLC0415
+            findings += lint_deck(text, _in if input_path else None)
         head = f"CHECK_INPUT ({solver}, {Path(input_path).name if input_path else 'inline text'}): "
         if not findings:
             return head + ("no defect named by the setup checks. That is not proof the deck runs; the "
@@ -6117,11 +8574,11 @@ def register_consolidated_tools(mcp: FastMCP):
 
     @mcp.tool()
     async def run_simulation(solver: str, input_content: str = "",
-                             input_path: str = "",
                              job_name: str = "", np: int = 1,
                              critic_approved: bool = False,
                              critic_token: str = "",
                              verify_pde: str = "",
+                             input_path: str = "",
                              ctx: Context = None) -> str:
         """Run a simulation directly with input content.
 
@@ -6135,34 +8592,45 @@ def register_consolidated_tools(mcp: FastMCP):
         Args:
             solver: Backend name (best for: fenics, ngsolve, skfem, dune)
             input_content: The input content (Python script / YAML / C++ / XML)
-            input_path: instead of input_content, the name of a file in the run
-                folder whose text is the input. Use it to run a file the critic
-                reviewed: what runs is then exactly the reviewed text.
+            input_path: instead of input_content, the absolute path of an input file already on disk (a script you
+                wrote in your working directory): it is read and run as if its text were passed as input_content
             job_name: Optional job name
             np: MPI processes
-            critic_approved: recorded, not trusted. The result is verified only
-                if a critic review of THIS input_content is on record — call
+            critic_approved: recorded, not trusted. Without a critic review of
+                THIS input_content on record the run reads NOT VERIFIED — call
                 submit_critic_review first.
             critic_token: optional token from submit_critic_review; makes the
                 review single-use and binds it to this job.
-            verify_pde: optional JSON declaring the problem being solved, so
-                openPASO can check the result actually SATISFIES it rather than
-                merely looking well-formed. Example:
-                {"operator": "diffusion",
-                 "source": "2*pi**2*sin(pi*x)*sin(pi*y)",
-                 "coefficient": "1.0", "dim": 2, "domain_measure": 1.0}
-                `source` and `coefficient` are numeric expressions in x, y, z.
-                A field that does not satisfy the declared equations is NOT
-                VERIFIED, whatever else the run did. Currently covers scalar
-                diffusion on simplex meshes; anything else is reported as not
-                checked, never as passed.
+            verify_pde: retired (one set of checks): accepted; it runs no check, and
+                the reply's residual_check says where the check is. The
+                catalogue judges the equation a result declares, over its levels:
+                declare the problem in config.json, write each level's
+                field_level<k>.csv with its cells_level<k>.json, and run
+                couple_levels or audit_results.
         """
-        input_content, _in_err = _run_text(input_content, input_path,
-                                           "input_content", "input_path")
-        if _in_err:
-            return json.dumps({"status": "failed", "phase": "input", "error": _in_err,
-                               "trustworthy_result": False}, indent=2)
         _journal = _get_journal()
+        _on_disk = ""                      # the file of the working directory that input_content is (_file_holding)
+        if input_path:
+            # A SCRIPT ALREADY ON DISK, read here rather than sent again. Measured 2026-12-05: 36 % of one agent's
+            # context, 202 KB over 23 calls, was input_content repeating files it had just written, and the context
+            # ran out. A relative path is resolved as at check_input (resolve_under_cell).
+            from .result_audit import resolve_under_cell
+            _in = resolve_under_cell(input_path)
+            if not _in.is_absolute():
+                return ("run_simulation: a relative input_path cannot be resolved: this server does not know your "
+                        "working directory. Pass the ABSOLUTE path of the file inside your working directory.")
+            try:
+                _text = _in.read_text(errors="replace")
+            except OSError as e:
+                return f"run_simulation: cannot read input_path {_in}: {e}"
+            if input_content and input_content != _text:
+                return (f"run_simulation: input_content and input_path {_in} hold different texts; pass one of "
+                        f"them.")
+            input_content = _text
+        elif not input_content:
+            return "run_simulation: no input (pass input_content, or input_path of a file on disk)"
+        else:
+            _on_disk = _file_holding(input_content)
         _snap = _make_input_snapshot(input_content, solver)
         _journal.record("tool_call", "run_simulation", solver=solver,
                         input_snapshot=_snap)
@@ -6178,6 +8646,12 @@ def register_consolidated_tools(mcp: FastMCP):
                             input_snapshot=_snap)
             return f"Solver {solver} not available: {_short_reason(msg)}"
 
+        _ph = _placeholder_refusal(input_content, _input_format_of(backend))
+        if _ph:
+            _journal.record("tool_error", "run_simulation", solver=solver, error_message=_ph[:300],
+                            input_snapshot=_snap)
+            return json.dumps({"status": "refused", "phase": "input", "error": _ph}, indent=2)
+
         # CP-4: validate the input BEFORE running (was skipped on the live path)
         _input_warnings = []
         try:
@@ -6191,6 +8665,7 @@ def register_consolidated_tools(mcp: FastMCP):
         work_dir = _OUTPUT_DIR / name
         work_dir.mkdir(parents=True, exist_ok=True)
 
+        _before_run = _folder_files(work_dir)               # to tell the files this run writes there
         run_coro = backend.run(input_content, work_dir, np=np, timeout=None)
         if ctx is not None:
             job = await _run_with_progress(ctx, run_coro, f"Running {solver}")
@@ -6200,7 +8675,7 @@ def register_consolidated_tools(mcp: FastMCP):
 
         if job.error:
             _journal.record("tool_error", "run_simulation", solver=solver,
-                            error_message=error_excerpt(job.error, 300),
+                            error_message=job.error[:300],
                             input_snapshot=_snap)
         else:
             _journal.record("tool_success", "run_simulation", solver=solver,
@@ -6211,9 +8686,16 @@ def register_consolidated_tools(mcp: FastMCP):
             "status": job.status, "work_dir": str(job.work_dir),
             "elapsed": f"{job.elapsed:.2f}s" if job.elapsed else None,
         }
+        # A TEXT THAT IS A FILE ON DISK, said once where it is (_file_holding, where it is measured): input_path runs it
+        if _on_disk:
+            result["input_on_disk"] = (f"input_content equals the file {_on_disk} byte for byte: "
+                                       f"input_path='{_on_disk}' runs that file without sending its text again.")
         out_files = []
         if job.error:
-            result["error"] = error_excerpt(job.error)
+            # THE END OF A FAILED JOB'S ERROR, AS THE GENERATOR PATH KEEPS IT (stderr[-500:]): a traceback ends in its
+            # exception line. Measured (development round 22, NG2 122B seed 3, entries 11, 15, 19, 29, 59): the first
+            # 500 characters of five tracebacks reached the agent, none with its exception line.
+            result["error"] = job.error[-500:]
             _named = _what_the_error_is(job.error, solver)
             if _named:
                 result["what_the_error_is"] = _named
@@ -6222,6 +8704,7 @@ def register_consolidated_tools(mcp: FastMCP):
         nonfinite = []
         _empty = []
         _stdout_text = ""
+        _wrote = []
         if job.status == "completed":
             out_files = backend.get_result_files(job)
             result["output_files"] = [f.name for f in out_files]
@@ -6230,10 +8713,18 @@ def register_consolidated_tools(mcp: FastMCP):
                 _stdout_text = stdout_log.read_text()
                 result["stdout_tail"] = (_stdout_text[-2000:]
                                          if len(_stdout_text) > 2000 else _stdout_text)
+            result.update(_console_facts(work_dir))          # what the kept console states of the run, where it does
             # CP-4: a process that exits 0 but produces NO output is NOT a verified
             # success — the canonical silent failure. Downgrade the status loudly.
             if not out_files:
                 result["status"] = "completed_unverified"
+                # WHAT IT WROTE, WHERE IT WROTE FILES OF OTHER KINDS than the result checks read: they are counted and
+                # the kinds named, never called no output (_files_the_run_wrote)
+                _wrote = _files_the_run_wrote(work_dir, _before_run, input_content)
+            if not out_files and _wrote:
+                result["warning"] = ("Process exited cleanly and " + _written_none_checked(_wrote, backend)
+                                     + ", so those checks did not run — this is NOT a verified solve.")
+            elif not out_files:
                 result["warning"] = ("Process exited cleanly but produced NO output files "
                                      "— this is NOT a verified solve. Do not treat as a result.")
                 # WHERE THE FILES WENT, when the script says so. Measured 2026-09-29: a
@@ -6264,6 +8755,17 @@ def register_consolidated_tools(mcp: FastMCP):
             # of the obstacle's disc wrote zero velocity and pressure, and the gate said "the
             # automated checks passed" (core/fabrication_gate.result_content_findings).
             _empty, _notes, _mesh = result_content_findings(out_files)
+            # THE CATALOGUE'S SOLVE CHECK OF EACH FIELD THE RUN WROTE, as one coupled level's side gets it (finite,
+            # not zero everywhere, its interior reached); it decides where it can read the files
+            try:
+                from core import catalogue_inputs as _CI_run
+                _solve_bad = [c for c in _CI_run.solve_checks_of_files(out_files) if c.status == "FAIL"]
+            except Exception:                                # noqa: BLE001
+                _solve_bad = []
+            if _solve_bad and not _empty:
+                # (a field the gate above already names keeps its evaluated wording; the solve check adds the cases
+                # it does not name: values that are not finite, an interior never solved)
+                _empty = [f"THE SOLVE CHECK FAILS ON {c.subject.upper()}: {c.reason}" for c in _solve_bad]
             if _mesh:
                 result["result_mesh"] = _mesh
             if _notes:
@@ -6290,6 +8792,9 @@ def register_consolidated_tools(mcp: FastMCP):
             reason = "the solver run errored, so no number is backed by a valid run"
         elif job.status != "completed":
             reason = f"the run did not complete (status={job.status})"
+        elif not out_files and _wrote:
+            reason = ("the process exited cleanly and " + _written_none_checked(_wrote, backend)
+                      + ", so no check of the result ran on them")
         elif not out_files:
             reason = ("the process exited cleanly but produced NO output files, "
                       "so no reported number is backed by run evidence")
@@ -6377,9 +8882,9 @@ def register_consolidated_tools(mcp: FastMCP):
             solution_files: comma-separated paths to your solution CSVs, one
                 per mesh level, each `x, y, u` (or `x, y, z, u`) with a header.
             source_term: the task's source term, in the task's own Python
-                notation, e.g. "2*pi**2*sin(pi*x)*sin(pi*y)".
+                notation, e.g. "36*x**3*y - 20*x**3/3 + 8/3".
             coefficient: "2.5" for a scalar, or a symmetric tensor written as
-                "[[5,2],[2,4]]". Must match what the task prescribes.
+                "[[3,-1],[-1,2]]". Must match what the task prescribes.
             domain: the box the problem lives on, "[[x0,x1],[y0,y1]]".
             equation: your task's equation, copied from its EQUATION line.
                 REQUIRED. This check implements the second-order scalar
@@ -6495,33 +9000,33 @@ def register_consolidated_tools(mcp: FastMCP):
         if not _eq:
             return (
                 "REFUSED: pass `equation=` exactly as your task states it.\n\n"
-                "This check implements ONE operator, the second-order scalar\n"
-                "diffusion form -div(K grad u) = f with a CONSTANT symmetric\n"
-                "K. It has no way to tell from your numbers alone whether that\n"
-                "is your problem, and answering anyway is how it blesses a\n"
-                "field it cannot judge: handed a biharmonic result set it\n"
-                "reported CONSISTENT at rate 2.09, and handed an elasticity\n"
-                "result set it reported that the field converges to the wrong\n"
-                "solution. Neither verdict meant anything.\n\n"
-                "If your equation is elasticity, Stokes, Navier-Stokes,\n"
-                "biharmonic, transient, or has a coefficient depending on u or\n"
-                "on position, this tool cannot check it and will say so. Use\n"
+                "This check implements two operators: scalar diffusion\n"
+                "-div(K grad u) + c u = f with a CONSTANT symmetric K and a\n"
+                "constant c, and isotropic linear elasticity -div(sigma(u)) = f\n"
+                "with constant Lame constants. It cannot tell from your numbers\n"
+                "alone whether either is your problem, and answering anyway is\n"
+                "how it blesses a field it cannot judge: handed a biharmonic\n"
+                "result set it reported a pass at rate 2.09, a verdict that\n"
+                "meant nothing.\n\n"
+                "If your equation is Stokes, Navier-Stokes, biharmonic,\n"
+                "transient, or has a coefficient depending on u or on position,\n"
+                "this tool cannot check it and will say so. Use\n"
                 "audit_results(work_dir=...) instead — it is operator-agnostic,\n"
-                "reads only your own files, and catches a near-zero field, a\n"
+                "reads only your own files, and catches a zero field, a\n"
                 "tolerance floor, an order below the one you are claiming and a\n"
                 "non-monotone sequence.")
         if not _matched:
             return (
-                f"REFUSED: this check implements -div(K grad u) = f with a "
-                f"constant symmetric K, and your equation is {equation!r}.\n\n"
-                f"It is not a weaker check outside that form, it is a wrong "
-                f"one: on a biharmonic result set it reported CONSISTENT at "
-                f"rate 2.09, and on an elasticity result set it reported that "
-                f"the field converges to the wrong solution. Both verdicts "
-                f"were meaningless and both would have changed what the run "
-                f"did next.\n\n"
+                f"REFUSED: this check implements -div(K grad u) = f (with a "
+                f"constant symmetric K, optionally + c u with a constant c) and "
+                f"-div(sigma(u)) = f for isotropic linear elasticity, and your "
+                f"equation is {equation!r}.\n\n"
+                f"It is not a weaker check outside those forms, it is a wrong "
+                f"one: on a biharmonic result set it reported a pass at "
+                f"rate 2.09, a verdict that meant nothing and would have changed "
+                f"what the run did next.\n\n"
                 f"What still works on your problem, with no reference "
-                f"solution: audit_results(work_dir=...) for a near-zero field, "
+                f"solution: audit_results(work_dir=...) for a zero field, "
                 f"a tolerance floor, an order below the one you are claiming, "
                 f"and a non-monotone sequence; and for a vector problem, "
                 f"checking each component's boundary values against the "
@@ -6533,38 +9038,20 @@ def register_consolidated_tools(mcp: FastMCP):
                 coeff = float(coefficient)
             except Exception:
                 return (f"coefficient {coefficient!r} is neither a number nor "
-                        f"a JSON matrix like [[5,2],[2,4]]")
+                        f"a JSON matrix like [[3,-1],[-1,2]]")
         try:
             box = [tuple(float(v) for v in pair)
                    for pair in _json.loads(domain)]
         except Exception:
             return (f"domain {domain!r} must be JSON like [[0,1],[0,1]] — one "
                     f"[low, high] pair per axis")
-        levels, problems = {}, []
-        for i, raw in enumerate(str(solution_files).split(","), start=1):
-            path = Path(raw.strip())
-            if not path.is_file():
-                problems.append(f"{path} does not exist")
-                continue
-            rows = []
-            try:
-                with path.open() as fh:
-                    for row in _csv.reader(fh):
-                        try:
-                            rows.append(tuple(float(c) for c in row))
-                        except ValueError:
-                            continue                      # header
-            except OSError as exc:
-                problems.append(f"{path}: {exc}")
-                continue
-            width = len(box) + 1
-            rows = [r for r in rows if len(r) >= width]
-            if not rows:
-                problems.append(f"{path}: no rows with {width} numeric columns")
-                continue
-            levels[i] = [r[:width] for r in rows]
-        if not levels:
-            return ("no readable level files. " + "; ".join(problems))
+        if len(box) not in (2, 3):
+            return (f"domain {domain!r} must have two or three [low, high] pairs")
+        levels, cells, problems = _read_equation_check_levels(solution_files, len(box), 1)
+        if not levels and not cells:
+            return ("no readable level files: each level is a CSV of the level's own mesh "
+                    "nodes and the field there, or the solver's own mesh output. "
+                    + "; ".join(problems))
         try:
             _c = float(str(reaction).strip() or 0.0)
         except ValueError:
@@ -6572,7 +9059,8 @@ def register_consolidated_tools(mcp: FastMCP):
                     f"-div(K grad u) + c u = f, or 0 when the equation has no "
                     f"reaction term")
         try:
-            result = check_levels(levels, source_term, coeff, box, reaction=_c)
+            result = check_levels(levels, source_term, coeff, box, reaction=_c, cells=cells,
+                                  q_max=_declared_order_of_files(solution_files))
         except Exception as exc:
             return f"{type(exc).__name__}: {exc}"
         out = result.as_dict()
@@ -6585,394 +9073,74 @@ def register_consolidated_tools(mcp: FastMCP):
                                coefficient: str = "1.0",
                                domain: str = "[[0,1],[0,1]]",
                                equation: str = "", reaction: str = "0.0") -> str:
-        """Does your field actually satisfy the equation the task stated?
-
-        The body is shared with couple(), which runs this same check on
-        every converged level when it is handed the four arguments. Two
-        wordings of the invitation to call this tool were measured and both
-        failed -- 2 calls against 14 asks, then 0 against 7 -- so the check
-        stopped being something to remember and became something couple()
-        does with what the agent already gave it.
-        """
-        return _pde_consistency_body(solution_files, source_term, coefficient,
-                                     domain, equation, reaction) + _UNIVERSAL_CORE
+        """RETIRED (one set of checks): runs no check of its own. Whether a field satisfies the equation a result
+        declares is the catalogue's weak-form check, for every declared equation and for one code and several:
+        declare the problem in config.json, write each level's field_level<k>.csv with its cells_level<k>.json, and
+        run couple_levels (your one code as its only participant, or several) or audit_results(work_dir). The
+        arguments are accepted and not read."""
+        return json.dumps({"verdict": "RETIRED", "detail": "verify_pde_consistency is " + _RETIRED_CHECK},
+                          indent=2) + _UNIVERSAL_CORE
 
 
 
     @mcp.tool()
     def verify_interface_flux(interface_files: str,
                               solution_files: str = "",
-                              interface_axis: int = 0) -> str:
-        """On a COUPLED task: is your interface flux the right sign, and do
-        your two sides actually agree there? Runs on YOUR OWN files, with no
-        reference solution.
-
-        THIS EXISTED ONLY INSIDE AN INDEPENDENT CHECK UNTIL NOW, which is why
-        it is here. The check below is the one that decided one coupled
-        recorded run: a result set whose two codes both genuinely ran,
-        whose coupling genuinely iterated over three mesh levels, and whose
-        interface FIELD matched to 0.000e+00 across the seam, was still
-        complete but unphysical — because one side reported its flux with the
-        INWARD normal. The relative flux jump came out 8.139e-01, 9.066e-01,
-        9.530e-01 over the three levels: not shrinking, and growing. The
-        agent had no way to see that before handing in. Now it does.
-
-        WHAT IT CHECKS, all of it key-free:
-
-        1. SIGN AND SELF-CONSISTENCY, per side. For a flux you really computed
-           from your own solution,
-
-               q_n(x) / (-du/dn)(x)  ==  k   at every interface point,
-
-           so the flux is a CONSTANT multiple of -du/dn whatever k is — and
-           POSITIVE. That holds for one number k only: where a side's
-           config.json (or, where it states no k, its program) sets K as a
-           matrix, the flux takes in the derivative along the interface too,
-           and that side reads NOT_APPLICABLE. A NEGATIVE multiple means your normal points the
-           wrong way: the task defines q_n = -(K grad u) . n_out with n_out
-           pointing OUT of the subdomain. A flux far from every constant
-           multiple, level after level, does not follow from the field you
-           delivered; one that comes closer at every level is discretisation.
-
-           The trap this catches most often: on the NEUMANN side the flux you
-           IMPORT and the flux you REPORT have OPPOSITE signs. Kratos's
-           FACE_HEAT_FLUX is the INWARD normal flux (measured against a closed
-           form: u came out +0.875 where the inward reading predicts +0.875),
-           so the number you write into each per-level interface file is the
-           NEGATIVE of the one you applied.
-
-        2. THE TWO-SIDED JUMP, and its refinement trend. The field trace must
-           be continuous and the two fluxes must cancel, because the normals
-           are anti-parallel. A jump that stays O(1) as h halves means the
-           iteration converged to a fixed point of the WRONG transmission
-           condition — and your observed order cannot see that, because
-           convergence to a wrong answer is still convergence.
-
-        Args:
-            interface_files: comma-separated per-level interface files, one
-                per side, in the shape `x, y, u, qn`; each name must carry
-                `level<k>_<side>`, which is how level and side are read. Give
-                BOTH sides and all levels; the trend is the informative part.
-            solution_files: comma-separated per-level field files, one per
-                side, `x, y, u`, named the same way. Needed for check 1 —
-                without them the sign cannot be tested, only the jump.
-            interface_axis: a fallback only. The normal is read from the files:
-                the coordinate a straight interface holds constant, and on a bent
-                interface each leg's own.
-
-        Returns: per-side sign verdicts (leg by leg on a bent interface), per-level
-            jumps, the refinement trend of each, and NOT_ASSESSED wherever a check
-            could not look at anything — a check that could not run never reports
-            success.
-        """
-        import re as _re
-        from pathlib import Path as _RawPath
-        from tools.result_audit import resolve_under_cell as _under_cell
-
-        def _P(f):
-            """Same resolution the audit uses: a relative path is the CALLER's.
-
-            This door took `Path(f)` on whatever string it was handed. The MCP
-            server is a separate process with its own working directory, so a
-            relative name resolved against OURS and the tool then reported that
-            the caller's file did not exist. Measured on two runs of
-            2026-09-19, one of which spent its last three calls checking
-            whether it had lost its own results.
-            """
-            return _RawPath(str(_under_cell(f)))
-
-
-        try:
-            from blind_eval import interface as _IF
-        except Exception as exc:                       # pragma: no cover
-            return f"REFUSED: the interface checker is unavailable: {exc}"
-
-        def _split(spec):
-            return [t.strip() for t in str(spec).split(",") if t.strip()]
-
-        # A WIDE FILE IS READ BY ITS HEADER, NEVER BY POSITION. This read every
-        # file as `x, y, u, qn`; a thermo-elastic interface file is `x, y, T, ux,
-        # uy, qn, tx, ty`, so it took ux for the heat flux and served a false
-        # SIGN_CONVENTION with a jump of 2.0 at every level -- which a correct
-        # run copied into its hand-in (measured). A file of exactly the scalar
-        # shape reads as before; a wider one is read by name for its one scalar
-        # pair (T and qn, or u and qn); a file with no such pair is refused.
-        def _read(path, want_flux):
-            import csv as _csv
-            with open(path, newline="", errors="ignore") as fh:
-                rows = [r for r in _csv.reader(fh) if r and any(c.strip() for c in r)]
-            if not rows:
-                return None, "empty file"
-            try:
-                float(rows[0][0])
-                has_head = False
-            except (ValueError, IndexError):
-                has_head = True
-            narrow = 4 if want_flux else 3
-            if not has_head or len(rows[0]) <= narrow:
-                return _IF.read_interface_csv(path, 2, 1, 1 if want_flux else 0)
-            head = [c.strip().strip('"').lower() for c in rows[0]]
-
-            def _idx(*names):
-                for n in names:
-                    if n in head:
-                        return head.index(n)
-                return None
-            ix, iy = _idx("x"), _idx("y")
-            iu = _idx("t", "temperature", "u", "phi", "c")
-            iq = _idx("qn", "q", "q_n", "flux") if want_flux else None
-            if ix is None or iy is None or iu is None or (want_flux and iq is None):
-                return None, (f"{len(head)} columns ({', '.join(head)}): this check reads ONE scalar "
-                              f"field and its normal flux (T and qn, or u and qn) and there is no such "
-                              f"pair here; a vector exchange is judged per channel in the couple_levels "
-                              f"reply and by audit_results")
-            pts, vals, flux = [], [], []
-            for r in rows[1:]:
-                try:
-                    pts.append((float(r[ix]), float(r[iy])))
-                    vals.append((float(r[iu]),))
-                    flux.append((float(r[iq]),) if want_flux else ())
-                except (ValueError, IndexError):
-                    return None, "unparsable numeric value"
-            return (pts, vals, flux), "ok"
-
-        def _key(name):
-            m = _re.search(r"level(\d+)_([AB])", name)
-            return (int(m.group(1)), m.group(2)) if m else None
-
-        iface, refused = {}, []
-        for f in _split(interface_files):
-            k = _key(_P(f).name)
-            if k is None:
-                refused.append(f"{f}: name carries no level<k>_<side>")
-                continue
-            try:
-                # read_interface_csv returns (parsed, why) and parsed is the
-                # TRIPLE (points, values, fluxes) -- unpacking it wrong is
-                # what made the first version of this tool abstain on every
-                # side with "type tuple doesn't define __round__".
-                parsed, why = _read(_P(f), True)
-                if parsed is None:
-                    refused.append(f"{f}: {why}")
-                else:
-                    iface[k] = parsed
-            except Exception as exc:
-                refused.append(f"{f}: {type(exc).__name__}: {exc}")
-        fields = {}
-        for f in _split(solution_files):
-            k = _key(_P(f).name)
-            if k is None:
-                continue
-            try:
-                parsed, why = _read(_P(f), False)
-                if parsed is None:
-                    refused.append(f"{f}: {why}")
-                else:
-                    fields[k] = (parsed[0], parsed[1])
-            except Exception as exc:
-                refused.append(f"{f}: {type(exc).__name__}: {exc}")
-
-        if not iface:
-            return json.dumps({
-                "verdict": "REFUSED",
-                "detail": ("no interface file could be read; give the "
-                           "per-level interface file paths, one per side, "
-                           "named with level<k>_<side>, in the shape "
-                           "`x, y, u, qn` (a wider file is read by its header: "
-                           "T and qn)"),
-                "files_refused": refused}, indent=2) + _UNIVERSAL_CORE
-
-        levels = sorted({k for k, _ in iface})
-        out = {"levels_seen": levels, "per_side": [], "per_level": [],
-               "files_refused": refused}
-
-        # THE WORK DIR THE FILES CAME FROM: the sides' folders and their config.json sit below it
-        # (a file inside a side's own folder is one level deeper).
-        try:
-            _kwork = _RawPath(str(_under_cell(_split(interface_files)[0]))).parent
-            if (_kwork / "config.json").is_file() and not any(_kwork.glob("*/config.json")):
-                _kwork = _kwork.parent
-        except Exception:                                    # noqa: BLE001
-            _kwork = None
-        # A SIDE WHOSE CONDUCTIVITY IS A TENSOR IS NOT JUDGED BY THE CONSTANT-MULTIPLE TEST. With a
-        # full tensor K the outward flux -(K grad u) . n takes in the derivative along the interface
-        # as well, so q_n / (-du/dn) is not one constant there even for an exact flux. Measured on a
-        # coupled round: this check called both sides of right tensor results INCONSISTENT at every
-        # level while the audit of the same files abstained. Both now read one answer
-        # (result_audit._conductivity_forms: the side's config.json, and where that states no k, its
-        # program); a side whose conductivity no file states is judged as before.
-        try:
-            from tools.result_audit import _conductivity_forms as _kforms
-            _tensor_k = _kforms(_kwork)[0] if _kwork is not None else {}
-        except Exception:                                    # noqa: BLE001
-            _tensor_k = {}
-        _na = sorted({s for (_l, s) in iface if s in _tensor_k})
-        if _na:
-            out["flux_from_field_not_checked"] = (
-                f"THE SIGN AND FLUX-FROM-FIELD CHECKS DO NOT JUDGE {' AND '.join('SIDE ' + s for s in _na)} "
-                f"(NOT_APPLICABLE): " + "; ".join(f"{_tensor_k[s][0]}'s config.json {_tensor_k[s][1]}" for s in _na)
-                + ". With a full tensor K the outward flux -(K grad u) . n takes in the derivative along the "
-                "interface as well, so q_n / (-du/dn) is not one constant there even for a right flux, and "
-                "this check's constant-multiple test does not apply. The two-sided jump below still judges "
-                "the files.")
-
-        # ---- check 1: sign and self-consistency, per side and level
-        for lvl in levels:
-            for side in ("A", "B"):
-                got = iface.get((lvl, side))
-                if got is None:
-                    continue
-                if side in _tensor_k:
-                    out["per_side"].append({
-                        "level": lvl, "side": side, "verdict": "NOT_APPLICABLE",
-                        "detail": (f"{_tensor_k[side][0]}'s config.json {_tensor_k[side][1]}: q_n / (-du/dn) "
-                                   f"is not one constant along the interface with a tensor K, so this "
-                                   f"side's flux sign and its ratio to the field are not judged")})
-                    continue
-                ipts, _iv, iq = got
-                fld = fields.get((lvl, side))
-                if fld is None:
-                    out["per_side"].append({
-                        "level": lvl, "side": side, "verdict": "NOT_ASSESSED",
-                        "detail": ("no level-%d field file for side %s was given, so "
-                                   "the reported flux cannot be compared with "
-                                   "your own field and the SIGN IS UNTESTED"
-                                   % (lvl, side))})
-                    continue
-                # GEOMETRY FROM THE FILES, NOT FROM AN ASSUMPTION. The
-                # audit's copy of this check was fixed the same way after it
-                # reported WRONG SIGN on a verified-correct horizontal-
-                # interface result set (obeying it corrupted the data). The
-                # axis is the coordinate constant across the interface
-                # probes; the plane its value; the outward sign follows
-                # from which side of the plane this side's own field lies --
-                # and on a BENT interface each leg has its own (measured: one
-                # axis for two legs told a correct side SIGN_CONVENTION and
-                # INCONSISTENT by 98670 %, and the hand-in gave that as its cause).
-                try:
-                    from tools.result_audit import side_flux_ratio as _sfr
-                    res = _sfr(ipts, iq, fld[0], fld[1], _IF, interface_axis)
-                except Exception as exc:
-                    res = {"verdict": "NOT_ASSESSED",
-                           "detail": f"{type(exc).__name__}: {exc}"}
-                res.update({"level": lvl, "side": side})
-                # A CONSTANT RATIO IS NOT THE STATED COEFFICIENT. The ratio was
-                # judged for spread and sign only, and a side whose implied
-                # coefficient was 8.742 against a stated k of 1 read CONSISTENT
-                # (measured, on a side that had never solved its interior).
-                out["per_side"].append(res)
-        # THE TREND DECIDES WHAT A COARSE MISFIT WAS. Measured on a right field: the
-        # implied coefficient varied by 31 % along the interface at level 1, 12 % at
-        # level 2 and 8 % at level 3, and level 1 alone read "the two were not
-        # computed from each other".
-        out["misfit_trend"] = _ratio_misfit_trend(out["per_side"])
-        if not out["misfit_trend"]:
-            del out["misfit_trend"]
-        try:
-            from tools.result_audit import _side_operators as _sops
-            _wk = _RawPath(str(_under_cell(_split(interface_files)[0]))).parent
-            _ops = _sops(_wk)
-        except Exception:                                    # noqa: BLE001
-            _ops = {}
-        for res in out["per_side"]:
-            try:
-                _op = next((o for n, o in _ops.items()
-                            if n.replace("side_", "").upper() == str(res.get("side")).upper()), None)
-                _ks = float(_op["k"]) if _op and isinstance(_op.get("k"), (int, float)) else None
-                _res_coefficient_check(res, _ks)
-            except Exception:                                # noqa: BLE001
-                pass
-
-        # ---- check 2: the two-sided jump and its trend
-        per_level = []
-        for lvl in levels:
-            a, b = iface.get((lvl, "A")), iface.get((lvl, "B"))  # triples
-            if a is None or b is None:
-                per_level.append({"level": lvl, "verdict": "NOT_ASSESSED",
-                                  "detail": "only one side present"})
-                continue
-            try:
-                # two_sided_jumps returns (dict | None, message) -- a TUPLE.
-                # `dict(level=lvl, **that)` raises TypeError, the except below
-                # swallowed it into NOT_ASSESSED, and so THIS CHECK HAS NEVER
-                # RUN: jq stayed empty, `len(jq) >= 2` was never true, and the
-                # flux_jump_trend block the docstring is written around was
-                # silently absent from every reply, with nothing in its place
-                # saying so. A report section that exists only in the healthy
-                # case, whose absence reads as a pass.
-                # THE SAME POINTS, WHEREVER EACH SIDE LISTS THEM: where the two files hold
-                # different numbers of rows, the jump is taken on the points both hold.
-                if len(a[0]) != len(b[0]):
-                    from core.quality_checks import pair_interface_points as _pair
-                    _pr = _pair(a[0], b[0])
-                    if _pr is not None and len(_pr["ia"]) >= 2 and not (_pr["only_a"] and _pr["only_b"]):
-                        a = tuple([t[i] for i in _pr["ia"]] for t in a)
-                        b = tuple([t[j] for j in _pr["ib"]] for t in b)
-                jumps, why = _IF.two_sided_jumps(a, b)
-                if jumps is None:
-                    per_level.append({"level": lvl, "verdict": "NOT_ASSESSED",
-                                      "detail": why or "the two sides do not "
-                                                       "line up at this level"})
-                else:
-                    per_level.append(dict(level=lvl, **jumps))
-            except Exception as exc:
-                per_level.append({"level": lvl, "verdict": "NOT_ASSESSED",
-                                  "detail": f"{type(exc).__name__}: {exc}"})
-        out["per_level"] = per_level
-        jq = [p.get("jump_q_rel") for p in per_level
-              if isinstance(p.get("jump_q_rel"), (int, float))]
-        if len(jq) >= 2 and max(jq) < 1e-6:
-            # the audit's floor (result_audit._JUMP_ROUND_OFF): no trend at round-off
-            out["flux_jump_trend"] = {
-                "values": jq, "shrinking": None,
-                "detail": ("the flux jump is at round-off at every level: the two fluxes "
-                           "agree to solver precision, and there is no trend to read")}
-        elif len(jq) >= 2:
-            shrinking = all(jq[i + 1] < jq[i] for i in range(len(jq) - 1))
-            out["flux_jump_trend"] = {
-                "values": jq,
-                "shrinking": shrinking,
-                "detail": ("the flux jump falls under refinement, which is "
-                           "what a satisfied transmission condition looks like"
-                           if shrinking else
-                           "THE FLUX JUMP DOES NOT SHRINK under refinement, so "
-                           "it is not discretisation error. This measures the "
-                           "jump, not its cause. Causes on record: a wrong sign "
-                           "or scaling of an exchanged flux (on the Neumann side "
-                           "the flux you import and the flux you report are "
-                           "opposite), the partner's data applied by row index "
-                           "instead of by position (row i of the partner's list is "
-                           "not point i of this side's interface when the two list "
-                           "their points in different orders), a boundary not held "
-                           "where the problem holds it, and a linear system that "
-                           "was not solved.")}
-        return json.dumps(out, indent=2) + _UNIVERSAL_CORE
+                              interface_axis: int = 0,
+                              tol: float | None = None) -> str:
+        """RETIRED (one set of checks): runs no check of its own. The interface check of a coupled result -- the two
+        sides' traces agree and their outward fluxes cancel, falling with the mesh at least at their formal rates
+        less tau_p, above each level's floor, and each side's reported trace and flux its own field's -- is the
+        catalogue's, with the coupling tolerance the result's config.json declares: couple_levels runs it on every
+        level, and audit_results(work_dir) runs it on the interface files you deliver and on the sides' own fields.
+        The arguments are accepted and not read."""
+        return json.dumps({"verdict": "RETIRED", "detail": "verify_interface_flux is " + _RETIRED_CHECK},
+                          indent=2) + _UNIVERSAL_CORE
 
     @mcp.tool()
     async def audit_results(work_dir: str, claimed_order: float = 0.0,
                             ctx: Context = None) -> str:
         """Check your OWN result files for the failures that most often sink a
         result set — BEFORE you hand it in. Uses only files you produced; no
-        reference solution is involved, so a clean audit means self-consistent,
-        not correct.
+        reference solution is involved, so a clean audit means every check that
+        judges a result ran on your own files and none found a defect, not that
+        the result is correct.
 
-        What it catches, measured on 94 independently-checked correct
-        result sets (no false alarm on any) and 102 complete-but-wrong ones
-        (39 caught, about four in ten — more when the result set states its
-        claimed convergence order, which the order check needs):
+        What it catches, with openPASO's checks (the same checks
+        couple_levels applies):
 
-          * NEAR-ZERO FIELD - your finest solution peaks below 1e-8. On a
+          * ZERO FIELD - your finest solution is exactly zero everywhere. On a
             driven problem check that the source/load reaches the solve (a
             defined function no condition references, a load curve never
-            activated, boundary values all zero) before reading it as small.
-          * FLOOR - successive refinement levels within 5% of each other:
-            whatever limits your number, it is not the mesh. Usual cause is a
-            solver tolerance (nonlinear/iterative defaults stop near 1e-6).
-          * ORDER MISMATCH - your levels improve at a measurably lower rate
-            than the order you are about to claim. Usual causes: element
-            degree below what the task states, volumetric locking, a
-            first-order integrator behind a spatial study.
-          * NON-MONOTONE - a refinement made the answer worse.
+            activated, boundary values all zero).
+          * CONVERGENCE - the one rate rule: the change of your field between
+            levels falls at every refinement, at an observed order of at least
+            the formal order of the element your config.json declares (degree
+            k: k + 1 for field values) less tau_p = 0.4. It is one-sided: a
+            higher order passes. Usual causes of a failure: element degree
+            below what the task states, volumetric locking, a first-order
+            integrator behind a spatial study, a solver tolerance the finer
+            levels sit on.
+          * ORDER MISMATCH - the observed order of your levels is below the
+            order you are about to claim less tau_p.
+          * Each side's computed field (one code: its one side) against its
+            own config (its equation, its boundary data), and on a coupled
+            run the two sides' fields against the interface conditions.
+          * THE HAND-IN - each per-level file of point values you hand in
+            against your field_level<k>.csv, read by its own cells at the
+            file's points (the weighted L2 statistic, with the weights you
+            declare for them): a file whose values depart from it by more
+            than the files' printing and a product-form evaluation allow
+            fails, naming the file, the statistic, its floor and its largest
+            single departure.
+          * NOT CHECKED - where the convergence, equation, boundary or hand-in
+            check could not run, the reply says so and leads with the missing
+            inputs (the dumps and their cells, the weights file, the
+            declarations); it is not clean then.
+          * THE LABEL - once every check ran, the catalogue's label of these
+            files (VERIFIED or NOT VERIFIED, with why), the same rule and the
+            same checks couple_levels applies, with the critic review this
+            server holds for the result's scripts.
 
         Call it on the directory holding your per-level outputs (it reads
         your summary file and your per-level field files), pass the
@@ -6986,353 +9154,72 @@ def register_consolidated_tools(mcp: FastMCP):
         """
         from . import result_audit
         try:
+            # the review the catalogue's label rests on, from this server's record (_review_for_result)
+            try:
+                _rev, _rev_how = _review_for_result(result_audit.resolve_under_cell(work_dir))
+            except Exception as _e:                                   # noqa: BLE001
+                _rev, _rev_how = False, f"the review could not be looked up ({type(_e).__name__})"
             r = result_audit.audit(work_dir,
-                                   claimed_order=claimed_order or None)
+                                   claimed_order=claimed_order or None,
+                                   review_on_record=_rev, review_note=_rev_how)
         except Exception as e:                                # noqa: BLE001
             return json.dumps({"error": f"{type(e).__name__}: {e}"[:200]})
-        return json.dumps(r, indent=2)
-
-    @mcp.tool()
-    async def verify_mesh_independence(
-            solver: str, input_template: str, resolution: float,
-            refinement_factor: float = 2.0, levels: int = 1,
-            parameter_kind: str = "divisions", field: str = "",
-            probe_points: str = "", rel_tol: float = 0.01,
-            job_name: str = "", np: int = 1,
-            critic_approved: bool = False, ctx: Context = None) -> str:
-        """Heuristic mesh-independence study for problems WITHOUT an exact
-        solution: re-run the SAME problem at successively refined
-        resolutions and accept it as converged only if ALL monitored
-        quantities stop changing materially.
-
-        MMS convergence tests need a manufactured exact solution; real
-        application problems have none. This tool automates the
-        established recourse: halve the discretisation length (once by
-        default, more via `levels`), then compare (a) a volume-weighted
-        global L2 norm and the global max of the primary field, (b) the
-        field value at probe points (auto-chosen from the mesh — field
-        hotspot, domain centre, off-centre interior points — or supplied
-        explicitly), and (c) any scalar QoIs the script writes to
-        results_summary.json. Verdict: CONVERGED only if every monitored
-        quantity changes by less than `rel_tol` on the finest refinement
-        step; otherwise NOT CONVERGED, with all numbers in the report.
-
-        The input template must contain the placeholder __RESOLUTION__
-        where the characteristic discretisation parameter goes, e.g.
-        `nx = __RESOLUTION__`. For Python-scripted solvers (fenics,
-        ngsolve, skfem, dune) the template is the solve script itself; for
-        compiled/file-input solvers (fourc, dealii, kratos, febio) it is a
-        generator script that writes the input file, exactly as in
-        run_with_generator. The solve must write the primary field as
-        nodal data in a VTU/VTK/VTP result file.
-
-        IMPORTANT — this tool checks discretisation convergence only. It
-        does not validate the model physics; have the MANDATORY critic
-        review the setup and pass critic_approved=True as with the run
-        tools.
-
-        Args:
-            solver: Backend name (any registered backend).
-            input_template: Solve/generator script containing __RESOLUTION__.
-            resolution: Coarsest value of the discretisation parameter.
-            refinement_factor: Refinement per level (default 2 = halving h).
-            levels: Number of refinements (default 1; runs levels+1 cases).
-            parameter_kind: 'divisions' (parameter counts elements; refining
-                multiplies) or 'size' (parameter is h; refining divides).
-            field: Field name to monitor (default: auto-select from result).
-            probe_points: Optional JSON list of probe coordinates, e.g.
-                "[[0.5, 0.5], [0.25, 0.75]]" (default: auto from the mesh).
-            rel_tol: Acceptance threshold on relative change (default 0.01).
-            job_name: Optional study directory name.
-            np: MPI processes per run.
-            critic_approved: True only after the critic approved the setup.
-        """
-        import subprocess
-        import sys
-        from core import mesh_independence as mi
-        from core.backend import InputFormat, find_generated_input, sorted_by_step
-
-        _journal = _get_journal()
-        _snap = _make_input_snapshot(input_template, solver,
-                                     {"type": "mesh_independence_template"})
-        _journal.record("tool_call", "verify_mesh_independence", solver=solver,
-                        input_snapshot=_snap)
-
-        def _fail(msg: str) -> str:
-            _journal.record("tool_error", "verify_mesh_independence",
-                            solver=solver, error_message=msg[:300],
-                            input_snapshot=_snap)
-            res = {"tool": "verify_mesh_independence", "solver": solver,
-                   "status": "failed", "error": msg}
-            _stamp_verification(res, evidence_ok=False, reason=msg[:200],
-                                critic_approved=critic_approved,
-                                solver=solver, setup_text=input_template)
-            return json.dumps(res, indent=2)
-
-        # Structured failures for these early exits too (Copilot review,
-        # PR #49): every failure path of THIS tool returns the same JSON
-        # shape with the verification stamp and a tool_error journal
-        # record — a client must never have to branch on plain strings.
-        backend = get_backend(solver)
-        if not backend:
-            return _fail(f"Unknown solver: {solver}")
-        status, msg = backend.check_availability()
-        if status.value != "available":
-            return _fail(
-                f"Solver {solver} not available: {_short_reason(msg)}")
-
-        try:
-            resolutions = mi.refinement_resolutions(
-                resolution, refinement_factor, levels, parameter_kind)
-            mi.substitute_resolution(input_template, resolutions[0])
-        except ValueError as e:
-            return _fail(str(e))
-        if not (0 < rel_tol < 1):
-            return _fail(f"rel_tol must be in (0, 1), got {rel_tol}")
-
-        user_probes = None
-        if probe_points.strip():
+        _txt = json.dumps(r, indent=2)
+        if "spawn_subagent(role='worker'" in _txt or "spawn_subagent(role=\\'worker\\'" in _txt:
             try:
-                user_probes = json.loads(probe_points)
-                if (not isinstance(user_probes, list) or not user_probes
-                        or not all(isinstance(p, (list, tuple)) for p in user_probes)):
-                    raise ValueError("expected a JSON list of coordinate lists")
-            except (json.JSONDecodeError, ValueError) as e:
-                return _fail(f"probe_points is not a JSON list of coordinates: {e}")
+                _facts_again_under(result_audit.resolve_under_cell(work_dir))
+            except Exception:                                 # noqa: BLE001
+                pass
+        return _txt
 
-        _OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-        ts = time.strftime("%Y%m%d_%H%M%S")
-        study_dir = _OUTPUT_DIR / (job_name or f"{solver}_meshcheck_{ts}")
-        is_python = backend.input_format() == InputFormat.PYTHON
-
-        level_reports = []      # user-facing per-level info
-        level_metrics = []      # input to mi.compare_levels
-        shared_probes = user_probes
-        pinned_field = field
-        for lvl, res_val in enumerate(resolutions):
-            content = mi.substitute_resolution(input_template, res_val)
-            work_dir = study_dir / f"level{lvl}_res{mi.format_resolution(res_val)}"
-            work_dir.mkdir(parents=True, exist_ok=True)
-
-            if not is_python:
-                # generator path (fourc / dealii / kratos / febio / sparta):
-                # the template writes the solver input file first.
-                gen_path = work_dir / "generate_input.py"
-                gen_path.write_text(content)
-                gen = subprocess.run([sys.executable, str(gen_path)],
-                                     capture_output=True, text=True,
-                                     cwd=str(work_dir), stdin=subprocess.DEVNULL)
-                if gen.returncode != 0:
-                    return _fail(f"level {lvl} (resolution "
-                                 f"{mi.format_resolution(res_val)}): generator "
-                                 f"failed: {gen.stderr[-400:]}")
-                input_file = find_generated_input(work_dir, backend)
-                if not input_file:
-                    return _fail(f"level {lvl}: generator produced no input file")
-                content = input_file.read_text()
-
-            run_coro = backend.run(content, work_dir, np=np, timeout=None)
-            if ctx is not None:
-                job = await _run_with_progress(
-                    ctx, run_coro,
-                    f"Mesh study level {lvl}/{levels} on {solver}")
-            else:
-                job = await run_coro
-            _jobs[job.job_id] = job
-
-            if job.status != "completed" or job.error:
-                return _fail(
-                    f"level {lvl} (resolution {mi.format_resolution(res_val)}) "
-                    f"did not complete: {(job.error or job.status)[:400]}")
-
-            # plain FILES only: dolfinx VTXWriter can emit a DIRECTORY named
-            # *.vtu, which no mesh reader can open (agent-validation S1 hit
-            # exactly this and burned an iteration on it)
-            out_files = [f for f in backend.get_result_files(job)
-                         if f.suffix.lower() in (".vtu", ".vtk", ".vtp")
-                         and not f.name.endswith(".pvtu") and f.is_file()]
-            if not out_files:
-                return _fail(
-                    f"level {lvl} exited cleanly but produced no readable "
-                    f"result file (.vtu/.vtk/.vtp) — no number is backed by "
-                    f"run evidence")
-            result_file = sorted_by_step(out_files)[-1]
-
-            try:
-                metrics = mi.extract_level_metrics(
-                    result_file, field=pinned_field, probe_points=shared_probes)
-            except Exception as e:
-                # unreadable/fieldless output is a verdict, never a crash
-                return _fail(f"level {lvl}: {e}")
-            if lvl == 0:
-                # Pin the auto-chosen field and probe locations so every
-                # level monitors the SAME quantities at the SAME points.
-                pinned_field = metrics["field"]
-                shared_probes = metrics["probe_points"]
-            metrics["resolution"] = res_val
-            metrics["qoi"] = mi.collect_qoi_scalars(work_dir)
-            level_metrics.append(metrics)
-            level_reports.append({
-                "level": lvl, "resolution": res_val,
-                "job_id": job.job_id, "work_dir": str(work_dir),
-                "result_file": result_file.name,
-                "elapsed": f"{job.elapsed:.2f}s" if job.elapsed else None,
-                "n_points": metrics["n_points"], "n_cells": metrics["n_cells"],
-                "global_l2": metrics["global_l2"],
-                "global_max": metrics["global_max"],
-                "probe_values": metrics["probe_values"],
-                **({"qoi": metrics["qoi"]} if metrics["qoi"] else {}),
-            })
-
-        comparison = mi.compare_levels(level_metrics, rel_tol=rel_tol)
-        result = {
-            "tool": "verify_mesh_independence", "solver": solver,
-            "status": "completed",
-            "field": pinned_field,
-            "norm_type": level_metrics[0]["norm_type"],
-            "parameter_kind": parameter_kind,
-            "refinement_factor": refinement_factor,
-            "probe_points": shared_probes,
-            "levels": level_reports,
-            "refinement_steps": comparison["steps"],
-            "rel_tol": rel_tol,
-            "converged": comparison["converged"],
-            "verdict": comparison["verdict"],
-            "study_dir": str(study_dir),
-        }
-        if not comparison["converged"]:
-            result["failures"] = comparison["failures"]
-
-        _journal.record("tool_success", "verify_mesh_independence",
-                        solver=solver, input_snapshot=_snap)
-        # Verification gate: the runs are the evidence; the verdict is the
-        # check. A study whose quantities still drift is NOT a verified
-        # solution — stamp it so the coarse answer cannot be reported.
-        _stamp_verification(
-            result,
-            evidence_ok=comparison["converged"],
-            reason=("the mesh-independence study did NOT converge: "
-                    + "; ".join(comparison["failures"])
-                    + f" (threshold {rel_tol:.2%}). The solution still "
-                    "depends on the mesh — refine further"),
-            critic_approved=critic_approved,
-            solver=solver, setup_text=input_template)
-        return json.dumps(result, indent=2)
+    # (verify_mesh_independence is retired from the served tools, NORM_v1 item 13: it judged a change of a norm
+    # against 1 % thresholds; its role is the convergence check of the catalogue, which a single-code result gets
+    # through couple_levels with its one participant, as each side of a coupling does.)
 
     # ═══════════════════════════════════════════════════════════
     # 5. COUPLING (general couple() + legacy coupled_solve)
     # ═══════════════════════════════════════════════════════════
 
+    # COUPLED_SOLVE IS RETIRED (6 Nov 2026). Its problems broke the rules every coupling now follows: heat_dd and
+    # poisson_dd took the Dirichlet side's flux as a one-sided difference to the nearest node, gave the Neumann side
+    # the mean flux, stopped on an unweighted norm against fixed tolerances, and their DUNE script ignored its
+    # Dirichlet data; poisson_dd_study and heat_dd_precice ran the same split (the study with Aitken); one_way and
+    # l_bracket_tsi coupled nothing, compared a mean or a maximum over nodes picked by a coordinate tolerance, read
+    # the displacement by guessing a field name, and l_bracket_tsi fell back silently to a unit square when its mesh
+    # failed; tsi_dd already refused. couple() with each code's served contract covers every one of them. The tool
+    # keeps its name and parameters and runs nothing.
+    _COUPLED_SOLVE_RETIRED = ("coupled_solve is retired and ran nothing: couple a problem with couple() (and "
+                              "couple_levels over the mesh levels), each side's script written from its code's served "
+                              "contract by prepare_coupling or write_participant_contract.")
+
     @mcp.tool()
     async def coupled_solve(
         problem: str = "heat_dd", solver_a: str = "fenics",
         solver_b: str = "fourc", nx: int = 32, ny: int = 32,
-        max_iter: int = 20, tol: float = 1e-6,
+        max_iter: int = 20, tol: float | None = None,
         relaxation: float = 1.0, params: str = "{}",
         critic_approved: bool = False,
     ) -> str:
-        """LEGACY cross-solver coupling — FIXED toy geometries only. PREFER `couple`.
+        """RETIRED: runs nothing and returns one sentence that points to `couple`.
 
-        DEPRECATED: this tool only handles a fixed enum of benchmark problems on a
-        hardcoded unit-square split at x=0.5 (heat_dd/poisson_dd/one_way/tsi_dd/...).
-        For ANY real or non-benchmark coupling use the general `couple` tool, which is
-        physics-agnostic and validates the result for silent-wrong (flux balance,
-        convergence, finiteness). Only use coupled_solve to reproduce the legacy
-        benchmarks.
-
-        Domain A (Dirichlet at interface) supports: fenics, ngsolve, skfem, dune.
-        Domain B (Neumann at interface) supports: fenics, fourc, ngsolve, skfem, dune.
-        Any combination of these works for heat_dd and poisson_dd problems.
-
-        Args:
-            problem: 'heat_dd', 'poisson_dd', 'one_way',
-                     'poisson_dd_study', 'l_bracket_tsi', 'heat_dd_precice'.
-                     'tsi_dd' is REMOVED: it reported converged=True,
-                     iterations=1, residual=0.0 on a run that did one thermal
-                     solve and one one-way structural solve and never fed
-                     anything back. Two-way TSI goes through `couple` — see the
-                     shipped participant_tsi_* scripts.
-            solver_a, solver_b: Backend names
-            nx, ny: Elements per direction
-            max_iter: Max iterations
-            tol: Convergence tolerance
-            relaxation: Under-relaxation parameter
-            params: JSON with additional parameters
-            critic_approved: Set True after critic review
+        Every coupling goes through `couple` (and `couple_levels` over the mesh levels), each side's script
+        written from its code's served participant contract (prepare_coupling, write_participant_contract).
+        The parameters are kept so that a call still gets that answer; none of them is read.
         """
         _get_journal().record("tool_call", "coupled_solve",
                               solver=f"{solver_a}->{solver_b}",
                               physics=problem)
-        # Import and delegate to the full coupling implementation
-        from tools.coupling import register_coupling_tools
-        # The coupling tools are complex — delegate to the original implementation
-        from tools.coupling import (
-            _heat_domain_decomposition, _poisson_domain_decomposition,
-            _oneway_thermal_structural, _twoway_tsi_coupling,
-            _relaxation_parameter_study, _l_bracket_tsi,
-            _heat_dd_precice_comparison,
-        )
-
-        param_dict = json.loads(params)
-        backend_a = get_backend(solver_a)
-        backend_b = get_backend(solver_b)
-        if not backend_a or not backend_b:
-            return f"Backend not found: {solver_a} or {solver_b}"
-
-        dispatch = {
-            "heat_dd": lambda: _heat_domain_decomposition(backend_a, backend_b, nx, ny, max_iter, tol, relaxation, param_dict),
-            "poisson_dd": lambda: _poisson_domain_decomposition(backend_a, backend_b, nx, ny, max_iter, tol, relaxation, param_dict),
-            "one_way": lambda: _oneway_thermal_structural(backend_a, backend_b, nx, ny, param_dict),
-            "tsi_dd": lambda: _twoway_tsi_coupling(backend_a, backend_b, nx, ny, max_iter, tol, relaxation, param_dict),
-            "poisson_dd_study": lambda: _relaxation_parameter_study(backend_a, backend_b, nx, ny, max_iter, tol, param_dict),
-            "l_bracket_tsi": lambda: _l_bracket_tsi(backend_a, backend_b, nx, ny, param_dict),
-            "heat_dd_precice": lambda: _heat_dd_precice_comparison(backend_a, backend_b, nx, ny, max_iter, tol, relaxation, param_dict),
-        }
-
-        if problem not in dispatch:
-            return f"Unknown problem: {problem}. Available: {list(dispatch.keys())}"
-
-        out = await dispatch[problem]()
-        # LEGACY path returns human-readable text, not a gated JSON verdict.
-        # An audit found this tool accepted `critic_approved` and then never
-        # read it — a dead parameter on a tool the server instructions list as
-        # critic-gated, so an unreviewed run was indistinguishable from a
-        # reviewed one. The critic state now governs the verdict shown here,
-        # and it is resolved from the server's review record rather than from
-        # the flag: every parameter that changes what is solved goes into the
-        # digest, so reviewing one configuration does not approve another.
-        critic_ok, critic_note = _critic_state(
-            f"{solver_a}->{solver_b}",
-            _coupling_setup_text(problem=problem, solver_a=solver_a,
-                                 solver_b=solver_b, nx=nx, ny=ny,
-                                 max_iter=max_iter, tol=tol,
-                                 relaxation=relaxation, params=params))
-        if critic_ok:
-            note = ("\n\n[openPASO verification: LEGACY coupled_solve — critic-reviewed. "
-                    "Trust is governed by the convergence report above; a "
-                    "non-converged run is reported as failure, never a result. "
-                    "For a machine-readable verification verdict use `couple`.]")
-        else:
-            note = ("\n\n[openPASO verification: NOT VERIFIED — openPASO's independent "
-                    "critic has not reviewed this setup, and openPASO treats no "
-                    "result as trustworthy until it has. Do NOT report the values "
-                    "above as a result: have a critic challenge the parameters, "
-                    "units, discretisation and boundary conditions, then call "
-                    "submit_critic_review with what it found and re-run. "
-                    f"({critic_note}.) Asserting critic_approved=True does not "
-                    "work: openPASO looks the review up rather than taking your "
-                    "word for it. For a machine-readable verdict use `couple`.]")
-        return (out + note) if isinstance(out, str) else out
+        return _COUPLED_SOLVE_RETIRED
 
     @mcp.tool()
-    async def couple(participants: str | list, max_iter: int = 50, tol: float | None = None,
-                     accelerator: str = "auto", theta: float = 0.5,
-                     monolithic: str = "", probe: bool = True,
+    async def couple(participants: list | str, max_iter: int = 0, tol: float | None = None,
+                     accelerator: str = "anderson", theta: float = 0.5,
+                     monolithic: dict | str = "", probe: bool = True,
                      critic_approved: bool = False, noise_replicates: int = 0,
                      noise_floor: float = 0.0, noise_block: int = 3,
                      history_path: str = "",
-                     iface_level: int = 0, pde_sources: str = "",
-                     pde_check: str = "") -> str:
+                     iface_level: int = 0, pde_sources: dict | str = "",
+                     pde_check: dict | str = "", window: int = 5, wall_clock: float = 0.0) -> str:
         """GENERAL partitioned multi-code coupling — works for ANY physics/coupling.
 
         Have an independent critic review the setup before coupling; pass
@@ -7342,16 +9229,22 @@ def register_consolidated_tools(mcp: FastMCP):
         Unlike coupled_solve (legacy, fixed toy geometries), this is physics-agnostic:
         you write one self-contained solver script per subdomain/participant and openPASO
         runs the fixed-point iteration, relaxation, convergence-or-fail, AND the
-        silent-wrong validation a partitioned coupling needs, because a partitioned
+        silent-wrong checks a partitioned coupling needs, because a partitioned
         coupling's characteristic failure is not a crash — it is a clean, converged,
         confidently wrong number. openPASO checks, and reports in the verdict:
-          * convergence, judged per physical field: the coupling stops when the
-            largest field's relative change ||new - previous|| / ||new|| (an l2
-            norm over the interface points; provisional, it depends on uneven
-            point spacing) is strictly below `tol`, so a large settled field, e.g.
-            force, cannot hide a small moving one, e.g. displacement;
-          * finiteness of every exchanged array, including coordinates and fluxes;
-          * interface flux balance, naming SIGN-CONVENTION and UNIT-MISMATCH signatures;
+          * iterative convergence (for each physical field each side exchanges, its
+            relative change ||g_new - g_prev|| / ||g_new|| in the length-weighted L2
+            norm over the interface; the largest below tol; each reported beside it);
+          * finiteness of every exchanged array, including coordinates and fluxes,
+            and of each side's own field, which must not be zero everywhere or at
+            every node inside its domain;
+          * each side's boundary data: its field holds the Dirichlet data its
+            config.json or script declares, to the precision of its file; a
+            departure above that precision is open at one level, and
+            couple_levels decides it over the levels;
+          * the interface conditions -- the two sides' traces agree and the outward
+            conormal fluxes of their own fields cancel, each side reporting its own
+            field's trace and flux -- judged over the mesh levels by couple_levels;
           * that every participant exited 0 — a diverged solver often writes its last
             iterate and then aborts;
           * that every participant's output actually MOVED when its imports moved —
@@ -7376,12 +9269,7 @@ def register_consolidated_tools(mcp: FastMCP):
 
         InterfaceData JSON shape (read imports, write exports):
           {"field_name": str, "n_points": N, "coordinates": [[x,y(,z)],...],
-           "values": [...], "normal_fluxes": [...]  # optional, for conservation check
-           "components": ["ux", "uy", "T"], "flux_components": [...]}  # optional
-        `components` names each column of `values` (and `flux_components` each of
-        `normal_fluxes`): names sharing a base and ending in x/y/z (ux, uy, uz) form
-        one vector field, any other name is its own field, and each field must settle
-        on its own. Without names, all columns of an array are ONE field.
+           "values": [...], "normal_fluxes": [...]  # optional, the flux a partner applies}
 
         THE DRIVER IS JACOBI, NOT GAUSS-SEIDEL: within one iteration every
         participant reads the PREVIOUS iteration's exports, and the driver relaxes
@@ -7394,32 +9282,35 @@ def register_consolidated_tools(mcp: FastMCP):
         The two normals are anti-parallel, so the two participants' fluxes carry
         OPPOSITE signs and their sums cancel. The Dirichlet value you APPLY is the
         same number on both sides — the opposite rule. Getting this wrong is the
-        single most common cause of the flux-balance finding.
+        single most common cause of a failed interface check over the levels.
 
         Args:
-            participants: JSON list of {"name", "command":[argv...], "work_dir",
-              "imports_from":[partner names], "timeout": seconds}. Every name in
-              `imports_from` must be another participant's name.
-            max_iter: iteration control.
-            tol: REQUIRED, no default: the largest per-field relative change at
-              which the coupling counts as settled.
-            accelerator: "auto" (default: Aitken for a single-field exchange, Anderson for a
-                multi-field one -- resolved from the first exports and reported in `theta.mode`),
-                "aitken" (theta recomputed each iteration from the residual
-                or "anderson" (Anderson mixing / interface quasi-Newton on the whole interface state, window 5:
-                measured on a three-component thermo-elastic exchange to cut the iteration count several-fold)
-              history, starting at `theta`) or "constant" (theta held at `theta` for
-              the whole run). There is no per-field or per-participant theta.
-            theta: the relaxation factor. Under-relaxation (theta < 1) is what makes
+            participants: a list (native, not JSON text) of {"name", "command":[argv...],
+              "work_dir", "imports_from":[partner names], "timeout": seconds}. Every name
+              in `imports_from` must be another participant's name.
+            tol: leave it out: the stop test ends the iteration at the "coupling_tol" the sides' config.json
+              declare, one number (none declared, or sides that differ, and nothing runs; a tol passed must be that
+              number), or on divergence (a non-finite export) or at a limit you state (max_iter, wall_clock).
+            accelerator: the one algorithm, "anderson": Anderson acceleration (the IQN-ILS family of interface
+              quasi-Newton methods) on the data passed between the sides, each physical field scaled by its own
+              norm, for every exchange, scalar or vector; its parameters are `window` and `theta`, both stated. No
+              other algorithm is run.
+            window: the number of past iterates the algorithm uses (0 is plain relaxation by `theta`).
+            wall_clock: seconds the iteration may run, when you state a limit (0: none; openPASO holds no budget).
+            max_iter: an iteration count to stop at, when you state one (0: none; the iteration has no budget of
+              its own).
+            theta: the relaxation of the algorithm's first step (and of every step with window 0). Under-relaxation (theta < 1) is what makes
               a Dirichlet-Neumann or FSI coupling converge at all when the physical
               stiffness/density ratio makes the un-relaxed iteration diverge; 0.5 is
               a neutral default, not a recommendation for your problem.
             noise_replicates: for a STOCHASTIC participant (DSMC / Monte-Carlo /
-              any sampled estimator). Use 4 or more — the floor is itself an
-              estimate and three samples is a bad one. It makes the driver run
-              every participant that many times on the SAME imports and MEASURE
-              the residual noise floor — the residual a perfectly converged run
-              would still report. Convergence is then judged against
+              any sampled estimator). More replicates give a larger floor, which an
+              iterate's noise exceeds less often: with N replicates the next residual of a loop at its
+              floor exceeds their largest with probability 1/(N + 1) (a stated setting, no confidence
+              level). It makes the driver run every participant that
+              many times on the SAME imports (those of the second iteration) and
+              MEASURE the residual noise floor — the largest replicate residual, a
+              residual a perfectly converged run does still report. Convergence is then judged against
               max(tol, floor), over a block mean, so a correct stochastic
               coupling is no longer reported as a failure just because tol sits
               under the sampler's own scatter. 0 (the default) switches the whole
@@ -7428,15 +9319,18 @@ def register_consolidated_tools(mcp: FastMCP):
             noise_floor: declare a floor instead of measuring one (or raise a
               measured one), if you established it independently.
             noise_block: how many consecutive residuals must AVERAGE below the
-              criterion before the run stops. Only in effect when a non-zero
-              floor is; a single residual dipping into the noise means nothing.
+              criterion before the run stops (default 3): a stated parameter of
+              the stop rule, as window and theta are of the algorithm; a sampled
+              export declares no statistics a window could be derived from. Only
+              in effect when a non-zero floor is; a single residual dipping into
+              the noise means nothing.
             probe: after the iteration settles, spend ONE extra solve per
               participant perturbing its final imports and measuring how far its
               answer moves. This is the only check here that can tell a solver
               which reads its boundary data from one that merely looks as if it
               does; turn it off only if that solve is genuinely unaffordable, and
               the verdict will then record that the question was not asked.
-            monolithic: OPTIONAL JSON {"command":[argv...], "work_dir": str,
+            monolithic: OPTIONAL object {"command":[argv...], "work_dir": str,
               "timeout": int} — a solve of the SAME problem un-split, in ONE code,
               which writes <work_dir>/monolithic.json in InterfaceData shape on the
               same interface. Supplying it is the strongest verification available
@@ -7446,17 +9340,19 @@ def register_consolidated_tools(mcp: FastMCP):
                             ``iteration,interface_residual``. Use the path of the per-level
                             residual-history file your task names; never retype the returned history.
 
-        iface_level: optional level number stamped into the suggested_filename of the interface_csv blocks the reply carries on convergence (each participant's own final interface data, ready to save; their _how_to_use states the sign of the q columns -- for a served Dirichlet-Neumann elastic side, MINUS the outward traction).
+        iface_level: optional level number of this call: each side's console of this level is kept as participant_output_level<k>.log, and the reply's interface_csv tables (each side's own trace and outward flux at its interface nodes, under the names its interface file gives them) belong to it.
 
-        pde_check: THE ONE CHECK THAT SEPARATES A RIGHT ANSWER FROM A CONVERGED WRONG ONE, run for you on every converged level. JSON keyed by participant name: {"A": {"solution_files": "<this side's per-level field files, comma-separated, in level order>", "equation": "<your task's EQUATION line, verbatim>", "source": "<that side's source, as your task wrote it>", "coefficient": "<that side's coefficient>", "domain": "[[x0,x1],[y0,y1]]"}, "B": {...}}. The files must be on the PROBE GRID your task prescribes, not your mesh nodes: the test is a midpoint quadrature and on a scatter it reports nothing rather than a misleading number. You name them; openPASO guesses no filename and opens no task file. Give it once and openPASO puts each side's own field back into that side's own equation at every level from the second on, and reports CONSISTENT or INCONSISTENT in `pde_consistency`. A refinement study cannot do this: a field that converges cleanly to the WRONG function is indistinguishable in one -- measured on three recorded coupled runs whose every self-consistency measure reported a converging run while the answer was wrong. Nothing here is read from any task file; these are YOUR strings, and openPASO neither stores nor supplies them. A side whose operator this check does not model is refused by name and the rest still run.
+        pde_check: retired (one set of checks): accepted and not read; it runs no check. The catalogue judges each
+          side's declared equation over the levels: couple_levels runs it on every level, audit_results at hand-in.
 
-        pde_sources: OPTIONAL, public-only. JSON {"A": {"source": "<the forcing/coefficient you actually implemented>", "task_source": "<the task's stated source, verbatim>"}, "B": {...}}. When supplied, openPASO compares the two PUBLIC strings and flags a mismatch — a silent wrong forcing (right shape, wrong function) converges cleanly to a different answer and no self-consistency check can see it. Never required; openPASO reads no reference solution and never supplies the equation for you.
+        pde_sources: OPTIONAL, public-only. JSON {"A": {"source": "<the forcing/coefficient you actually implemented>", "task_source": "<the task's stated source, verbatim>"}, "B": {...}}. When supplied, openPASO compares the two PUBLIC strings and flags a mismatch — a silent wrong forcing (right shape, wrong function) converges cleanly to a different answer and no check of a field against its own files can see it. Never required; openPASO reads no reference solution and never supplies the equation for you.
 
-        Returns: JSON with converged, iterations, residual, per-block residuals,
+        Returns: JSON with converged, iterations, residual, per-field residuals,
             exports, the coupling graph, per-participant responsiveness and exit
             codes, a `validation` block, a `checks_not_run` block, and the verdict.
-            A coupling that failed any check is reported as NOT VERIFIED, never as a
-            trustworthy result — and one that could not be fully checked says so.
+            One coupling is never reported as a trustworthy result (the label is a
+            mesh study's, couple_levels'); one that failed a check says which, and
+            one that could not be fully checked says so.
             With the stochastic branch on it also returns `noise_floor`,
             `tol_effective` and `stopped_at_noise_floor`. READ `noise_floor`
             BEFORE JUDGING CONVERGENCE: any tolerance applied to a result that
@@ -7465,19 +9361,13 @@ def register_consolidated_tools(mcp: FastMCP):
         """
         from core.coupling_driver import Participant, run_coupling
         from core.quality_checks import (
-            check_interface_balance, check_finite, check_convergence,
-            ENDS_ONLY_MARK as _ENDS_ONLY_MARK,
+            check_finite, check_convergence,
             check_coupling_directionality, check_participant_responsiveness,
-            check_interface_meshes, check_residual_blocks, check_returncodes,
-            check_interface_flux_profile, check_interfaces_are_the_same_surface,
+            check_interface_meshes, check_returncodes,
+            check_interfaces_are_the_same_surface,
             check_interface_sensitivity,
         )
         _get_journal().record("tool_call", "couple", solver="general", physics="coupling")
-        if tol is None:
-            return json.dumps({"converged": False, "trustworthy_result": False,
-                               "error": ("couple needs `tol`: the largest per-field relative change at which "
-                                         "the coupling counts as settled. There is no default, because the "
-                                         "right value depends on the accuracy your result needs.")}, indent=2)
         # AT FUNCTION SCOPE, NOT INSIDE THE CONVERGED BRANCH. These are read
         # where the reply is assembled, which every path reaches, while only a
         # converged run fills them. Defining them in the branch raised
@@ -7486,13 +9376,27 @@ def register_consolidated_tools(mcp: FastMCP):
         # on the tool and hand-rolled its own driver.
         _pde_verdicts: dict = {}
         _pde_notes: list = []
-        participants = _as_json_text(participants)
-        try:
-            specs = json.loads(participants)
-        except json.JSONDecodeError as e:
-            return json.dumps({"error": f"invalid participants JSON: {e}"})
-        if not isinstance(specs, list) or len(specs) < 2:
-            return json.dumps({"error": "need a JSON list of >=2 participants"})
+        specs, _bad = _plain_arg(participants, "participants", list, _COUPLE_CALL,
+                                 ("max_iter", "tol", "accelerator", "theta", "monolithic", "probe",
+                                  "history_path", "critic_approved", "pde_check", "pde_sources", "window",
+                                  "wall_clock"))
+        if _bad:
+            return json.dumps({"error": _bad})
+        participants = json.dumps(specs)
+        monolithic, pde_sources, pde_check = (_as_json_text(monolithic) if monolithic else "",
+                                              _as_json_text(pde_sources) if pde_sources else "",
+                                              _as_json_text(pde_check) if pde_check else "")
+        if not isinstance(specs, list) or not specs:
+            return json.dumps({"error": "need a list of participants (one for a single-code result, >=2 for a "
+                                        "coupling)"})
+        if len(specs) == 1:
+            # ONE PARTICIPANT IS THE n = 1 CASE OF THE SAME STEP (decision D1, 7 Nov 2026): it is run once, as
+            # couple_levels runs one level of it -- the same contract gate, review, files, checks and label
+            return await couple_levels(participants=json.dumps(specs),
+                                       levels=json.dumps([{"level": int(iface_level) if iface_level else 1}]),
+                                       critic_approved=critic_approved, max_iter=max_iter, tol=tol,
+                                       accelerator=accelerator, theta=theta, probe=probe, window=window,
+                                       wall_clock=wall_clock)
         parts = []
         cell_work = os.environ.get("OPENPASO_CELL_WORKDIR")
         cell_root = Path(cell_work).resolve() if cell_work else None
@@ -7582,15 +9486,25 @@ def register_consolidated_tools(mcp: FastMCP):
                     f"participant {s.get('name','?')}: work_dir "
                     f"{s.get('work_dir','?')!r} cannot be used: "
                     f"{type(e).__name__}: {e}"})
+        # THE TOLERANCE THE SIDES DECLARE (batch 10Q item 27): no default; a tol passed is that number
+        tol, _tol_why = _declared_coupling_tol([(_p.name, _p.work_dir) for _p in parts], tol)
+        if _tol_why:
+            return json.dumps({"error": "NOTHING RAN: " + _tol_why + "."})
         if not (0.0 < theta <= 1.0):
             return json.dumps({"error": f"theta must be in (0, 1], got {theta}"})
-        # The driver compares this string with ==, so "Aitken" or a typo used to
-        # fall through to constant relaxation and run a different algorithm than
-        # the one asked for, silently.
+        # ONE ALGORITHM (Anderson acceleration, IQN-ILS family): another name is refused, never run as something else
+        from core.coupling_driver import ACCELERATORS as _ACC, accelerator_refusal as _acc_refusal
         accelerator = str(accelerator).strip().lower()
-        if accelerator not in ("auto", "aitken", "anderson", "constant"):
-            return json.dumps({"error": f"accelerator must be 'auto', 'aitken', 'anderson' or "
-                                        f"'constant', got {accelerator!r}"})
+        if accelerator not in _ACC:
+            return json.dumps({"error": _acc_refusal(accelerator)})
+        try:
+            window = int(window)
+            wall_clock = float(wall_clock or 0.0)
+            max_iter = int(max_iter or 0)
+        except (TypeError, ValueError):
+            return json.dumps({"error": "window and max_iter must be integers, wall_clock a number of seconds"})
+        if window < 0 or wall_clock < 0 or max_iter < 0:
+            return json.dumps({"error": "window, max_iter and wall_clock must not be negative"})
         # The stochastic branch is opt-in and its arguments are checked here
         # rather than in the driver, so a bad one is a message instead of a run
         # that quietly behaves like the default.
@@ -7649,12 +9563,23 @@ def register_consolidated_tools(mcp: FastMCP):
                         "work_dir as its current directory). Write the "
                         "script first, then call couple again.")},
                 indent=2)
+        # THE SERVED CONTRACT, STILL IN EACH SCRIPT, BEFORE ANYTHING RUNS. Measured on one model's
+        # coupled runs: 13 of 18 replaced the served contract with code of their own, or flipped a
+        # sign or loosened a threshold inside a served check until it passed, and none of the 18
+        # coupled correctly; the runs that kept the served blocks were the ones that did. A script
+        # whose served block is gone, or whose served check lost a sign or a threshold, is refused
+        # here with that block named and the one call that restores the contract.
+        _gate_out = _contract_gate([{"name": _p.name, "command": list(_p.command),
+                                     "work_dir": str(_p.work_dir)} for _p in parts])
+        if _gate_out:
+            return _gate_out
         try:
             _level_secs = None
             _t_level = __import__('time').perf_counter()
             _t_level_wall = __import__('time').time()      # the dumps this call writes are newer
-            r = run_coupling(parts, max_iter=max_iter, tol=tol,
+            r = run_coupling(parts, max_iter=(max_iter or None), tol=tol,
                              accelerator=accelerator, theta0=theta, probe=probe,
+                             window=window, wall_clock=(wall_clock or None),
                              noise_replicates=int(noise_replicates),
                              noise_floor=(float(noise_floor) or None),
                              noise_block=int(noise_block))
@@ -7827,7 +9752,7 @@ def register_consolidated_tools(mcp: FastMCP):
                             _same.append(f"{_p.name} (NDOF {_mc[0]} at both levels)")
                 if _same:
                     _mesh_note = ("MESH UNCHANGED FROM LEVEL " + str(_lvl_for_log - 1) + " on " + ", ".join(_same)
-                                  + ": this level is NOT a refinement and counts as not run. Halve h -- double nx "
+                                  + ": this level is NOT a refinement and reads as not run. Halve h -- double nx "
                                   "and ny in that side's config; under couple_levels they arrive in the environment "
                                   "variable OPENPASO_CONFIG_JSON, which the script must merge over its ./config.json and "
                                   "build its mesh from -- and couple level " + str(_lvl_for_log)
@@ -7838,41 +9763,20 @@ def register_consolidated_tools(mcp: FastMCP):
         if r.converged and (r.exports or {}):
           try:                       # a malformed export must not destroy
             iface_csv = {}           # a converged reply (reviewer finding)
-            lvl = int(iface_level) if iface_level else 0
-            suffix = f"_level{lvl}" if lvl else ""
             _inline_left = _IFACE_CSV_INLINE_MAX
             for pname, data in sorted((r.exports or {}).items()):
-                co = data.get("coordinates") or []
-                vals = data.get("values") or []
-                qs = data.get("normal_fluxes") or []
-                n = len(co)
-                if not n or n > 500:
+                # ONE SCHEMA FOR BOTH SIDES: the interface file's column names (see _interface_table). A side
+                # that holds an imposed trace and exports none gets that trace in its value columns.
+                _tab = _interface_table(pname, data, r.exports or {})
+                if _tab is None:
                     continue
-                def _flatrow(v):
-                    if isinstance(v, (list, tuple)):
-                        return [float(x) for x in v]
-                    return [float(v)]
-                rows = []
-                for i in range(n):
-                    cells = [f"{x:.15e}" for x in _flatrow(co[i])]
-                    if vals and i < len(vals):
-                        cells += [f"{x:.15e}" for x in _flatrow(vals[i])]
-                    if qs and i < len(qs):
-                        cells += [f"{x:.15e}" for x in _flatrow(qs[i])]
-                    rows.append(", ".join(cells))
-                ncoord = len(co[0]) if co and co[0] else 2
-                # ONE NAME PER COLUMN. A vector exchange was headed "x, y, u, qn" over six
-                # columns: an elastic side's two displacement and two traction components sat
-                # under two names, and a block saved as it stands could not be read by its
-                # header. Every entry of a point's values and normal_fluxes is named: a
-                # vector's components, or a waveform's time levels.
-                nu = len(_flatrow(vals[0])) if vals else 0
-                nq = len(_flatrow(qs[0])) if qs else 0
-                hdr = ", ".join(list("xyz"[:ncoord])
-                                + (["u"] if nu == 1 else [f"u{c + 1}" for c in range(nu)])
-                                + (["qn"] if nq == 1 else [f"q{c + 1}" for c in range(nq)]))
+                hdr, rows = _tab
+                n = len(rows)
                 _text = hdr + chr(10) + chr(10).join(rows) + chr(10)
-                _block = {"suggested_filename": f"interface{suffix}_{pname}.csv"}
+                _block = {"side": pname, "columns": hdr,
+                          "rows_are": f"the interface nodes of side {pname} with the driver's relaxed iterate after "
+                                      f"the last iteration (its exports.json holds its own output, before "
+                                      f"relaxation)"}
                 if len(_text) > _inline_left:
                     iface_csv[pname] = _iface_block_not_inlined(
                         pname, _block, len(_text), n, rows[0].count(",") + 1 if rows else None)
@@ -7881,25 +9785,16 @@ def register_consolidated_tools(mcp: FastMCP):
                 iface_csv[pname] = {**_block, "csv": _text}
             if iface_csv:
                 iface_csv["_how_to_use"] = (
-                    "Each block is that participant OWN interface data at "
-                    "convergence, validated by this verdict: its coordinates, "
-                    "its exported values (u, or u1, u2, .. one per entry of a "
-                    "point's list) and its exported normal_fluxes (qn, or q1, "
-                    "q2, ..). " + _FLUX_COLUMNS_SIGN_SHORT + " ONE DECISION "
-                    "RULE: IF your participants exported AT the exact probe "
-                    "points your task prescribes, save each csv field with "
-                    "one write_file call -- verbatim, except its q columns, "
-                    "which take the sign above for the quantity your task "
-                    "names -- and you are done. IF "
-                    "they exported at their own mesh nodes, do NOT save "
-                    "these blocks as your reported interface files -- "
-                    "follow the reporting key in this same reply, which "
-                    "interpolates each side converged solution onto the "
-                    "prescribed points with its own material and outward "
-                    "normal. Never retype numbers either way. The simplest "
-                    "route is to export at the prescribed probe points "
-                    "INSIDE your participant so these blocks carry them "
-                    "directly.")
+                    "Each block is one side's exchange at convergence, at ITS OWN interface nodes, in "
+                    "the same columns for both sides: the names its interface file gives them (x, y, u, q "
+                    "for a scalar field; x, y, ux, uy, qx, qy for a displacement; x, y, T, ux, uy, q, qx, "
+                    "qy for a thermo-elastic exchange), or u1.. and q1.., one per value, where no interface "
+                    "file names them (a time history per point). The values are the trace the side holds "
+                    "(for a side that imposes its partner's trace, that trace), the q columns its OUTWARD "
+                    "flux. These are not deliverable files: a task's interface file is evaluated at the "
+                    "points the task prescribes, from each side's per-level dump interface_level<k>.csv "
+                    "beside its exports.json (a dump that states the traction under tx, ty holds minus the "
+                    "qx, qy shown here), read by header name, never retyped.")
           except Exception as _e:                     # noqa: BLE001
             iface_csv = {"error": f"interface blocks not built: {_e}"}
 
@@ -7954,53 +9849,48 @@ def register_consolidated_tools(mcp: FastMCP):
                 "that would have established whether each participant's answer "
                 "depends on its imports was skipped, so a solver that ignores "
                 "imports.json is indistinguishable here from one that reads it.")
-        # ONE DEFINITION. The stop test's own per-field measure, against the limit the stop test
-        # used (tol, or the measured noise floor when one is in play), on EVERY exported field --
-        # also one no partner may read, since the export format cannot say which arrays a partner
-        # receives (stricter, and said in `fields_judged`).
-        if r.converged:
-            f, n = check_residual_blocks(r.block_residuals, r.tol_effective or tol)
-            val += f; not_run += n
+        # Only interesting when the GLOBAL norm claims convergence: that is the
+        # case where a still-moving small block is invisible. When the global
+        # residual already says NOT CONVERGED it says everything, and repeating
+        # it per block just buries the findings that are specific.
+        #
+        # A MEASURED FLOOR DOES NOT TRANSFER TO THIS STATISTIC, so under one
+        # this check reports coverage rather than a verdict. Two goes were
+        # needed to get that right and the wrong one is worth recording. It
+        # first compared the blocks against the requested `tol`, which faulted a
+        # run held to 8.3e-03 for blocks moving by more than 1.0e-08. Feeding it
+        # `tol_effective` instead looked like the fix and is not: the driver
+        # measures the floor of ONE statistic, the global L2 residual over the
+        # stacked export vector, while a block residual is the WORST ENTRY-WISE
+        # relative change of one block. Those have different noise floors and
+        # the second is far larger — a DSMC surface flux has entries near zero
+        # whose relative change between samples is order 1, measured at
+        # gas.normal_fluxes = 1.00e+00 against an effective limit of 6.9e-01 on
+        # a coupling that is right.
+        #
+        # So there is no threshold here that means anything, and inventing one
+        # would be the softening this whole branch refuses. Say what is missing
+        # instead: scale masking was not ruled out, and it would take a per-block
+        # floor that nothing measures.
+        # (THE PER-BLOCK CAVEAT IS GONE: whether the iteration converged is the driver's stop test -- the coupling
+        # check of the catalogue -- and what a still-moving exchanged quantity does to the result is measured by
+        # the interface check on the computed fields over the levels. The per-block residuals stay in the reply as
+        # numbers, `block_residuals`.)
         names = list(r.exports)
-        _bal_numbers: dict = {}
-        _prof_numbers: dict = {}
         if len(names) == 2:
             a, b = r.exports[names[0]], r.exports[names[1]]
-            f, n = check_interfaces_are_the_same_surface(a, b, names[0], names[1])
+            # the bent interface's legs as the participants declare them (config.json interface_legs; C2)
+            from tools.result_audit import declared_interface_legs as _dil
+            _byname = {p.name: p for p in parts}
+            _lg = next((g for g in (_dil(_byname[nm].work_dir) for nm in names if nm in _byname) if g), None)
+            f, n = check_interfaces_are_the_same_surface(a, b, names[0], names[1], legs=_lg)
             val += f; not_run += n
             f, n = check_interface_meshes(a, b, names[0], names[1]); val += f; not_run += n
-            f, n = check_interface_flux_profile(a, b, names[0], names[1],
-                                                numbers=_prof_numbers,
-                                                ends=_straight_interface_ends(
-                                                    [Path(str(p.work_dir)) for p in parts],
-                                                    a.get("coordinates"), _lvl_for_log,
-                                                    _t_level_wall - 1.0))
-            val += f; not_run += n
-            if a.get("normal_fluxes") is None or b.get("normal_fluxes") is None:
-                not_run.append(
-                    "interface flux balance: at least one participant exported no "
-                    "`normal_fluxes`, so conservation across the interface was NOT "
-                    "checked. Export the normal flux from both sides (each w.r.t. "
-                    "its own outward normal) to enable the only conservation "
-                    "evidence available here.")
-            else:
-                # A CHECK THAT CANNOT SPEAK IS COVERAGE, NOT A FINDING. On a
-                # Dirichlet-Neumann pair the two exported fluxes are exact
-                # opposites by construction (the Neumann side's consistent
-                # recovery returns the flux it was given), and the check says
-                # so instead of passing them. That sentence names a gap in
-                # what THIS reply can verify, so it goes where the other
-                # coverage gaps go; it must not make a level unverifiable for
-                # a comparison no pair of this kind can ever offer.
-                for _m in check_interface_balance(a, b, names[0], names[1],
-                                                  numbers=_bal_numbers):
-                    (not_run if ("cannot disagree" in _m or _m.startswith(_ENDS_ONLY_MARK)
-                                 or "(the exchange is at round-off)" in _m) else val).append(_m)
-        elif len(names) > 2:
-            not_run.append(
-                f"interface flux balance: {len(names)} participants — the pairwise "
-                "conservation check only applies to a 2-participant interface, so "
-                "conservation was NOT checked.")
+        # (THE INTERFACE CONDITIONS ARE THE CATALOGUE'S: the two sides' traces must agree and the outward conormal
+        # fluxes of their own fields cancel, each statistic at the coupling tolerance or falling at its formal rate
+        # over the levels -- core.consistency.interface, judged by couple_levels and the result audit. The balance
+        # and the point-by-point mismatch of the EXPORTED fluxes measured the same condition on other numbers, with
+        # thresholds of their own, and are gone.)
 
         # ── monolithic consistency: the decisive silent-wrong detector ────────
         mono_block, f, n = _run_monolithic_check(monolithic, r.exports)
@@ -8097,24 +9987,18 @@ def register_consolidated_tools(mcp: FastMCP):
                     "first_values": [_num(v) for v in vals[:3]],
                     "last_values": [_num(v) for v in vals[-3:]],
                     "full_arrays_are_on_disk":
-                        f"<participant {name}'s work dir>/exports.json",
+                        f"<participant {name}'s work dir>/exports.json: {name}'s own output on the last "
+                        f"iteration's imports, before relaxation; first_values and last_values are the "
+                        f"driver's relaxed iterate after that iteration",
                 }
             return out
 
         result = {"verification": None,          # filled by _stamp_verification
                   "validation": val, "checks_not_run": not_run,
-                  # the balance numbers travel so a ladder can state their trend
-                  "interface_balance": _bal_numbers or None,
-                  "interface_profile": _prof_numbers or None,
                   "error": r.error,
                   "converged": r.converged, "iterations": r.iterations,
                   "residual": r.residual, "history": r.history,
                   "block_residuals": r.block_residuals,
-                  "fields_judged": {"by_participant": getattr(r, "field_declarations", {}) or {},
-                                    "note": ("each field's relative change ||new - previous|| / ||new|| "
-                                             "(l2 over the interface points, provisional) must be below "
-                                             "tol; every exported field is judged, also one no partner "
-                                             "may read")},
                   "returncodes": r.returncodes,
                   "responsiveness": r.responsiveness,
                   **({"responsiveness_detail": r.responsiveness_detail}
@@ -8129,6 +10013,10 @@ def register_consolidated_tools(mcp: FastMCP):
                   "exports": _export_summary(r.exports)}
         if history_file is not None:
             result["history_file"] = history_file
+        if getattr(r, "driver_fault", None):
+            result["driver_fault"] = r.driver_fault
+        if _level_secs is not None:
+            result["solver_seconds"] = round(_level_secs, 1)
         if iface_csv is not None:
             result["interface_csv"] = iface_csv
         # THE RESIDUAL HISTORY, READY TO SAVE. Measured: a session that had
@@ -8163,7 +10051,11 @@ def register_consolidated_tools(mcp: FastMCP):
         # logs — reconstructing what the driver had already persisted. Each
         # participant's latest native output (command, returncode, stdout,
         # stderr) is on disk in its work_dir; a per-level log is a COPY of
-        # that file plus the DOF-count line, never a reconstruction.
+        # that file, never a reconstruction, and nothing is added to it: the
+        # run printed its own count of unknowns. (Until 4 Dec 2026 this said
+        # "plus the DOF-count line", against "DO NOT PREPEND A DOF LINE OF YOUR
+        # OWN": development round 11, a run whose six consoles had been copied
+        # put that line in front of each and lost the logs.)
         _logs = {}
         for _p in parts:
             _lp = Path(_p.work_dir) / "participant_output.log"
@@ -8176,10 +10068,10 @@ def register_consolidated_tools(mcp: FastMCP):
                     "Each path holds that side's solver output as the driver "
                     "captured it (command, returncode, stdout, stderr). If "
                     "your task requires a per-level run log with the named "
-                    "code's own output, COPY this file (plus the DOF-count "
-                    "line your task asks for) -- do not retype or reconstruct "
-                    "it. A level delivered without its captured log counts as "
-                    "not run, however real the numbers beside it are.")}
+                    "code's own output, COPY this file and add nothing to it "
+                    "(the count of unknowns is the line your participant "
+                    "prints in that run) -- do not retype or reconstruct "
+                    "it. A level delivered without its captured log reads as not run, however real the numbers beside it are.")}
         if r.noise_floor is not None:
             result["noise_floor"] = r.noise_floor
             result["tol_effective"] = r.tol_effective
@@ -8206,63 +10098,65 @@ def register_consolidated_tools(mcp: FastMCP):
         # away in a different payload from this message. So the operative
         # sentence is repeated here, where the agent is actually reading.
         reason = _couple_failure_reason(r, checks_ok)
-        # A SIDE WHOSE OWN FIELD IS NOT FINITE IS NOT A RESULT, whatever its exports
-        # say. Measured: a side whose form assembled to zero exported finite
-        # placeholders over a NaN field, and this reply called the level "CONVERGED --
-        # THIS IS A RESULT, SAVE IT NOW".
+        _not_met = reason if not r.converged else ""        # the convergence reason of a level that did not meet it
+        # THE SOLVE CHECK OF THE CATALOGUE AT THIS LEVEL (core.consistency.solve on each side's own dump): a
+        # field that is not finite, zero everywhere, or exactly zero at every node inside its domain while its
+        # boundary holds values is a defect of what this level produced, whatever its exports say. Measured: a side
+        # whose form assembled to zero exported finite placeholders over a NaN field, and a side that held exactly
+        # 0.0 at every interior node, both read as results. The boundary data and the interface conditions are
+        # judged over the levels (couple_levels), where one level's deviation can be told from discretisation.
+        _lvl_here = int(iface_level) if iface_level else (_lvl_for_log or None)
         try:
-            from . import result_audit as _ra_nf
-            _nf = _ra_nf.nonfinite_field_findings(
-                Path(str(parts[0].work_dir)).parent, dirs=[Path(str(p.work_dir)) for p in parts],
-                since=_t_level_wall - 1.0, scan=False)
+            from core import catalogue_inputs as _CI_lvl
+            from core import consistency as _CC_lvl
+            _solve_bad = [c for c in _CI_lvl.level_solve_checks(
+                Path(str(parts[0].work_dir)).parent, [Path(str(p.work_dir)) for p in parts],
+                _lvl_here, since=_t_level_wall - 1.0) if c.status == _CC_lvl.FAIL]
         except Exception:                                    # noqa: BLE001
-            _nf = []
+            _solve_bad = []
+        _nf = [{"finding": f"THE SOLVE CHECK FAILS ON {c.subject.upper()}: {c.reason}."
+                           + (f" {c.numbers['remedy']}" if c.numbers.get("remedy") else "")} for c in _solve_bad]
+        _us = []
         if _nf:
             checks_ok = False
             reason = _at_sentence(str(_nf[0].get("finding", "")), 400)
             val = list(val) + [str(f.get("finding", "")) for f in _nf]
             result["validation"] = val
-        # NOR IS A SIDE THAT NEVER SOLVED ITS INTERIOR. Measured: every level of a
-        # ladder whose side held exactly 0.0 at every interior node read
-        # trustworthy_result true, under a ladder verdict that named the side.
+        # THE BOUNDARY CHECK OF THE CATALOGUE AT THIS LEVEL, where one level can decide it: a served solve imposes
+        # its Dirichlet data at its boundary nodes, so a field that holds them carries them to the precision of its
+        # file (core.consistency.boundary). A departure above that precision is OPEN at one level -- data reached
+        # only as the mesh refines (imposed weakly, or written at points that are not nodes) converge like a trace,
+        # which the levels show -- and a level with an open check is not called settled. Measured on a development
+        # round: a level whose side left part of a held edge at other values was told to save itself as a result.
         try:
-            _us = _ra_nf.unsolved_field_findings(
-                Path(str(parts[0].work_dir)).parent, dirs=[Path(str(p.work_dir)) for p in parts],
-                since=_t_level_wall - 1.0, scan=False)
+            _bd_here = _CI_lvl.level_boundary_checks(
+                Path(str(parts[0].work_dir)).parent, [Path(str(p.work_dir)) for p in parts],
+                _lvl_here, since=_t_level_wall - 1.0)
         except Exception:                                    # noqa: BLE001
-            _us = []
-        if _us:
+            _bd_here = []
+        _open = [{"finding": f"THE BOUNDARY CHECK IS OPEN ON {c.subject.upper()}: {c.reason}."
+                             + (f" {c.numbers['remedy']}" if c.numbers.get("remedy") else "")}
+                 for c in _bd_here if _CI_lvl.open_at_one_level(c)]
+        _bd_held = bool(_bd_here) and all(c.status == _CC_lvl.PASS for c in _bd_here)
+        if _open:
             checks_ok = False
-            reason = reason if _nf else _at_sentence(str(_us[0].get("finding", "")), 400)
-            val = list(val) + [str(f.get("finding", "")) for f in _us]
+            reason = reason if _nf else _at_sentence(str(_open[0].get("finding", "")), 600)
+            val = list(val) + [str(f.get("finding", "")) for f in _open]
             result["validation"] = val
-        # NOR A SIDE WHOSE HELD BOUNDARY IS NOT WHAT ITS OWN CONFIG STATES, A LEVEL
-        # RUN ON THE PREVIOUS LEVEL'S MESH, OR A LEVEL WHOSE SIDES EXCHANGED NOTHING.
-        # Measured: a level whose side left 11 of 33 nodes of a held edge free, and
-        # one whose interface corners were free, read trustworthy_result true while
-        # the same reply's audit named them; a level whose sides exchanged nothing
-        # was told to save itself as a result.
-        _lvl_here = int(iface_level) if iface_level else (_lvl_for_log or None)
+        # NOR A LEVEL RUN ON THE PREVIOUS LEVEL'S MESH, OR A LEVEL WHOSE SIDES EXCHANGED NOTHING. Measured: a level
+        # whose sides exchanged nothing was told to save itself as a result.
         _bf = []
         try:
-            _root_here = Path(str(parts[0].work_dir)).parent
-            _dirs_here = [Path(str(p.work_dir)) for p in parts]
-            _bf += [f for f in _ra_nf.outer_boundary_findings(
-                        _root_here, levels=[_lvl_here] if _lvl_here else None, dirs=_dirs_here)
-                    if not f.get("informational")]
-            _bf += [f for f in _ra_nf.free_interface_end_findings(
-                        _root_here, dirs=_dirs_here, levels=[_lvl_here] if _lvl_here else None)
-                    if not f.get("informational") and int(f.get("priority", 99)) <= 10]
+            from . import result_audit as _ra_nf
         except Exception:                                    # noqa: BLE001
-            _bf = []
-        # NOR A SIDE WHOSE OWN DISCRETE SYSTEM CONDEMNS THIS LEVEL'S FIELD: A u one factor other than
-        # one times the load of the source its config states. Measured: a side whose load left out its
-        # test function read A u = 3.87 times the load at level 1, and this level read "VERIFIED ...
-        # SETTLED" because the equation check waited for more levels.
+            _ra_nf = None
+        # (A level's own discrete system condemns nothing: its rebuild is not known to be the side's
+        # own system, so the weak residual over the levels decides -- result_audit.equation_findings.)
+        # NOR A LEVEL SOLVED WITH A COEFFICIENT ITS CONFIG STATES UNDER A NAME NOTHING READS: the
+        # solve and the equation check both took the default (result_audit.unread_config_key_findings).
         try:
-            _bf += _ra_nf.level_equation_findings(
-                Path(str(parts[0].work_dir)).parent, dirs=[Path(str(p.work_dir)) for p in parts],
-                since=_t_level_wall - 1.0)
+            _bf += _ra_nf.unread_config_key_findings(
+                Path(str(parts[0].work_dir)).parent, dirs=[Path(str(p.work_dir)) for p in parts])
         except Exception:                                    # noqa: BLE001
             pass
         if _mesh_note:
@@ -8271,22 +10165,36 @@ def register_consolidated_tools(mcp: FastMCP):
         # (an exactly zero last residual is judged by the ladder and the audit, not here: a
         # deterministic pair whose accelerated step lands on its fixed point reproduces its
         # data bit for bit, and a single call cannot tell that from an exchange of nothing)
-        if _nc.startswith("the reported interface residual is exactly zero"):
+        if _nc.startswith("the reported interface residual is exactly zero at every iteration"):
             _nc = ""
         if _nc:
             _bf.append({"finding": f"THIS LEVEL IS NOT A COUPLED RESULT YET: {_nc}"})
         if _bf:
             checks_ok = False
             reason = reason if (_nf or _us) else _at_sentence(str(_bf[0].get("finding", "")), 400)
+            # (a defect of the level leads the open check: the verdict below is the defect's)
             val = list(val) + [str(f.get("finding", "")) for f in _bf]
             result["validation"] = val
+        # A LEVEL WHOSE COUPLING DID NOT MEET ITS TOLERANCE LEADS WITH ITS CONVERGENCE REASON, one rule for every such
+        # level: a finding the lines above put in the reason's place follows it as a further finding. Measured
+        # (development round 22, C8 122B seed 5, entries 303, 309, 361, 371): four levels with residual NaN and
+        # participant B stopped led with side A's open boundary check, while the round's ten other levels that did not
+        # meet their tolerance led with their convergence reason.
+        if _not_met and reason != _not_met:
+            reason = _not_met + " " + reason
         _stamp_verification(result, evidence_ok=checks_ok, reason=reason,
                             critic_approved=critic_approved,
+                            checked=("the coupling iteration converged, every exported number and each side's "
+                                     "own field is finite, "
+                                     + ("each side's field holds the boundary data it declares, to the precision "
+                                        "of its file, " if _bd_held else "")
+                                     + "and no field is zero everywhere or at every node inside its domain"),
                             field_defect=bool(_nf or _us or _bf),
+                            boundary_open=bool(_open) and not (_nf or _us or _bf),
                             solver="couple",
+                            # the arguments the digest covers (_COVERED): what is solved, not how the iteration runs
                             setup_text=_coupling_setup_text(
-                                participants=participants, max_iter=max_iter,
-                                tol=tol, accelerator=accelerator, theta=theta,
+                                participants=participants, tol=tol,
                                 monolithic=monolithic, probe=probe))
         if not_run:
             result["verification"] += (
@@ -8327,7 +10235,7 @@ def register_consolidated_tools(mcp: FastMCP):
             "coupled run is made unverifiable: the file is at the nodes, and "
             "the list is not. A task that lists interior "
             "points only has excluded the interface ENDS on purpose; do not "
-            "complete the list with them. " + _FLUX_COLUMNS_SIGN)
+            "complete the list with them.")
 
         # ── ALWAYS-RUN CORRECTIVE FUNNEL: lead the reply with the next fix ────
         # The driver verdict above says whether the ITERATION was sound; it does
@@ -8348,46 +10256,11 @@ def register_consolidated_tools(mcp: FastMCP):
             from . import result_audit as _ra
             presub: list = []
             _names = list(r.exports or {})
-            if len(_names) > 2:
-                # SAY SO RATHER THAN BE SILENT. Every live content check here
-                # is written for a PAIR, so a coupling with three or more
-                # participants gets none of them -- and silence from a checker
-                # is indistinguishable from a pass.
-                presub.append({
-                    "sequence": "interface content not checked",
-                    "priority": 5, "values": [float(len(_names))], "finding": (
-                        f"COVERAGE, NOT A VERDICT: this coupling has "
-                        f"{len(_names)} participants and openPASO's live "
-                        f"interface checks (exchange carried nothing, flux "
-                        f"cancellation, field continuity) are written for a "
-                        f"PAIR, so none of them ran. Nothing here says your "
-                        f"interfaces are sound; it says they were not "
-                        f"examined.")})
-            if len(_names) == 2:
-                _ea, _eb = r.exports[_names[0]], r.exports[_names[1]]
-                # exchange_carried_nothing_finding goes FIRST because the
-                # other two abstain on exactly its input -- both return None on
-                # a zero denominator, so a pair that transmitted nothing used to
-                # pass every live content check at this hook.
-                for _fn in (_ra.exchange_carried_nothing_finding,
-                            _ra.flux_cancellation_finding,
-                            _ra.field_continuity_finding):
-                    _f = _fn(_ea, _eb, _names[0], _names[1])
-                    if _f:
-                        presub.append(_f)
-            # A CONVERGED HISTORY THAT FELL LESS THAN 10-FOLD is read as not coupled when it is
-            # handed in, so it is said here, while the level can still be run again. Measured on a
-            # coupled round: a history fell at every step to 1.14 times the noise floor its DSMC
-            # side set, this reply said CONVERGED -- SAVE IT NOW, and the hand-in audit said the
-            # residual barely moved, with most of the run's time left.
-            _fin = [float(_v) for _v in (r.history or [])
-                    if isinstance(_v, (int, float)) and _v == _v and abs(_v) != float("inf")]
-            if (r.converged and len(_fin) >= 2 and _fin[-1] > 0
-                    and _fin[0] / _fin[-1] < 10.0
-                    and all(_b <= _a for _a, _b in zip(_fin, _fin[1:]))):
-                presub.append({"sequence": "residual history", "finding": _ra._fell_too_little(
-                    _fin[0], _fin[-1], len(_fin) - 1, floor=getattr(r, "noise_floor", None),
-                    tol=getattr(r, "tol_effective", None) or tol)})
+            # (THE LIVE EXPORT CHECKS -- the flux cancellation, field continuity and exchange-carried-nothing
+            # triggers on one level's exports -- and the "history fell less than 10-fold" note are retired: each
+            # decided by a number of its own (NORM_v1 and its addition). What they named is judged over the mesh
+            # levels by the one interface rule on the files each side reports, couple_levels and audit_results,
+            # whose findings name the side.)
             # per-level files already written (this or an earlier couple call)
             _root = str(cell_root) if cell_root is not None else None
             if _root is None:
@@ -8466,10 +10339,11 @@ def register_consolidated_tools(mcp: FastMCP):
                             # fluid-structure round: the finest level's 4C run stopped with "did not
                             # converge" on an absolute residual test; this lead quoted the stderr tail
                             # alone and the level was given up.
-                            from tools.fourc_deck_lint import fourc_stop_answer   # noqa: PLC0415
+                            from tools.fourc_deck_lint import fourc_stop_answer, is_fourc_console   # noqa: PLC0415
                             _con = _wd / "participant_output.log"
-                            _ans = (fourc_stop_answer(_con.read_text(errors="ignore")[-200000:])
-                                    if _con.is_file() else "")
+                            _ctx = _con.read_text(errors="ignore") if _con.is_file() else ""
+                            # a 4C stop is said only of a console a 4C run wrote
+                            _ans = fourc_stop_answer(_ctx[-200000:]) if is_fourc_console(_ctx) else ""
                             if _ans:
                                 _disk += f" 4C'S CONSOLE IN {_wd.name}: {_ans}."
                 except Exception:                               # noqa: BLE001
@@ -8498,6 +10372,12 @@ def register_consolidated_tools(mcp: FastMCP):
                         if _disk else "Fix that script, run it once ")
                        + "standalone until it writes exports.json, then call "
                        f"couple() again."))})
+            # A CHECK THE DRIVER MADE ITSELF LEADS: it names the side and the operation, measured
+            # on what the driver handed that side and what it returned (coupling_driver).
+            _df = getattr(r, "driver_fault", None) or {}
+            if _df:
+                presub.insert(0, {"sequence": f"driver check side {_df.get('side')}", "priority": 8,
+                                  "finding": str(getattr(r, "error", "") or "")})
             # de-duplicate the same defect found twice (live vs file audit)
             _seen = set()
             for _f in presub:
@@ -8523,22 +10403,21 @@ def register_consolidated_tools(mcp: FastMCP):
             # participant keeps (field_level<k>.csv, interface_level<k>.csv,
             # participant_output_level<k>.log) make it safe to couple every
             # remaining level first and write the deliverables afterwards.
-            # "SELF-CONSISTENT" ONLY WHERE THE FILE CHECKS RAN: inside a ladder they run in the
+            # "FOUND NOTHING" ONLY WHERE THE FILE CHECKS RAN: inside a ladder they run in the
             # ladder's own verdict, after its last level (measured: a level reply called files
             # self-consistent beside a finding of ours about their field).
             _lead = _ra.what_to_fix_next(
                 _compact, converged=bool(r.converged), clean_msg=(
                     (_CLEAN_HEAD if not _IN_LADDER.get() else
-                     "this level's iteration CONVERGED; its files are judged by the ladder's verdict "
+                     "this level's coupling iteration stopped at its tolerance; its files are judged by the "
+                     "ladder's verdict "
                      "after the last level. ")
                     + "Only files on disk count, so for EACH level: "
                     "(1) evaluate EACH side's converged field at "
                     "the probe points your task prescribes and write that "
                     "side's per-level field file; (2) write each side's "
                     "per-level interface file at the prescribed interface "
-                    "points from its own converged trace and flux -- a served "
-                    "Dirichlet-Neumann elastic side's q columns are MINUS the "
-                    "outward traction, a heat side's qn is the outward flux; (3) make "
+                    "points from its own converged trace and flux; (3) make "
                     "each side's per-level run log the captured participant "
                     "log whose path this reply returns (the solver's own "
                     "console output), never a summary you type. A summary "
@@ -8561,12 +10440,15 @@ def register_consolidated_tools(mcp: FastMCP):
             # cell): both participants re-served a stale exports.json, the residual was 2e-13 at
             # iteration 2, the funnel said "unresponsive" -- and this lead said CONVERGED, write the
             # deliverables. The parent saw the contradiction and spent its calls on it; the level was
-            # read as no coupling (a history under 3 rows). The lead now says what the run is.
+            # read as no coupling (a history of fewer than two residuals). The lead now says what the run is.
             _unresp = sorted(n for n, st in (getattr(r, "responsiveness", None) or {}).items()
                              if "unresponsive" in str(st).lower())
             _probe_hits = [str(x) for x in val if "do not respond" in str(x).lower() or "byte-identical" in str(x).lower()]
             _n_hist = len(getattr(r, "history", None) or [])
-            _trivial = bool(_unresp or _probe_hits) or _n_hist < 3
+            # fewer residuals than a converged level's history holds (result_audit.RESIDUALS_OF_A_CONVERGED_LEVEL)
+            from .result_audit import RESIDUALS_OF_A_CONVERGED_LEVEL as _RES
+            _n_res = sum(1 for _v in (getattr(r, "history", None) or []) if isinstance(_v, (int, float)) and _v == _v)
+            _trivial = bool(_unresp or _probe_hits) or _n_res < _RES
             _lvl_txt = f"LEVEL {_lvl_for_log}" if _lvl_for_log else "THIS LEVEL"
             # THE PARTICIPANTS LIST, VERBATIM. Measured (parent test 2026-09-12): with "<the same list you
             # passed>" as the placeholder, 2 of 4 parents handed their worker bare names; the worker sees
@@ -8576,7 +10458,7 @@ def register_consolidated_tools(mcp: FastMCP):
                                       "imports_from": list(getattr(_p, "imports_from", []) or [])} for _p in parts])
             except Exception:                                # noqa: BLE001
                 _pjson = ""
-            _plist = f"participants='{_pjson}'" if _pjson else "participants=<the same list you passed here>"
+            _plist = f"participants={_pjson}" if _pjson else "participants=<the same list you passed here>"
             try:
                 from core.quality_checks import unresponsive_clause as _uc
             except Exception:                                # noqa: BLE001
@@ -8596,7 +10478,7 @@ def register_consolidated_tools(mcp: FastMCP):
                           "replaces, or onto dofs the solve is free to move -- so it exports the same answer whatever it "
                           "is sent. (The driver deletes exports.json before every run, so no old file stands in for this "
                           "one.) Fix that side, then couple() again. Do not write this level's deliverables from this run: "
-                          "a history under 3 rows shows no coupling to anyone who reads it.")
+                          "a history of fewer than two residuals shows no coupling to anyone who reads it.")
             # LEVELS FIRST, DELIVERABLES ONCE. Measured (round 40, C3 6041): after level 1 the
             # parent spent ~30 calls on that level's deliverables (a worker, eleven read_file
             # calls into the dumps, six write-and-run scripts), coupled level 2 with couple()
@@ -8617,7 +10499,9 @@ def register_consolidated_tools(mcp: FastMCP):
                 for _p in parts:
                     _wd = Path(_p.work_dir)
                     try:
-                        _carries = any("field_level" in q.read_text(errors="ignore") for q in _wd.glob("*.py"))
+                        from .contract_integrity import is_library_copy as _ilc
+                        _carries = any("field_level" in q.read_text(errors="ignore") for q in _wd.glob("*.py")
+                                       if not _ilc(q))
                         _tagged = [q.name for q in _wd.glob(f"*level{_lvl_for_log}*") if not q.name.startswith("participant_output")]
                     except OSError:
                         _carries, _tagged = False, ["?"]
@@ -8646,8 +10530,8 @@ def register_consolidated_tools(mcp: FastMCP):
                 result["untagged_sides"] = list(_no_tag)      # couple_levels stops on it before overwriting
                 _tag_txt = (f" SIDE {' AND '.join(_no_tag)} KEEPS NO LEVEL-TAGGED OUTPUT (no file named with 'level{_lvl_for_log}' beside its "
                               f"exports.json other than the driver's console copy): the next level's run reuses the same names and OVERWRITES this "
-                              f"level's field, VTUs and interface data -- measured, a side whose runs shared one output prefix handed in three "
-                              f"identical solution files and no interface file. Before the next level, copy this level's field and interface "
+                              f"level's field, VTUs and interface data -- measured: one output prefix for every level leaves identical solution "
+                              f"files and no interface file. Before the next level, copy this level's field and interface "
                               f"output to level-tagged names (or add the served contract's dump block, which writes field_level<k>.csv and "
                               f"interface_level<k>.csv after exports.json). If your script already keeps them under another name, ignore this. ")
             # HOW MANY LEVELS HAVE BEEN COUPLED WITHOUT ONE BEING CHECKED.
@@ -8669,87 +10553,10 @@ def register_consolidated_tools(mcp: FastMCP):
             # when the agent hands over its own four strings once, openPASO puts
             # each side's field back into that side's equation at every level
             # itself. Nothing is read from a task file and nothing is stored.
-            if pde_check:
-                try:
-                    _spec = json.loads(pde_check)
-                except Exception as _e:                  # noqa: BLE001
-                    _spec = {}
-                    _pde_notes.append(f"pde_check was not readable JSON ({_e}), so no level was checked")
-                for _p in parts:
-                    _one = _spec.get(_p.name) if isinstance(_spec, dict) else None
-                    if _one is None and isinstance(_spec, dict) and "equation" in _spec:
-                        _one = _spec                     # one operator for both sides
-                    if not isinstance(_one, dict):
-                        continue
-                    try:
-                        # THE AGENT NAMES ITS OWN FILES. openPASO does not guess a
-                        # deliverable name and reads no task file; it checks what
-                        # it is handed. They must be the PRESCRIBED PROBE GRID and
-                        # not the participant's mesh nodes: the test is a midpoint
-                        # quadrature, so on a scatter it reports nothing rather
-                        # than a misleading number. Measured on a verified-correct
-                        # cell -- its probe files give CONSISTENT with residuals
-                        # 0.054, 0.010, 0.0005, while its own mesh dumps at the
-                        # same three levels give NOT_APPLICABLE.
-                        _names = [x.strip() for x in
-                                  str(_one.get("solution_files", "")).split(",") if x.strip()]
-                        if not _names:
-                            _pde_notes.append(
-                                f"{_p.name}: give solution_files -- a comma-separated list of THIS "
-                                f"side's per-level field files, in level order, on the probe grid "
-                                f"your task prescribes. openPASO will not guess their names.")
-                            continue
-                        _root_p = Path(_root) if _root else Path(_p.work_dir)
-                        _fl = []
-                        for _n in _names:
-                            _q = Path(_n)
-                            if not _q.is_absolute():
-                                _q = (_root_p / _n) if (_root_p / _n).is_file() else (Path(_p.work_dir) / _n)
-                            _fl.append((len(_fl), _q))
-                        if len(_fl) < 2:
-                            # the verdict IS the decay across levels
-                            _pde_notes.append(
-                                f"{_p.name}: only {len(_fl)} file named -- this check reads the DECAY "
-                                f"across levels, so it starts answering at level 2")
-                            continue
-                        _out = _pde_consistency_body(
-                            ",".join(str(_q) for _, _q in _fl),
-                            str(_one.get("source", "")),
-                            str(_one.get("coefficient", "1.0")),
-                            str(_one.get("domain", "[[0,1],[0,1]]")),
-                            str(_one.get("equation", "")))
-                        try:
-                            _pde_verdicts[_p.name] = json.loads(_out)
-                        except Exception:                # noqa: BLE001
-                            _pde_verdicts[_p.name] = {"note": str(_out)[:400]}
-                    except Exception as _e:              # noqa: BLE001
-                        _pde_notes.append(f"{_p.name}: {type(_e).__name__}: {_e}")
-            # WHAT THE CHECK SAID, IN PLACE OF THE PARAGRAPH THAT USED TO ASK
-            # FOR IT. The old wording told the agent to call the tool itself
-            # and was measured twice: 2 calls against 14 asks, then 0 against 7.
-            _pde_said = ""
-            if _pde_verdicts:
-                _bits = []
-                for _n, _v in _pde_verdicts.items():
-                    _vd = str((_v or {}).get("verdict", "?")) if isinstance(_v, dict) else "?"
-                    _rt = (_v or {}).get("observed_rate") if isinstance(_v, dict) else None
-                    _bits.append(f"{_n}: {_vd}" + (f" (residual falling {_rt:.2f}x per level)"
-                                                   if isinstance(_rt, (int, float)) else ""))
-                _pde_said = ("YOUR FIELD AGAINST YOUR OWN EQUATION, this level and every one before it -- "
-                             + "; ".join(_bits)
-                             + ". CONSISTENT means the weak residual falls as the mesh refines, which a "
-                               "field solving the stated problem does and a field solving a different one "
-                               "does not, and it now answers BOTH sides of a coupled pair rather than "
-                               "only the one whose boundary carries no partner data. REFUSED means the "
-                               "check did NOT look and you have learned nothing about that side: it models "
-                               "second-order scalar diffusion only, so an elasticity or reaction-diffusion "
-                               "operator is refused by name. A CONSISTENT side is weaker evidence than an "
-                               "INCONSISTENT one -- measured, the INCONSISTENT verdict never lands on a "
-                               "right side, while plenty of wrong ones still read CONSISTENT. "
-                               "This is the one statement here that is about being RIGHT rather than "
-                               "being tidy. ")
-            elif _pde_notes and pde_check:
-                _pde_said = ("YOUR EQUATION CHECK DID NOT RUN: " + "; ".join(_pde_notes[:3]) + ". ")
+            # pde_check IS RETIRED (D5, one set of checks): nothing is judged here from the agent's strings; the
+            # catalogue judges each side's declared equation over the levels (couple_levels, audit_results)
+            _pde_said = ("THE pde_check ARGUMENT IS RETIRED: it runs no check. " + _RETIRED_CHECK + " "
+                         if pde_check else "")
             _unchecked = ""
             # A 3-D PAIR IS NOT ASKED FOR A 2-D BOX. Measured on a coupled 3-D round: this reminder
             # told both sides to state "the box x0, x1, y0, y1" so the equation check could judge
@@ -8759,28 +10566,26 @@ def register_consolidated_tools(mcp: FastMCP):
                 _3d_sides = [p.name for p in parts if _ra._dumps_are_3d(Path(str(p.work_dir)))]
             except Exception:                            # noqa: BLE001
                 _3d_sides = []
-            if not pde_check and not _IN_LADDER.get() and _3d_sides:
+            if not _IN_LADDER.get() and _3d_sides:
                 _unchecked = ("THE EQUATION CHECK DOES NOT JUDGE A 3-D SIDE: " + " and ".join(_3d_sides)
                               + " carry a z coordinate in their dumps, and that check reads a field on a "
                                 "2-D box, so no level of theirs is checked against its own equation; no key "
                                 "in a config.json changes that. ")
-            elif not pde_check and not _IN_LADDER.get():
+            elif not _IN_LADDER.get():
                 # NO LONGER "UNTIL YOU HAND OVER THE FOUR STRINGS": couple_levels and the
                 # hand-in audit judge each side from its own config.json and dumps. The weak
-                # identity needs three levels; one level's own discrete system decides only a
-                # load or stiffness off by one factor (result_audit.level_equation_findings).
+                # identity needs three levels.
                 _unchecked = (
-                    "NO LEVEL HAS BEEN CHECKED AGAINST ITS OWN EQUATION IN FULL YET: that takes three levels "
-                    "of the same side. At this level each side whose config.json states its equation was "
-                    "checked only for a load or a stiffness off by one factor, in its own discrete system "
-                    "rebuilt from this level's dump. couple_levels and the hand-in audit check each side from its own "
-                    "config.json (k, reaction, source_expr and the box x0, x1, y0, y1) and its "
-                    "field_level<k>.csv dumps; a side whose config.json lacks those keys is reported NOT "
-                    "CHECKED. It is the check that tells a field solving the stated problem from one "
+                    "NO LEVEL HAS BEEN CHECKED AGAINST ITS OWN EQUATION YET: that takes three levels "
+                    "of the same side. couple_levels and the hand-in audit check each side from its own "
+                    "config.json (the problem file and your declarations: the equation, coefficients, source, "
+                    "domain and element) and its field_level<k>.csv dumps with their cells_level<k>.json; a "
+                    "side whose config.json lacks a key the check needs is reported NOT CHECKED, with the key. "
+                    "It is the check that tells a field solving the stated problem from one "
                     "that converged cleanly to the wrong function, and it needs no reference answer. It "
                     "judges the field inside its subdomain only; the values the field holds on its "
-                    "interface and outer boundary are judged by the checks that read it against what "
-                    "the side exports. ")
+                    "outer boundary and on its interface are judged by the boundary and interface "
+                    "checks. ")
             # A LEVEL WHOSE OWN FIELD IS DEFECTIVE IS NOT TOLD TO SAVE ITS LOGS AND MOVE ON.
             # Measured: a located outer-boundary finding sat at character 3254 of a
             # 4000-character lead, behind this preamble, and the parent dismissed it.
@@ -8788,10 +10593,17 @@ def register_consolidated_tools(mcp: FastMCP):
                 _x for _x in _bf if not str(_x.get("finding", "")).startswith(
                     ("MESH UNCHANGED", "THIS LEVEL IS NOT A COUPLED RESULT"))]]
             _defect_txt = ("" if not _field_items else
-                           f"{_lvl_txt} CONVERGED, BUT ITS FIELD IS NOT A RESULT: "
+                           f"{_lvl_txt}: THE COUPLING STOPPED AT ITS TOLERANCE, BUT ITS FIELD IS NOT A RESULT: "
                            + " | ".join(_at_sentence(_x, 700) for _x in _field_items[:2])
                            + " Fix that side and couple this level again before any deliverable or further "
                              "level; everything built on this level inherits the defect. ")
+            # AN OPEN CHECK LEADS TOO, ahead of the converged recipe (the located finding behind the recipe was
+            # dismissed, above); the next levels decide it, so the recipe follows.
+            _open_lead = ("" if (_field_items or not _open) else
+                          f"{_lvl_txt}: THE COUPLING STOPPED AT ITS TOLERANCE, WITH A CHECK OPEN: "
+                          + " | ".join(_at_sentence(str(_f.get("finding", "")), 700) for _f in _open[:2])
+                          + " One level cannot decide it; couple_levels does, over the levels. Before the next "
+                            "level, check which nodes this side holds against the edges and data it declares. ")
             # INSIDE couple_levels THE LADDER RUNS THE NEXT LEVEL ITSELF. Measured: every level of a
             # finished ladder still told the run to write this level's logs before the next level
             # and to raise the level and call couple again (two reviews of one round).
@@ -8800,7 +10612,8 @@ def register_consolidated_tools(mcp: FastMCP):
                               "interface_level<k>.csv); the deliverables of every level are written from them "
                               "after the last level. ")
             _one_call = (_not_yet if _trivial else _defect_txt if _defect_txt else
-                         (f"LEVEL {_lvl_for_log} CONVERGED. " if _lvl_for_log else "LEVEL CONVERGED. ")
+                         (_open_lead or (f"LEVEL {_lvl_for_log}: THE COUPLING STOPPED AT ITS TOLERANCE. "
+                                         if _lvl_for_log else "THE COUPLING STOPPED AT ITS TOLERANCE. "))
                          + _unchecked
                          + _pde_said
                          + (_in_ladder_txt if _IN_LADDER.get() else
@@ -8812,21 +10625,19 @@ def register_consolidated_tools(mcp: FastMCP):
                            "now and is the step most often lost when it is left to the end: the consoles stay on "
                            "disk, the logs the task asks for are never written, and a coupling that was proven is "
                            "read as not run. Then write the remaining "
-                           "deliverables -- the field and interface files per side from each level's dumps, "
-                           "their q columns in the sign `reporting` states -- in "
+                           "deliverables -- the field and interface files per side from each level's dumps -- in "
                            "ONE pass at the end. A run log copied from another level's console reads as "
                            "an unchanged mesh and sinks the whole sequence, and the write check names it the "
                            "moment it is written; a level set with one level missing is read as no result at "
                            "all, so the levels come before any file. "
-                         + "THEN, if the task prescribes further mesh levels, RUN THE NEXT LEVEL: raise "
-                           "the level and DOUBLE the cell counts in BOTH sides' config.json, then call couple again. "
-                           "Every level keeps its own dumps and console beside each exports.json "
-                           "(field_level<k>.csv, interface_level<k>.csv, participant_output_level<k>.log), so the "
-                           "coarse levels survive the fine ones. Where a session exposes it, "
+                         + "THEN, if the task prescribes further mesh levels, RUN THE NEXT LEVELS IN ONE CALL: "
                            f"couple_levels({_plist}, levels=[<next level>, ...every further level], "
                            "history_pattern='<the task's per-level history file name with {k} in place of the level "
-                           "number>') does the whole remaining sequence in one call, warm-starting each level from "
-                           "the last. ")
+                           "number>') does the whole remaining sequence, warm-starting each level from the last. "
+                           "Every level keeps its own dumps and console beside each exports.json "
+                           "(field_level<k>.csv, interface_level<k>.csv, participant_output_level<k>.log), so the "
+                           "coarse levels survive the fine ones. Where a session does not expose couple_levels: raise "
+                           "the level and DOUBLE the cell counts in BOTH sides' config.json, then call couple again. ")
                          + (f" MEASURED COST: this level's coupling took {_level_secs:.0f} s of solver wall time in "
                             f"all, over {r.iterations} iteration(s). A finer level's cost is measured when it runs; "
                             "none is projected here." if _level_secs is not None else ""))
@@ -8844,12 +10655,33 @@ def register_consolidated_tools(mcp: FastMCP):
         # level is told the one thing to do next instead of judging the job.
         _next = None
         try:
-            if _root:
+            # WHILE A FAULT IS OPEN THE NEXT STEP IS ITS FIX, as one worker brief (_fix_brief): the
+            # driver stopped the level, it did not converge, or its own field is defective.
+            _fault_now = None
+            if getattr(r, "driver_fault", None) or (not r.converged and str(getattr(r, "error", "") or "")):
+                _fault_now = str(getattr(r, "error", "") or "")
+            elif r.converged and (_nf or _us or _bf):
+                _fault_now = str((list(_nf) + list(_us) + list(_bf))[0].get("finding", ""))
+            if _fault_now:
+                # the brief names what the reply's lead leads with: the first finding by rank, when it
+                # is a defect of the run (see couple_levels, where a verdict and its brief named two sides)
+                try:
+                    _lead_f = sorted((_f for _f in (_compact or []) if isinstance(_f, dict)
+                                      and not _f.get("informational") and _f.get("finding")), key=_ra._rank)
+                except Exception:                            # noqa: BLE001
+                    _lead_f = []
+                _sides_now = [(p.name, p.work_dir, p.command) for p in parts]
+                if _lead_f and _ra._rank(_lead_f[0]) <= 10:
+                    _fault_now = _lead_side_defect(_fault_now, str(_lead_f[0]["finding"]), _sides_now)
+                _next = _fix_brief(_fault_now, _sides_now, _lvl_here, _level_secs)
+            elif _root:
                 _next = (_ra.coupled_ladder(Path(_root), converged_now=bool(r.converged)) or {}).get("text")
+                if _next and "spawn_subagent(role='worker'" in _next:
+                    _facts_again_under(_root)
                 if _next and _pjson:
                     # the ladder reads files and cannot know the list; this reply does
-                    _next = _next.replace("participants=<the same list passed to couple>", f"participants='{_pjson}'") \
-                                 .replace("participants=<the same list you passed to couple>", f"participants='{_pjson}'")
+                    _next = _next.replace(f"participants={_ra.THE_LIST}", f"participants={_pjson}") \
+                                 .replace("participants=<the same list you passed to couple>", f"participants={_pjson}")
         except Exception:                                # advisory only
             _next = None
         # THE DELIVERABLE DEFECTS THE AUDIT NAMES RIDE ON couple() TOO. Measured (rounds 29-31):
@@ -8901,7 +10733,8 @@ def register_consolidated_tools(mcp: FastMCP):
                         # and FLOOR appear ZERO times in its trajectory because
                         # they live only in the hand-in audit, which ran with
                         # two tool calls left.
-                        _fq_all = list(_ra.field_quality_due(Path(_root), _done, converged=bool(r.converged)) or [])
+                        _fq_all = list(_ra.field_quality_due(Path(_root), _done, converged=bool(r.converged),
+                                                             coupling_tol=float(tol)) or [])
                         _fq = [f for f in _fq_all if not f.get("informational")]
                         _deliv += _fq_all
                 except Exception:                        # noqa: BLE001
@@ -8917,8 +10750,10 @@ def register_consolidated_tools(mcp: FastMCP):
         # A FINDING OF OURS ABOUT THE FIELD SINKS A VERDICT THAT CALLED THE LEVEL GOOD, and the
         # clean words go. Measured: one reply said "CONVERGED -- THIS IS A RESULT, SAVE IT NOW",
         # "your files are self-consistent" and "... ITS FIELD DOES NOT HOLD IT" together.
+        # (a single solve is never labeled, so its good verdict is "CHECKED, NOT LABELED", trustworthy_result False)
         _v_now = str(result.get("verification", ""))
         if _fq and r.converged and (result.get("trustworthy_result") or "SAVE IT NOW" in _v_now
+                                    or _v_now.startswith("CHECKED, NOT LABELED")
                                     or "automated checks passed" in _v_now or "CAVEAT" in _v_now):
             result["trustworthy_result"] = False
             result["verification"] = (
@@ -8927,7 +10762,7 @@ def register_consolidated_tools(mcp: FastMCP):
                 + " A level that a check of its own files speaks against is not saved as a result "
                   "until that is settled.")
         if _deliv and _lead:
-            _lead = _lead.replace(_CLEAN_HEAD, "this level's iteration CONVERGED. ")
+            _lead = _lead.replace(_CLEAN_HEAD, "this level's coupling iteration stopped at its tolerance. ")
         if _deliv:
             # THE WORST FIRST, AND EACH CUT AT A SENTENCE. Three findings are shown, in
             # the order they were found; a finding cut mid-sentence ran on into the next
@@ -8944,7 +10779,7 @@ def register_consolidated_tools(mcp: FastMCP):
         if _next:
             _lead = (_lead + "\n" + _next) if _lead else _next
             result = {"next_step": _next, **result}
-        # AN INCONSISTENT FIELD LEADS EVERYTHING. It is the only verdict here
+        # A FIELD WHOSE RESIDUAL DOES NOT FALL LEADS EVERYTHING. It is the only verdict here
         # that says the answer is wrong rather than untidy, and it is invisible
         # to every other check in this reply.
         if _pde_verdicts or _pde_notes:
@@ -8952,7 +10787,7 @@ def register_consolidated_tools(mcp: FastMCP):
                                           **({"notes": _pde_notes} if _pde_notes else {})},
                       **result}
             _bad = [n for n, v in _pde_verdicts.items()
-                    if isinstance(v, dict) and str(v.get("verdict", "")).upper() == "INCONSISTENT"]
+                    if isinstance(v, dict) and _pde_verdict_failed(v.get("verdict", ""))]
             if _bad:
                 # REPORTED WITH ITS ERROR RATE, NOT AS A VERDICT ON THE RUN.
                 # Calibrated on the recorded runs this check accepts: most of
@@ -8971,12 +10806,7 @@ def register_consolidated_tools(mcp: FastMCP):
                          "one does not. Fix that side -- its source first, then its coefficient "
                          "(the identity cannot see boundary conditions) -- BEFORE spending budget on "
                          "further levels, because everything built on this one inherits it. "
-                         "Measured on the recorded coupled runs: this verdict lands on 25 sides "
-                         "of runs whose answer was wrong and on none of the 118 judged sides of "
-                         "runs whose answer was right. The reverse is not true -- a CONSISTENT "
-                         "side is not a clean bill of health: 113 sides of wrong runs also read "
-                         "CONSISTENT, because this identity cannot see a wrong condition on a "
-                         "face and the wrong side of a run can be its partner.\n"
+                         "Measured on coupled runs: this verdict lands on sides whose field solves another problem and on none of the judged sides whose field solves the stated one. The reverse is not true -- a side whose residual falls is not a clean bill of health: sides whose field solves another problem also read RESIDUAL FALLS, because this identity cannot see a wrong condition on a face and the side whose field solves another problem can be its partner.\n"
                          + (_lead or ""))
         # BETWEEN LADDER LEVELS THE DELIVERABLES ARE NOT DUE. Measured: levels 2 and 3 of a
         # running ladder led with "LEVEL k'S DELIVERABLES ARE NOT WRITTEN" before the ladder had
@@ -8984,27 +10814,194 @@ def register_consolidated_tools(mcp: FastMCP):
         if _lead and _IN_LADDER.get() and _LADDER_PENDING.get():
             _lead = "\n".join(_ln for _ln in str(_lead).split("\n")
                                if "DELIVERABLES ARE NOT WRITTEN" not in _ln[:120]) or None
+        # A PROBLEM FILE THAT IS NOT THE ONE SUPPLIED ANY MORE LEADS THE REPLY (_changed_problem_lead), whichever key
+        # is its first; a ladder says it once, at its own head, not at every level
+        _changed = "" if _IN_LADDER.get() else _changed_problem_lead(
+            [p.work_dir for p in parts], Path(str(parts[0].work_dir)).parent if parts else None)
+        if _changed and _lead:
+            _lead = _changed + "\n" + str(_lead)
+        elif _changed:
+            result["verification"] = _changed + "\n" + str(result.get("verification") or "")
         if _lead:
             result = {"what_to_fix_next": _lead,
                       "presubmission_findings": _compact[:12], **result}
         return json.dumps(result, indent=2)
 
+    async def _levels_of_one_participant(spec: dict, lv: list, reviewed: bool, review_note: str,
+                                         flag: bool, t0: float) -> str:
+        """couple_levels with one participant: run it once per level, with the level's keys in OPENPASO_CONFIG_JSON
+        and OPENPASO_LEVEL as a coupled side gets them (no imports, no iteration), keep its console as
+        participant_output_level<k>.log, and judge the field_level<k>.csv dumps and config.json it leaves by the
+        catalogue (core.catalogue_inputs.result, one side alone: solve, convergence, weak form, boundary) and the
+        one label (core.consistency.label). The review is the one couple_levels resolved from the server's record
+        (`reviewed`, `review_note`); `flag` is the caller's self-report, said and never decisive."""
+        import asyncio as _aio
+        import shlex as _shlex
+        import subprocess as _sp
+        from core import catalogue_inputs as _CI1
+        from core import consistency as _CC1
+        from core.coupling_driver import Participant as _P1, _output_tail, _participant_env
+        nm = spec.get("name") or "A"
+        wd = Path(str(spec.get("work_dir", "")))
+        cmd = spec.get("command")
+        try:
+            cmd = _shlex.split(cmd) if isinstance(cmd, str) else [str(a) for a in (cmd or [])]
+        except ValueError as exc:
+            return json.dumps({"error": f"participant {nm}: its command cannot be read ({exc})"})
+        if not cmd or not wd.is_dir():
+            return json.dumps({"error": f"participant {nm}: it needs a command and an existing work_dir"})
+        timeout = int(spec.get("timeout") or 3600)
+        out_levels = []
+        for entry in lv:
+            try:
+                k = int(entry.get("level", len(out_levels) + 1))
+            except (TypeError, ValueError):
+                return json.dumps({"error": f"bad level entry {entry!r}"})
+            cfg = dict(entry.get(nm)) if isinstance(entry.get(nm), dict) else {}
+            cfg["level"] = k
+            env = dict(spec.get("env") or {})
+            env["OPENPASO_LEVEL"] = str(k)
+            env["OPENPASO_CONFIG_JSON"] = json.dumps(cfg)
+            part = _P1(name=nm, command=cmd, work_dir=wd, timeout=timeout, env=env)
+            t_lvl = time.time()
+            try:
+                r = await _aio.to_thread(_sp.run, cmd, cwd=str(wd), env=_participant_env(part),
+                                         capture_output=True, text=True, timeout=timeout, stdin=_sp.DEVNULL)
+            except _sp.TimeoutExpired:
+                out_levels.append({"level": k, "error": f"the run timed out after {timeout} s"})
+                break
+            except OSError as exc:
+                out_levels.append({"level": k, "error": f"the run could not start ({exc})"})
+                break
+            log = wd / f"participant_output_level{k}.log"
+            try:
+                log.write_text(f"level: {k}\ncommand: {json.dumps(cmd)}\nreturncode: {r.returncode}\n"
+                               f"--- stdout ---\n{r.stdout}\n--- stderr ---\n{r.stderr}\n", errors="replace")
+            except OSError:
+                pass
+            row = {"level": k, "returncode": r.returncode, "solver_seconds": round(time.time() - t_lvl, 1),
+                   "console": str(log)}
+            dump = wd / f"field_level{k}.csv"
+            if r.returncode != 0:
+                row["error"] = f"the run exited with code {r.returncode}: {_output_tail(r)}"
+            elif not dump.is_file() or dump.stat().st_mtime < t_lvl:
+                _said = _CI1.dump_failure_said(f"{r.stdout}\n{r.stderr}")    # the cause its console printed
+                row["error"] = (f"the run wrote no field_level{k}.csv in {wd}: the checks read the field at the "
+                                f"mesh nodes from it (columns x, y[, z] and the field's)"
+                                + (f"; its console says why: {_said[0]}" if _said else ""))
+            else:
+                row["files"] = [str(dump)]
+            out_levels.append(row)
+            if row.get("error"):
+                break
+        # THE SIDE'S RUN LOGS ARE THE CONSOLES THIS CALL KEPT OF ITS LEVELS: the run-log check reads them for the code the
+        # side is declared for (core.consistency.run_log, n = 1 as n = 2; result_audit.run_log_facts)
+        try:
+            from .result_audit import run_log_facts as _rlf
+            _logs1 = [_rlf([wd / f"participant_output_level{x['level']}.log" for x in out_levels], wd, nm)]
+        except Exception:                                    # noqa: BLE001
+            _logs1 = None
+        try:
+            side = _CI1.read_sides(wd.parent, [wd], since=t0)[0]
+            side.alone = True
+            cat = _CI1.result([side], review_on_record=bool(reviewed), work=wd, run_logs=_logs1)
+        except Exception as exc:                             # noqa: BLE001
+            cat = {"levels": [], "checks": [], "verified": False,
+                   "why_not": [f"the checks could not be read from the files ({type(exc).__name__}: "
+                               f"{str(exc)[:200]})"]}
+        checks = list(cat["checks"])
+        failed = [c for c in checks if c.status == _CC1.FAIL]
+        cannot = [c for c in checks if c.status == _CC1.NOT_CHECKABLE]
+        all_ran = len(out_levels) == len(lv) and not any(x.get("error") for x in out_levels)
+        trust = bool(cat["verified"]) and all_ran
+        if trust:
+            # A STATED REGULARITY IS SAID WITH THE LABEL (the referee's third pass, D1): core.catalogue_inputs.result's
+            # label_note, "at the stated regularity r (side s)" where the side's problem states one, else ""
+            verif = ("VERIFIED" + (f" {cat['label_note']}" if cat.get("label_note") else "")
+                     + " -- every requested level passed openPASO's checks: each level's solve finished with a "
+                     "finite field that is not zero everywhere, the field's change between levels falls at every "
+                     "refinement at an observed order of at least its formal order less tau_p (0.4), it "
+                     "satisfies the equation its config.json states and holds its boundary data, and a critic "
+                     "review of this setup is on record. It is checked against what the side states, not against "
+                     "your task: check the statement term by term. " + _VERIFIED_DEF + " Confirm "
+                     "physical validity yourself.")
+        else:
+            why = ([f"level {out_levels[-1]['level']}: {out_levels[-1]['error']}"] if not all_ran and out_levels
+                   else [])
+            why += [f"the {c.name.replace('_', '-')} check of {c.subject}: {c.reason}" for c in failed + cannot][:3]
+            why += [w for w in list(cat.get("why_not") or [])[:1] if not why]
+            if not reviewed:
+                why.append("no critic review of this setup is on record (" + review_note + ")")
+            verif = ("NOT VERIFIED -- " + "; ".join(_at_sentence(str(w), 400) for w in why[:4])
+                     + ". " + _LABEL_NEEDS)
+        # THE SAME KEYS AS A COUPLED LADDER'S REPLY (main's F2): the equation verdict and the stated-data advisory
+        # read the side's folder as audit_results reads a single-code result (its own one side), the next step,
+        # the solver time, the coverage and the files note; a key that cannot apply to one code says so
+        eq, eq_gaps = [], []
+        try:
+            from .result_audit import data_compatibility_findings as _compat1, equation_findings as _eqf1
+            _all = list(_eqf1(wd, since=t0)) + list(_compat1(wd))
+            eq = [_at_sentence(str(f.get("finding", "")), 700) for f in _all
+                  if not f.get("informational") and "NOT CHECKED" not in str(f.get("finding", ""))]
+            eq += [str(f.get("finding", "")) for f in _all
+                   if f.get("informational") and "NOT CHECKED" not in str(f.get("finding", ""))]
+            eq_gaps = [_at_sentence(str(f.get("finding", "")), 400) for f in _all
+                       if "NOT CHECKED" in str(f.get("finding", ""))]
+        except Exception:                                    # noqa: BLE001
+            pass
+        times = _solver_time_keys(out_levels)
+        secs = sum(float(v) for v in times["solver_seconds"].values()) or None
+        side1 = [(nm, str(wd), cmd)]
+        if not all_ran and out_levels:
+            bad = out_levels[-1]["level"]
+            nxt = (f"LEVEL {bad} DID NOT RUN TO ITS END (or wrote no field_level{bad}.csv): read "
+                   f"participant_output_level{bad}.log, fix the cause, then call couple_levels again with the "
+                   f"levels from {bad} on -- the earlier levels' files stay.")
+        elif failed:
+            c = failed[0]
+            nxt = _fix_brief(f"the {c.name.replace('_', '-')} check of {c.subject}: {c.reason}", side1,
+                             out_levels[0].get("level") if out_levels else None, secs, alone=True)
+        else:
+            nxt = _deliverables_step(True, (wd,))
+        _changed = _changed_problem_lead([wd], wd.parent)        # a problem file not as supplied leads the verdict
+        if _changed:
+            verif = _changed + "\n" + verif
+        return json.dumps({"participants": 1, "all_levels_converged": _NOT_APPLICABLE_ONE,
+                           "levels_run": len(out_levels), "levels_requested": len(lv),
+                           "history_dir": _NOT_APPLICABLE_ONE,
+                           "trustworthy_result": trust, "verification": verif,
+                           "critic_review": {"reviewed": bool(reviewed), "note": review_note,
+                                             "self_reported_flag": bool(flag)},
+                           "levels": out_levels,
+                           **_kept_consoles_key({f"level {x['level']}'s console ({Path(x['console']).name})":
+                                                 x["console"] for x in out_levels if x.get("console")}),
+                           "next_step": nxt,
+                           **_checks_reply(checks, failed + cannot), **times,
+                           "equation_check": eq, "equation_check_not_run": eq_gaps,
+                           "coverage": _COVERAGE_ALL, "files_note": _LADDER_FILES_NOTE_ONE,
+                           "interface_point_sets": _interface_point_sets(side1, nxt)}, indent=2)
+
     @mcp.tool()
-    async def couple_levels(participants: str | list, levels: str | list, critic_approved: bool = False,
-                            max_iter: int = 150, tol: float | None = None, accelerator: str = "auto",
+    async def couple_levels(participants: list | str, levels: list | str | None = None,
+                            critic_approved: bool = False,
+                            max_iter: int = 0, tol: float | None = None, accelerator: str = "anderson",
                             theta: float = 0.5, probe: bool = True, history_dir: str = "",
-                            history_pattern: str = "coupling_history_level{k}.csv") -> str:
+                            history_pattern: str = "", monolithic: dict | str = "", window: int = 5,
+                            wall_clock: float = 0.0) -> str:
         """EVERY PRESCRIBED MESH LEVEL IN ONE CALL -- the same partitioned coupling as
         `couple`, run once per level of a task's mesh sequence.
+        `monolithic` (optional): the un-split reference solve of `couple`, with {k} where the level number goes in its
+        command or work_dir; run at every level, the coupled and the un-split answers' difference must fall at the
+        field's formal order (the convergence rule) over the levels.
 
-        Measured over three rounds of recorded runs: six couplings that were proven at
-        level 1 (both codes ran, the iteration converged) never reached level 3,
-        because every level cost the agent ten more tool calls -- edit both
-        config.json files, call couple, save the history, write the deliverables --
-        and the wall clock ran out. This call does the per-level plumbing itself:
+        Measured: couplings that were proven at level 1 (both codes ran, the
+        iteration converged) never reached level 3, because every level cost the
+        agent ten more tool calls -- edit both config.json files, call couple, save
+        the history, write the deliverables -- and the wall clock ran out. This
+        call does the per-level plumbing itself:
 
-          * `levels` is a JSON list, one entry per level, with each side's mesh
-            keys under that side's NAME, e.g. (your task's own numbers go here)
+          * `levels` is a list (native, like `participants`), one entry per level, with
+            each side's mesh keys under that side's NAME, e.g. (your task's own numbers go here)
                 [{"level": 1, "A": {"nx": <nA>, "ny": <mA>},  "B": {"nx": <nB>, "ny": <mB>}},
                  {"level": 2, "A": {"nx": <2*nA>, "ny": <2*mA>}, "B": {"nx": <2*nB>, "ny": <2*mB>}},
                  {"level": 3, "A": {"nx": <4*nA>, "ny": <4*mA>}, "B": {"nx": <4*nB>, "ny": <4*mB>}}]
@@ -9026,49 +11023,55 @@ def register_consolidated_tools(mcp: FastMCP):
             state (the driver's warm start), which is why the levels must run in
             the same work directories;
           * each level writes its measured iteration history to
-            <history_dir>/<history_pattern with {k} = the level> -- pass
-            `history_pattern` as the per-level history file name YOUR TASK
-            prescribes (it must contain "{k}"); the default is a neutral name
-            you would have to rename -- and keeps each side's solver console
+            <history_dir>/<history_pattern with {k} = the level> -- `history_pattern`
+            is REQUIRED: the per-level history file name YOUR TASK prescribes, with
+            "{k}" where the level number goes; there is no default name -- and keeps
+            each side's solver console
             as participant_output_level<k>.log next to its exports.json;
-          * the reply carries, per level, the verdict, the iteration count, the
-            history path and the interface tables ready to save. It stops at the
+          * the reply carries, per level, one verdict line, its first finding and
+            the paths of the files it left (each side's per-level dumps and
+            console beside its exports.json, and the history). It stops at the
             first level that does not converge; fix that level and call again
             from it (the earlier levels' files stay).
 
-        Everything `couple` checks is checked here too (it IS couple, per level).
+        Everything `couple` checks is checked here too (it IS couple, per level). It iterates to the
+        "coupling_tol" the sides' config.json declare (leave tol out; a tol passed must be that number).
+        ONE PARTICIPANT (one code, no partner) is the same call without the
+        coupling: it runs once per level with the same keys, writes no history
+        (history_pattern is not needed), and its field_level<k>.csv and
+        config.json are judged by the same checks and label as each side here.
         `history_dir` defaults to the task's working directory. THE CRITIC REVIEW
-        IS THE ONE `couple` TAKES: submit_critic_review(solver='couple',
-        coupling_args=<{"participants": ..., "max_iter": ..., "tol": ...,
-        "accelerator": ..., "theta": ..., "probe": ...} exactly as passed here>),
-        then critic_approved=True; openPASO looks that review up for every level.
-        `tol` is REQUIRED (no default): the largest per-field relative change at which
-        each level's coupling counts as settled.
+        IS THE ONE `couple` TAKES: submit_critic_review(solver='couple', findings=...,
+        coupling_args={"participants": <the same list>, "max_iter": ..., "tol": ...,
+        "accelerator": ..., "theta": ..., "probe": ...}) -- an object, with the values
+        passed here -- then critic_approved=True; openPASO looks that review up for every level.
         """
-        if tol is None:
-            return json.dumps({"all_levels_converged": False, "trustworthy_result": False,
-                               "error": ("couple_levels needs `tol`: the largest per-field relative change at "
-                                         "which each level's coupling counts as settled. There is no default, "
-                                         "because the right value depends on the accuracy your result needs.")},
-                              indent=2)
         import time as _t_ladder
         _ladder_t0 = _t_ladder.time()   # the deliverables judged below must be newer than this
         # A LIST IS TAKEN AS IT IS, not refused. Measured: one run sent `levels` as a list 16
         # times and lost 13.5 minutes to schema refusals, while this docstring calls it a list.
-        participants, levels = _as_json_text(participants), _as_json_text(levels)
-        try:
-            lv = json.loads(levels)
-        except json.JSONDecodeError as e:
-            return json.dumps({"error": f"invalid levels JSON: {e}"})
-        if not isinstance(lv, list) or not lv or not all(isinstance(x, dict) for x in lv):
-            return json.dumps({"error": "levels must be a non-empty JSON list of objects "
+        _sibs = ("levels", "max_iter", "tol", "accelerator", "theta", "probe", "history_dir", "window", "wall_clock",
+                 "history_pattern", "critic_approved")
+        specs, _bad = _plain_arg(participants, "participants", list, _LEVELS_CALL, _sibs)
+        if _bad:
+            return json.dumps({"error": _bad})
+        if levels is None or levels == "" or levels == []:
+            # A MISSING `levels` IS NAMED WHERE IT WENT: inside the participants string, when it is.
+            _in = isinstance(participants, str) and bool(_swallowed(participants, ("levels",)))
+            return json.dumps({"error": "levels was not passed"
+                               + (": it is inside the participants string, which closed after it, so "
+                                  "this call never received it" if _in else "")
+                               + f". Pass both as native lists: {_LEVELS_CALL}"})
+        lv, _bad = _plain_arg(levels, "levels", list, _LEVELS_CALL, _sibs[1:])
+        if _bad:
+            return json.dumps({"error": _bad})
+        participants, levels = json.dumps(specs), json.dumps(lv)
+        if not lv or not all(isinstance(x, dict) for x in lv):
+            return json.dumps({"error": "levels must be a non-empty list of objects "
                                         "{\"level\": k, \"<participant name>\": {<config keys>}, ...}"})
-        try:
-            specs = json.loads(participants)
-        except json.JSONDecodeError as e:
-            return json.dumps({"error": f"invalid participants JSON: {e}"})
-        if not isinstance(specs, list) or len(specs) < 2:
-            return json.dumps({"error": "need a JSON list of >=2 participants"})
+        if not isinstance(specs, list) or not specs:
+            return json.dumps({"error": "need a list of participants (one for a single-code result, >=2 for a "
+                                        "coupling)"})
         for _s in specs:
             _bin = _solver_binary_as_participant(_s) if isinstance(_s, dict) else ""
             if _bin:
@@ -9083,9 +11086,28 @@ def register_consolidated_tools(mcp: FastMCP):
             # as-is it produced a relative history_path that couple() used to
             # refuse, so no level's history was written. Anchor it to the task.
             history_dir = str(Path(_history_base) / history_dir)
-        if "{k}" not in (history_pattern or ""):
+        # NO DEFAULT HISTORY NAME. Measured: the old default ("coupling_history_level{k}.csv") was
+        # copied as the task's file name by two runs, whose histories then failed the hand-in check.
+        # (One participant iterates nothing, so it has no coupling history.)
+        if len(specs) >= 2 and not str(history_pattern or "").strip():
+            return json.dumps({"error": "NOTHING RAN: history_pattern is required -- the per-level history "
+                                        "file name your task prescribes, with {k} where the level number goes."})
+        if len(specs) >= 2 and "{k}" not in (history_pattern or ""):
             return json.dumps({"error": "history_pattern must contain '{k}' (the level number), e.g. the "
                                         "per-level history file name your task prescribes"})
+        # THE TOLERANCE THE SIDES DECLARE (batch 10Q item 27): no default; a tol passed is that number. One
+        # participant iterates nothing and reads none; a relative work_dir with no task directory, or one that does
+        # not exist, is refused below (by couple).
+        _tol_sides = []
+        for _s in specs:
+            _w = Path(str(_s.get("work_dir", "") if isinstance(_s, dict) else ""))
+            if not _w.is_absolute():
+                _w = Path(cell_work) / _w if cell_work else None
+            _tol_sides.append((str(_s.get("name", "?") if isinstance(_s, dict) else "?"), _w))
+        if len(specs) >= 2 and all(_w is not None and _w.is_dir() for _n, _w in _tol_sides):
+            tol, _tol_why = _declared_coupling_tol(_tol_sides, tol)
+            if _tol_why:
+                return json.dumps({"error": "NOTHING RAN: " + _tol_why + "."})
         # THE REVIEW IS RESOLVED HERE, from the server's own record, against the
         # same canonical text `couple` binds to (the per-level calls below bind
         # to it again): a self-reported flag decides nothing.
@@ -9138,9 +11160,12 @@ def register_consolidated_tools(mcp: FastMCP):
                         _pys.append(_c)
             if not _pys:
                 continue
+            # EVERY LOCAL MODULE THE SCRIPT REACHES IS READ, EACH ONCE: the walk ends within the number of .py
+            # files beside the scripts it follows (a fixed count of 20 stopped it early and judged a script by
+            # part of its modules)
             _texts, _seen = [], set()
             _todo = list(_pys)
-            while _todo and len(_seen) < 20:
+            while _todo:
                 _q = _todo.pop()
                 if _q in _seen:
                     continue
@@ -9165,7 +11190,20 @@ def register_consolidated_tools(mcp: FastMCP):
                 "cfg.update(json.loads(os.environ.get(\"OPENPASO_CONFIG_JSON\", \"{}\"))) (with the name your script "
                 "gives that dict), and use the merged values for the mesh; or run one couple() call per level and "
                 "edit that side's ./config.json between the calls.")})
+        # THE SERVED CONTRACT, STILL IN EACH SCRIPT, BEFORE THE FIRST LEVEL (the gate `couple` runs), FOR ONE
+        # PARTICIPANT AS FOR SEVERAL (D1, 7 Nov 2026: one participant returned before this gate)
+        _gate_out = _contract_gate(list(names.values()))
+        if _gate_out:
+            return _gate_out
+        if len(specs) == 1:
+            # ONE PARTICIPANT IS A SINGLE-CODE RESULT, THE n = 1 CASE: the same levels, the same keys in the same
+            # environment, the same files, the same checks and the same label as each side of a coupled result
+            return await _levels_of_one_participant(specs[0], lv, _reviewed, _review_note, critic_approved,
+                                                    _ladder_t0)
         out_levels = []
+        _mono_by: dict = {}                  # participant -> {level: the coupled and un-split answers' difference}
+        _coverage_txt = ""                   # the checks that could not run, said once (see _LADDER_SCOPE_STATE)
+        _blocks_by_level: dict = {}          # each level's per-block residuals, for the caveat's trend
         for entry in lv:
             try:
                 k = int(entry.get("level", len(out_levels) + 1))
@@ -9197,8 +11235,11 @@ def register_consolidated_tools(mcp: FastMCP):
             try:
                 reply = await couple(json.dumps(level_specs), max_iter=max_iter, tol=tol, accelerator=accelerator,
                                      theta=theta, probe=probe, critic_approved=critic_approved,
+                                     window=window, wall_clock=wall_clock,
                                      history_path=str(Path(history_dir) / history_pattern.replace("{k}", str(k))),
-                                     iface_level=k)
+                                     iface_level=k,
+                                     monolithic=(monolithic if isinstance(monolithic, str) else
+                                                 json.dumps(monolithic) if monolithic else "").replace("{k}", str(k)))
             finally:
                 _LADDER_PENDING.reset(_pend_tok)
                 _IN_LADDER.reset(_in_tok)
@@ -9207,16 +11248,27 @@ def register_consolidated_tools(mcp: FastMCP):
             except Exception:                                   # noqa: BLE001
                 rep = {"error": "unparseable couple reply", "raw": str(reply)[:3000]}
             compact = {"level": k}
+            # THE MONOLITHIC COMPARISON OF THIS LEVEL: the coupled and the un-split answers' difference relative to
+            # their pooled norm, per participant; judged over the levels below (consistency.peer_comparison)
+            for _pn, _mc in ((rep.get("monolithic_check") or {}).items()):
+                if isinstance(_mc, dict) and "relative_difference" in _mc:
+                    _mono_by.setdefault(_pn, {})[k] = _mc["relative_difference"]
+            # (no interface rows and no console paths: the level's files are named from disk at the end)
             for key in ("converged", "iterations", "residual", "error", "history_file",
-                        "interface_csv", "captured_solver_logs", "validation", "relaxation",
-                        "responsiveness", "interface_balance", "interface_profile"):
+                        "validation", "relaxation",
+                        "responsiveness", "driver_fault",
+                        "solver_seconds"):
                 if key in rep and rep[key] is not None:
                     compact[key] = rep[key]
-            # A LEVEL THAT STARTED COLD BECAUSE THE LAST LEVEL'S EXPORT DID NOT FIT IT, in one line.
-            _cold = [str(_n) for _n in (rep.get("noise_notes") or [])
-                     if "does not fit this level's window" in str(_n)]
-            if _cold:
-                compact["warm_start"] = _cold[0]
+            _blocks_by_level[k] = dict(rep.get("block_residuals") or {})
+            # HOW THE LEVEL STARTED, in one line: seeded from another mesh's converged state, cold
+            # (and why), or run again cold after a seed that was already its answer. Measured: a level
+            # seeded from its own answer converged at once and was told a side never read its
+            # imports; the start is said here so a short history is never read without it.
+            _start = [str(_n) for _n in (rep.get("noise_notes") or [])
+                      if str(_n).startswith(("re-run cold:", "warm start:", "no warm start"))]
+            if _start:
+                compact["warm_start"] = _start[0]
             # THE VERDICT TRAVELLED NOWHERE. couple() stamps the gate's verdict on
             # its own reply; this copy list did not carry it, and the aggregate had
             # none of its own, so a ladder whose every level was verified reached
@@ -9254,20 +11306,20 @@ def register_consolidated_tools(mcp: FastMCP):
                     f"it is free to move). The driver deletes exports.json before each "
                     f"run, so what it reads is that run's own. Do not write this level's "
                     f"deliverables from this run: a "
-                    f"history under 3 rows shows no coupling to anyone who reads it.")
+                    f"history of fewer than two residuals shows no coupling to anyone who reads it.")
+            # A LEVEL IS NOT LABELED: the label is the coupled result's, over its levels (below). A level
+            # whose own solve reported a finding keeps that report.
             _numbers_ok = (bool(rep.get("converged"))
                            and not compact.get("coupled_evidence")
                            and not (rep.get("validation") or []))
-            compact["trustworthy_result"] = bool(_numbers_ok and _reviewed)
-            if not compact["trustworthy_result"]:
-                if not _numbers_ok and rep.get("verification"):
-                    compact["verification"] = rep["verification"]
-                elif not _reviewed:
-                    compact["verification"] = (
-                        "NOT VERIFIED — this level's numbers passed, but no critic "
-                        "review of this coupling setup is on record (" + _review_note
-                        + "). The review covers the whole ladder, so one "
-                        "submit_critic_review for this setup verifies every level.")
+            if not _numbers_ok and rep.get("verification"):
+                # THE COVERAGE OF A LEVEL IS THE LADDER'S, SAID ONCE: each level's verdict carried the
+                # same 2,000 characters of checks that could not run, and the ladder's verdict quoted
+                # them again for each level it named (measured on recorded replies).
+                _v_lv, _sep, _cov = str(rep["verification"]).partition(" COVERAGE — ")
+                compact["verification"] = _v_lv
+                if _sep and not _coverage_txt:
+                    _coverage_txt = "COVERAGE — " + _cov
             if rep.get("what_to_fix_next"):
                 # 4000, not 2000: a failed 4C side's lead now carries the deck's defects and
                 # 4C's own stop line, which the old cap cut off mid-list
@@ -9292,12 +11344,12 @@ def register_consolidated_tools(mcp: FastMCP):
             if peaks:
                 compact["field_peak"] = peaks
                 flat = [nm for nm, v in peaks.items()
-                        if v["peak_abs_value"] < 1e-8]
+                        if v["peak_abs_value"] == 0.0]
                 if flat:
                     compact["field_finding"] = (
                         "NEAR-ZERO FIELD on side(s) " + ", ".join(sorted(flat))
-                        + f": the level-{k} field this side just exported peaks "
-                        "below 1e-8. This measures the field, not why: check "
+                        + f": the level-{k} field this side just exported is "
+                        "exactly zero everywhere. This measures the field, not why: check "
                         "that the source reaches that side's solve (its form, "
                         "load vector or deck) and that its boundary values are "
                         "not all zero, before reading it as a small answer. A coupling whose "
@@ -9318,19 +11370,6 @@ def register_consolidated_tools(mcp: FastMCP):
             out_levels.append(compact)
             if not rep.get("converged") or compact.get("mesh_unchanged") or compact.get("untagged_sides"):
                 break
-        _left = _LADDER_IFACE_CSV_INLINE_MAX
-        for _x in reversed(out_levels):          # the finest level keeps its blocks first
-            _blocks = _x.get("interface_csv")
-            if not isinstance(_blocks, dict):
-                continue
-            for _pn, _b in list(_blocks.items()):
-                if not isinstance(_b, dict) or not isinstance(_b.get("csv"), str):
-                    continue
-                if len(_b["csv"]) <= _left:
-                    _left -= len(_b["csv"])
-                else:
-                    _blocks[_pn] = _iface_block_not_inlined(
-                        _pn, _b, len(_b["csv"]), level=None if _x is out_levels[-1] else _x.get("level"))
         all_ok = (bool(out_levels) and len(out_levels) == len(lv)
                   and all(x.get("converged") and not x.get("coupled_evidence")
                           and not x.get("mesh_unchanged") for x in out_levels))
@@ -9377,23 +11416,10 @@ def register_consolidated_tools(mcp: FastMCP):
         if _parts:
             nxt = " ".join(_parts)
         elif all_ok:
-            nxt = ("EVERY REQUESTED LEVEL CONVERGED. For EACH level k and EACH side: write the task's "
-                   "per-level field file from that side's field_level<k>.csv (interpolated at the task's "
-                   "probe points, one griddata call per value column), its per-level interface file from "
-                   "interface_level<k>.csv (trace and flux at its interface nodes, interpolated along the "
-                   "interface to the task's interface points with np.interp on the coordinate the interface "
-                   "runs along -- griddata refuses points that lie on one line), and its per-level run log from "
-                   "participant_output_level<k>.log plus the NDOF line; the coupling histories are already "
-                   "at the history paths above. " + _FLUX_COLUMNS_SIGN + " "
-                   "NO NaN GOES INTO A FILE: griddata(method='linear') returns NaN "
-                   "at a probe outside the convex hull of the dump's nodes, and a probe on the side's edge can "
-                   "miss that hull by round-off (measured: 1e-14 outside a unit-size box is enough); count "
-                   "them with np.isnan before you write. A probe that round-off put outside is inside at "
-                   "P + 1e-6 * (c - P), c the mean of the dump's nodes: evaluate it there, or with the side's "
-                   "own point evaluation (deal.II: VectorTools::point_value). A NaN that remains marks a probe "
-                   "the side's mesh does not reach -- outside the side's region, or in a part of it the mesh "
-                   "misses -- to fix, never to fill; inside the hull, griddata's triangles bridge such a gap "
-                   "and give a value that is not the field. Then audit_results(work_dir) and the summary.")
+            # THE DELIVERABLES ARE THE SIDES' OWN FIELDS AT THE TASK'S POINTS: each value by the shape functions of
+            # the side's own cell that holds the point (its dump and its declared cells), never a triangulation of
+            # the dump's nodes or a line through them (the transfer principle's evaluation)
+            nxt = _deliverables_step(False, tuple(str(_s.get("work_dir", "")) for _s in specs))
         else:
             bad = out_levels[-1]["level"] if out_levels else "?"
             nxt = (f"LEVEL {bad} DID NOT CONVERGE (or errored): read its what_to_fix_next and the "
@@ -9456,221 +11482,110 @@ def register_consolidated_tools(mcp: FastMCP):
             _all_eq = []
             _eq = []
             _eq_gaps = []
-        # THE LADDER'S OWN VERDICT, under the key names couple() uses so a reader
-        # needs no mapping. It is STRICTLY STRONGER than the conjunction of the
-        # levels: a level answers for one mesh, the ladder answers for the mesh
-        # SEQUENCE, and two of its properties belong to no single level --
-        # whether the mesh actually refined between them (three levels each
-        # verified on the SAME mesh is not a verified ladder, and six three-level
-        # couplings were lost to exactly that shape), and whether the coupling
-        # transmitted anything at all. So the top level decides, and a consumer
-        # must not reconstruct it from the levels.
-        _ladder_faults = []
-        if not _reviewed:
-            _ladder_faults.append(
-                "no critic review of this coupling setup is on record ("
-                + _review_note + "); one submit_critic_review for this setup "
-                "covers every level of the ladder")
-        # THE TREND DECIDES WHAT A LEVEL-1 CAVEAT WAS. A balance finding at the
-        # coarsest level is discretisation error when it shrinks under
-        # refinement and a wrong transmission condition when it does not; the
-        # level cannot know which, the ladder can. A level whose only finding
-        # is a balance that the later levels show shrinking is not held against
-        # the ladder; a balance that does not shrink is a ladder fault, named
-        # with its numbers.
-        _bal_faults, _bal_notes, _bal_excused = _interface_balance_trend(out_levels)
-        _ladder_faults.extend(_bal_faults)
-        _prof_faults, _prof_notes, _prof_excused = _interface_profile_trend(out_levels)
-        _ladder_faults.extend(_prof_faults)
-        _bal_notes = _bal_notes + _prof_notes
-
-        def _excused_finding(level: int, v) -> bool:
-            v = str(v)
-            return ((v.startswith("Interface flux NOT balanced") and level in _bal_excused)
-                    or ("does NOT match POINT BY POINT" in v and level in _prof_excused))
-        _tautology = any(isinstance(x.get("interface_balance"), dict)
-                         and x["interface_balance"].get("tautology")
-                         for x in out_levels)
-        _unverified = [x["level"] for x in out_levels
-                       if not x.get("trustworthy_result")
-                       and not ((x["level"] in _bal_excused or x["level"] in _prof_excused)
-                                and all(_excused_finding(x["level"], v)
-                                        for v in (x.get("validation") or []))
-                                and x.get("converged") and not x.get("coupled_evidence")
-                                and _reviewed)]
-        if _unverified:
-            # A DEFECTIVE FIELD AND A CAVEAT OR REVIEW GAP ARE TWO FAULTS, named apart:
-            # the first reason of several levels used to speak for all of them.
-            def _why_of(_x):
-                return (str(_x.get("coupled_evidence") or _x.get("verification")
-                            or "it did not pass the verification gate")).strip()
-            _bad = [x for x in out_levels if x["level"] in _unverified]
-            _field_bad = [x for x in _bad if x.get("coupled_evidence") or _level_fault_is_field(_why_of(x))]
-            for _grp in (_field_bad, [x for x in _bad if x not in _field_bad]):
-                if not _grp:
-                    continue
-                _lv = ", ".join(str(x["level"]) for x in _grp)
-                _ladder_faults.append(
-                    (f"level {_lv} is not verified: " if len(_grp) == 1
-                     else f"levels {_lv} are not verified; level {_grp[0]['level']}: ") + _why_of(_grp[0]))
-        if len(out_levels) > 1:
-            try:
-                from .result_audit import ndof_ladder_findings as _ndof
-                for _f in _ndof(Path(history_dir)):
-                    _ladder_faults.append(_at_sentence(str(_f.get("finding", "")), 600))
-            except Exception:                                # noqa: BLE001
-                pass
-        # TWO FAULTS NO EXCHANGE CHECK CAN SEE. Measured on a coupled run: a
-        # Dirichlet side solved none of its interior (its mask was built by looping
-        # over a BitArray and held one bit), exported the imported trace over a zero interior, converged
-        # in ten iterations with every exchange check passing -- and this verdict
-        # read VERIFIED LADDER, trustworthy_result: true, because nothing here
-        # looked at either side's own field. A side that never solved its interior,
-        # and a side whose field does not satisfy its own equation, now sink the
-        # ladder by name.
+        # THE LADDER'S VERDICT IS THE CATALOGUE'S. Whether the coupled result is verified is decided by
+        # core.consistency over the checks core.catalogue_inputs reads from the sides' own files -- each
+        # side's dumps and config.json, and each level's coupling result -- by the same rule every tool and
+        # the result audit use, a single-code result being its n = 1 case: solve, convergence, weak form and
+        # boundary for every field of every side, the coupling iteration at every level, the interface
+        # conditions on the computed fields, and an approving review of the setup. The procedural stops above
+        # say what to run next; no rule of this tool's own decides the label.
+        from core import catalogue_inputs as _CI
+        from core import consistency as _CC
         _part_dirs = []
         for _sp in specs:
             _wd = _sp.get("work_dir") if isinstance(_sp, dict) else None
             if _wd and _sp.get("name") != "__monolithic__":
                 _pd = Path(str(_wd))
                 _part_dirs.append(_pd if _pd.is_absolute() else Path(history_dir) / _pd)
+        _lvl_res = {}
+        for _x in out_levels:
+            try:
+                _lvl_res[int(_x["level"])] = {"converged": bool(_x.get("converged")),
+                                             "residual": _x.get("residual"),
+                                             "error": str(_x.get("error") or "")}
+            except (TypeError, ValueError, KeyError):
+                continue
+        # EACH SIDE'S RUN LOGS ARE THE CONSOLES THIS CALL KEPT OF ITS LEVELS: the run-log check reads them for the code
+        # the side is declared for (core.consistency.run_log, n = 2 as n = 1; result_audit.run_log_facts)
+        _logs2: list | None = []
         try:
-            from .result_audit import unsolved_field_findings as _unsolved
-            # THE LADDER ANSWERS FOR ITS PARTICIPANTS: a probe folder beside them holds
-            # no dump of this sequence and must not sink it (scan=False).
-            for _f in _unsolved(Path(history_dir), dirs=_part_dirs, since=_cut or _ladder_t0, scan=False):
-                _ladder_faults.append(_at_sentence(str(_f.get("finding", "")), 500))
+            from .result_audit import run_log_facts as _rlf
+            for _sp in specs:
+                if not isinstance(_sp, dict) or not _sp.get("work_dir") or _sp.get("name") == "__monolithic__":
+                    continue
+                _pd = Path(str(_sp["work_dir"]))
+                _pd = _pd if _pd.is_absolute() else Path(history_dir) / _pd
+                _logs2.append(_rlf([_pd / f"participant_output_level{_x['level']}.log" for _x in out_levels
+                                    if isinstance(_x, dict) and "level" in _x], _pd, str(_sp.get("name") or "")))
         except Exception:                                    # noqa: BLE001
-            pass
+            _logs2 = None
         try:
-            from .result_audit import own_field_flux_findings as _own_flux
-            for _f in _own_flux(Path(history_dir), dirs=_part_dirs, since=_cut or _ladder_t0, scan=False):
-                if not _f.get("informational"):          # an abstention note is no fault
-                    _ladder_faults.append(_at_sentence(str(_f.get("finding", "")), 700))
-        except Exception:                                    # noqa: BLE001
-            pass
-        try:
-            from .result_audit import flux_sign_3d_findings as _sign3d
-            for _f in _sign3d(Path(history_dir), dirs=_part_dirs, since=_cut or _ladder_t0, scan=False):
-                _ladder_faults.append(_at_sentence(str(_f.get("finding", "")), 700))
-        except Exception:                                    # noqa: BLE001
-            pass
-        try:
-            from .result_audit import nonfinite_field_findings as _nonfinite
-            for _f in _nonfinite(Path(history_dir), dirs=_part_dirs, since=_cut or _ladder_t0, scan=False):
-                _ladder_faults.append(_at_sentence(str(_f.get("finding", "")), 500))
-        except Exception:                                    # noqa: BLE001
-            pass
-        try:
-            from .result_audit import exports_not_the_field_findings as _not_field
-            for _f in _not_field(Path(history_dir), dirs=_part_dirs, since=_cut or _ladder_t0, scan=False):
-                _ladder_faults.append(_at_sentence(str(_f.get("finding", "")), 700))
-        except Exception:                                    # noqa: BLE001
-            pass
-        for _t in _eq:
-            if "DOES NOT SATISFY" in str(_t):
-                _ladder_faults.append(_at_sentence(str(_t), 600))
-        # THE FIELD'S OWN BOUNDARY, TOO. Measured: a ladder whose side B left both
-        # interface corners free read VERIFIED LADDER while every level led with the
-        # free-corner finding, and another buried a located outer-boundary finding
-        # under "this level's numbers passed".
-        try:
-            from .result_audit import free_interface_end_findings as _free_ends
-            for _f in _free_ends(Path(history_dir), dirs=_part_dirs):
-                if not _f.get("informational") and int(_f.get("priority", 99)) <= 10:
-                    _ladder_faults.append(_at_sentence(str(_f.get("finding", "")), 600))
-        except Exception:                                    # noqa: BLE001
-            pass
-        try:
-            from .result_audit import outer_boundary_findings as _outer
-            for _f in _outer(Path(history_dir)):
-                if not _f.get("informational"):
-                    _ladder_faults.append(_at_sentence(str(_f.get("finding", "")), 600))
-        except Exception:                                    # noqa: BLE001
-            pass
-        # WHAT IS WRONG WITH A FIELD LEADS; the review record and a level's caveat follow.
+            _cat = _CI.coupled_result(Path(history_dir), _part_dirs, level_results=_lvl_res,
+                                      since=_cut or _ladder_t0, review_on_record=bool(_reviewed),
+                                      history=(history_dir, history_pattern), run_logs=_logs2)
+        except Exception as _exc:                            # noqa: BLE001
+            _cat = {"levels": [], "checks": [], "fields": [], "verified": False, "notes": [],
+                    "why_not": [f"the checks could not be read from the sides' files "
+                                f"({type(_exc).__name__}: {str(_exc)[:200]})"]}
+        _checks = list(_cat["checks"])
+        # THE MONOLITHIC COMPARISON OVER THE LEVELS: two computed answers to one problem converge to one solution, so
+        # their difference falls at least at the field's formal order minus TAU_P (core.consistency.peer_comparison)
+        if _mono_by:
+            try:
+                _sides_ = _CI.read_sides(Path(history_dir), _part_dirs, since=_cut or _ladder_t0)
+                _lv_ = sorted({kk for v in _mono_by.values() for kk in v})
+                for _pn, _vals in sorted(_mono_by.items()):
+                    _sd = next((x for x in _sides_ if x.name.endswith(_pn) or x.name == _pn), None)
+                    _f = next(iter(_CI.CF.fields_of(_sd.dumps[max(_sd.dumps)][0])), None) if (_sd and _sd.dumps) \
+                        else None
+                    _rate = _CI._orders(_sd, _f) if _f else None
+                    _hs = [(_sd.h.get(kk) if _sd else None) for kk in _lv_]
+                    _checks.append(_CC.peer_comparison(
+                        f"monolithic comparison, participant {_pn}", [_vals.get(kk) for kk in _lv_], _rate,
+                        h=_hs if all(x for x in _hs) else None))
+            except Exception as _exc:                        # noqa: BLE001
+                _checks.append(_CC.Check("interface", "monolithic comparison", _CC.NOT_CHECKABLE,
+                                         f"could not be judged over the levels ({type(_exc).__name__})"))
+
+        def _said(_c) -> str:
+            return (f"the {_c.name.replace('_', '-')} check of {_c.subject}: {_c.reason}"
+                    + (f". {_c.numbers['remedy']}" if _c.numbers.get("remedy") else ""))
+        _failed = [_c for _c in _checks if _c.status == _CC.FAIL]
+        _cannot = [_c for _c in _checks if _c.status == _CC.NOT_CHECKABLE]
+        _review_txt = ("no critic review of this coupling setup is on record (" + _review_note + "); one "
+                       "submit_critic_review for this setup covers every level of the ladder")
+        # WHAT IS WRONG WITH A FIELD LEADS; the review record follows (the order the next step reads)
+        _ladder_faults = [_said(_c) for _c in _failed] + ([] if _reviewed else [_review_txt])
+
         def _record_fault(_t: str) -> bool:
-            return (_t.startswith("no critic review") or "Global residual is NOT representative" in _t
-                    or "the per-block iteration caveat does not shrink" in _t
-                    or (("is not verified:" in _t or "are not verified;" in _t)
-                        and ("critic review" in _t or "caveat" in _t) and not _level_fault_is_field(_t)))
-        _ladder_faults = ([_t for _t in _ladder_faults if not _record_fault(_t)]
-                          + [_t for _t in _ladder_faults if _record_fault(_t)])
-        # VERIFIED MEANS EACH SIDE'S OWN EQUATION WAS CHECKED AND HOLDS, not only
-        # that the two sides agree with each other. The equation findings are
-        # keyed by the side's folder name; a participant with none is unchecked.
-        _eq_by_side: dict = {}
-        for _f in _all_eq:
-            _sq = str(_f.get("sequence", ""))
-            if " check side " in _sq:
-                _eq_by_side.setdefault(_sq.split(" check side ", 1)[1], []).append(str(_f.get("finding", "")))
-        _unchecked = []
-        for _pd in _part_dirs:
-            _texts = _eq_by_side.get(_pd.name) or []
-            # "SOLVER FIELD SATISFIES ... FILES DO NOT" is a verdict on the delivered
-            # files, not on this ladder's field: the field is what the ladder answers for
-            if not _texts or not all(("SATISFIES" in _t and "DOES NOT SATISFY" not in _t)
-                                     for _t in _texts):
-                _unchecked.append((_pd.name, next((_t for _t in _texts if "SATISFIES" not in _t),
-                                                  _texts[0] if _texts else "")))
-        _covers = (
-            " The critic review this verdict rests on is a review of the SETUP, and "
-            "couple_levels resolves it once for the whole call because every level "
-            "is that same setup at a different mesh: one review covers the ladder, "
-            "not one review per mesh.")
-        if _bal_notes:
-            _covers += " " + " ".join(_bal_notes)
-        if _tautology:
-            _covers += (
-                " CONSERVATION WAS NOT JUDGED FROM THE EXPORTS: on this pair the two "
-                "exported fluxes are exact opposites by construction (a Neumann side's "
-                "consistent recovery returns the flux it was given), so their balance "
-                "is no evidence either way. It is judged on the flux each side recovers "
-                "from its OWN field at the task's interface points -- the per-level "
-                "interface deliverables -- by audit_results, channel by channel and "
-                "level by level; a channel whose jump does not shrink like the others "
-                "is a wrong sign, scaling or missing term in that exchange.")
-        if _ladder_faults:
-            _trust = False
-            _verif = ("THIS LADDER IS NOT VERIFIED. " + " ".join(_ladder_faults)
-                      + " A mesh sequence answers for the sequence: a level that "
-                      "transmitted nothing, or a mesh that did not refine, makes "
-                      "the ladder worthless however good the other levels are."
-                      + _covers)
-        elif all_ok and _unchecked:
-            _trust = False
-            _first_side, _why = _unchecked[0]
-            _verif = ("CONVERGED LADDER, NOT VERIFIED: every level converged, exchanged "
-                      "data and refined, but the check of each side's field against its "
-                      "own equation has not passed on " + ", ".join(n for n, _ in _unchecked)
-                      + ". " + (f"{_first_side}: {_at_sentence(_why, 500)} " if _why else
-                                f"{_first_side}: no equation finding was produced for that "
-                                "folder. ")
-                      + "Two sides that agree with each other are not two sides that each "
-                      "solve their own problem: a side that never solved its interior "
-                      "converges just as cleanly (measured). "
-                      # A SIDE NO KEY CAN STATE (a bent or several-material side, see
-                      # result_audit._one_box_one_k_cannot_state) is not sent after keys.
-                      + ("No key in a config.json makes that check run on such a side; the "
-                         "checks that read both sides still stand."
-                         if "no key in" in str(_why) and "changes that" in str(_why) else
-                         "Once the check can run -- "
-                         "the side's config.json states its box, coefficient and source, and "
-                         "its field_level<k>.csv dumps are on disk -- audit_results(work_dir) "
-                         "judges the dumps this ladder wrote; no new coupling run is needed.")
-                      + _covers)
-        elif all_ok:
-            _trust = True
-            _verif = ("VERIFIED LADDER -- every requested level passed openPASO's "
-                      "verification gate, each level's exchange carried data, the mesh "
-                      "refined between levels, and each side's field satisfies its own "
-                      "equation -- the equation, source, coefficients and boundary data that "
-                      "side's config and script STATE; nothing here compares them with your "
-                      "problem statement, so a constant transcribed wrongly verifies as cleanly "
-                      "as a right one. Check them against the task term by term. This is "
-                      "verification, not validation: confirm physical validity yourself." + _covers)
-        else:
-            _trust = False
+            return _t == _review_txt
+        # the catalogue's per-level interface statistics, for each level's line (_compact_ladder_level)
+        _lv_order = list(_cat.get("levels") or [])
+        for _c in _checks:
+            if _c.name != "interface" or not isinstance(_c.numbers.get("values"), list):
+                continue
+            _vals = _c.numbers["values"]
+            if len(_vals) != len(_lv_order):
+                continue
+            for _k, _v in zip(_lv_order, _vals):
+                for _x in out_levels:
+                    if str(_x.get("level")) == str(_k):
+                        _x.setdefault("interface_statistics", {})[_c.subject] = _v
+        _scope_first = not _LADDER_SCOPE_STATE.get("served")
+        _covers = _LADDER_REVIEW_COVERS if _scope_first else _LADDER_REVIEW_COVERS_SHORT
+        _trust = bool(_cat["verified"])
+        if _trust:
+            # (a stated regularity said with the label, as for one participant: the catalogue result's label_note)
+            _verif = ("VERIFIED LADDER" + (f" {_cat['label_note']}" if _cat.get("label_note") else "")
+                      + " -- every requested level passed openPASO's checks: the "
+                      "coupling iteration stopped at its tolerance at each level and the mesh refined between levels; "
+                      "each side's field is finite, its change between levels falls at every refinement at an "
+                      "observed order of at least its formal order less tau_p (0.4), it satisfies its own equation "
+                      "and holds its boundary data; and the two sides' fields satisfy the transmission conditions, "
+                      "each side reporting its own field's trace and flux -- the equation, source, coefficients "
+                      "and boundary data that side's config and script STATE"
+                      + (_LADDER_STATED_ONLY if _scope_first else _LADDER_STATED_ONLY_SHORT) + _covers)
+        elif not all_ok:
             # THE REASON, NOT A GUESS AT ONE. Measured: a ladder that ran 3 of 3 levels
             # was told "it did not run every requested level".
             if len(out_levels) < len(lv):
@@ -9683,47 +11598,157 @@ def register_consolidated_tools(mcp: FastMCP):
                 _why_not = (f"level(s) {', '.join(_badl)} produced no coupled result" if _badl
                             else "not every level passed its own checks")
             _verif = ("THIS LADDER IS NOT VERIFIED: " + _why_not
-                      + ", so there is no complete mesh sequence to answer for." + _covers)
-        out = {"all_levels_converged": all_ok, "levels_run": len(out_levels),
+                      + ", so there is no complete mesh sequence to answer for."
+                      + "".join(" " + _at_sentence(_said(_c), 320) for _c in _failed
+                                if _c.name != "coupling")
+                      + " " + _LABEL_NEEDS + _covers)
+        elif _failed or (not _reviewed and not _cannot):
+            # THE FIRST FAULT WHOLE, EACH FURTHER ONE BY ITS FIRST SENTENCES (its numbers are there)
+            _verif = ("THIS LADDER IS NOT VERIFIED. " + str(_ladder_faults[0])
+                      + "".join(" " + _at_sentence(str(_t), 320) for _t in _ladder_faults[1:])
+                      + " A mesh sequence answers for the sequence: a level that "
+                      "transmitted nothing, or a mesh that did not refine, makes "
+                      "the ladder worthless however good the other levels are. "
+                      + _LABEL_NEEDS + _covers)
+        elif _cannot:
+            _eq_only = all(_c.name == "weak_form" for _c in _cannot)
+            _sides_unk = sorted({_c.subject.split(",")[0].replace("side ", "", 1) for _c in _cannot})
+            _first = _cannot[0]
+            _why = str(_first.reason)
+            _verif = ("THE COUPLING STOPPED AT ITS TOLERANCE ON EVERY LEVEL, NOT VERIFIED: every level exchanged data "
+                      "and refined, "
+                      + ("but the check of each side's field against its own equation has not passed on "
+                         + ", ".join(_sides_unk) + ". " if _eq_only else
+                         "but checks could not run on " + ", ".join(_sides_unk) + ": ")
+                      + f"{_first.subject}: {_at_sentence(_first.reason, 500)} "
+                      + ("Two sides that agree with each other are not two sides that each "
+                         "solve their own problem: a side that never solved its interior "
+                         "converges just as cleanly (measured). " if _eq_only else "")
+                      # A SIDE NO KEY CAN STATE (a bent or several-material side, see
+                      # result_audit._one_box_one_k_cannot_state) is not sent after keys.
+                      + (("No key in a config.json makes that check run on such a side; the "
+                          "checks that read both sides still stand."
+                          if "no key in" in str(_why) and "changes that" in str(_why) else
+                          "Once the check can run -- the side's config.json states its box, coefficient and "
+                          "source, and its field_level<k>.csv dumps are on disk -- audit_results(work_dir) "
+                          "judges the dumps this ladder wrote; no new coupling run is needed.")
+                         if _eq_only else
+                         "A check that cannot run confirms nothing, so the label waits for it.")
+                      + ("" if _reviewed else " " + _review_txt + ".")
+                      + " " + _LABEL_NEEDS + _covers)
+        else:
+            _verif = ("THIS LADDER IS NOT VERIFIED: "
+                      + (_at_sentence(str(_cat["why_not"][0]), 500) if _cat["why_not"] else
+                         "not every check passed").rstrip(" .")
+                      + ". " + _LABEL_NEEDS + _covers)
+        # the catalogue's outcomes, one line per check that did not pass (every check is in "checks")
+        _cat_lines = [f"{_c.status}: {_said(_c)}" for _c in _failed + _cannot]
+        _changed = _changed_problem_lead(_part_dirs, Path(history_dir))   # a problem file not as supplied leads it
+        if _changed:
+            _verif = _changed + "\n" + _verif
+        # the consoles this call kept, one per side and level (the one participant's reply names its own the same way)
+        _kept_of = {f"side {_pd.name}, level {_x['level']}'s console (participant_output_level{_x['level']}.log)":
+                    _pd / f"participant_output_level{_x['level']}.log"
+                    for _pd in _part_dirs for _x in out_levels if isinstance(_x, dict) and "level" in _x}
+        out = {"participants": len(specs), "all_levels_converged": all_ok, "levels_run": len(out_levels),
                "levels_requested": len(lv), "history_dir": history_dir,
                "trustworthy_result": _trust, "verification": _verif,
                "critic_review": {"reviewed": bool(_reviewed), "note": _review_note,
                                  "self_reported_flag": bool(critic_approved)},
-               "levels": out_levels, "next_step": nxt}
+               "levels": out_levels, **_kept_consoles_key(_kept_of), "next_step": nxt}
+        # EVERY CHECK OF THE CATALOGUE, COUNTED, and each that did not pass: the one structure of a one-participant
+        # reply too (_checks_reply)
+        out.update(_checks_reply(_checks, _failed + _cannot))
         # A LADDER FAULT COMES BEFORE THE DELIVERABLES, as an equation that is not
         # satisfied does. Measured: a ladder that named a side never solved inside its
         # subdomain still told the run to write every deliverable from that side.
-        if _ladder_faults and all_ok:
-            _lead_fault = str(_ladder_faults[0])
-            out["next_step"] = (_at_sentence(_lead_fault, 400)
-                                + ("" if _record_fault(_lead_fault) else
-                                   " Fix that before the deliverables: files written from "
-                                   "this ladder carry it.") + " " + str(nxt))
-        if _eq_gaps:
-            out["equation_check_not_run"] = _eq_gaps
+        # THE MEASURED COST OF A RERUN: each level's own solver time, as couple() measured it.
+        _secs = [(x["level"], float(x["solver_seconds"])) for x in out_levels
+                 if isinstance(x.get("solver_seconds"), (int, float))]
+        out.update(_solver_time_keys(out_levels))
+        # ONE NEXT ACTION WHILE A FAULT IS OPEN: the brief of the worker that fixes it, and no
+        # deliverable recipe beside it (see _fix_brief).
+        _sides = [(_sp.get("name"), _sp.get("work_dir"), _sp.get("command")) for _sp in specs
+                  if isinstance(_sp, dict) and _sp.get("name")]
+        _open = [t for t in _ladder_faults if not _record_fault(t)]
+        _stop_lv = (out_levels[-1] if _stopped else _same[0] if _same else _kept[0] if _kept
+                    else _null[0] if _null else None)
+        _open_txt = None
+        if _stop_lv is not None:
+            _err = str(_stop_lv.get("error") or "")
+            if _stop_lv.get("driver_fault"):
+                _open_txt = _err
+            elif _stop_lv.get("coupled_evidence"):
+                _open_txt = str(_stop_lv["coupled_evidence"])
+            elif _same or _kept:
+                _open_txt = " ".join(_parts)
+            else:
+                _open_txt = (f"LEVEL {_stop_lv.get('level')} DID NOT CONVERGE: " + (_err or " ".join(_parts)))
+        elif _open:
+            _open_txt = str(_open[0])
+        # THE BRIEF NAMES WHAT THE VERDICT LEADS WITH. Measured: a ladder's verdict led with side B's
+        # field unsolved inside its subdomain while its next step handed side A's stop to a worker; the
+        # parent read the two and gave up. Where the verdict states a defect of a field of another side
+        # first, the brief is for that one.
+        if _ladder_faults:
+            _open_txt = _brief_defect(_open_txt, _verif, str(_ladder_faults[0]),
+                                      _record_fault(str(_ladder_faults[0])), _sides)
+        if _open_txt:
+            _flv = (_stop_lv or {}).get("level") or (out_levels[0].get("level") if out_levels else None)
+            out["next_step"] = _fix_brief(_open_txt, _sides, _flv, sum(v for _k, v in _secs) if _secs else None)
+        elif _ladder_faults and all_ok:
+            out["next_step"] = _at_sentence(str(_ladder_faults[0]), 400) + " " + str(nxt)
+        out["equation_check"] = []                  # the same keys for one code and several (F2), filled below
+        out["equation_check_not_run"] = list(_eq_gaps)
         # THE DATA THE CONFIGS STATE, CHECKED FOR WHAT A SMOOTH SOLUTION NEEDS, LEADS IT. Measured:
         # a source constant transcribed 10x too small converged cleanly at order 2 on both
         # sides and was handed in; two compatibility conditions at the held corners and the
         # interface ends flag every such result set on record and no correct one.
         try:
             from .result_audit import data_compatibility_findings as _compat
-            _cf = [_at_sentence(str(_f.get("finding", "")), 700) for _f in _compat(Path(history_dir))]
+            _cfa = list(_compat(Path(history_dir)))
         except Exception:                                    # noqa: BLE001
-            _cf = []
+            _cfa = []
+        # a finding leads; a note that the advisory could not judge a side (NOT CHECKED) joins the checks not run
+        _cf = [_at_sentence(str(_f.get("finding", "")), 700) for _f in _cfa if not _f.get("informational")]
+        _cn = [_at_sentence(str(_f.get("finding", "")), 400) for _f in _cfa if _f.get("informational")]
+        if _cn:
+            out["equation_check_not_run"] = list(out.get("equation_check_not_run") or []) + _cn
         if _cf:
             _eq = _cf + list(_eq)
         if _eq:
             out["equation_check"] = _eq
-            if any("DOES NOT SATISFY" in t for t in _eq):
-                out["next_step"] = (
+            if any("DOES NOT SATISFY" in t for t in _eq) and not _open_txt:
+                out["next_step"] = _fix_brief(
                     "; ".join(t for t in _eq if "DOES NOT SATISFY" in t)
-                    + " Fix that before the deliverables: a field converging to "
-                      "the wrong function passes every convergence study you can "
-                      "run on it. " + str(nxt))
+                    + " A field converging to the wrong function passes every convergence study you "
+                      "can run on it.", _sides, out_levels[0].get("level") if out_levels else None,
+                    sum(v for _k, v in _secs) if _secs else None)
+            # each side's verdict keeps its scope sentences the first time a session hears them
+            if not _scope_first:
+                _short = []
+                for _t in out["equation_check"]:
+                    for _sent in _EQ_SCOPE_SENTENCES:
+                        _t = str(_t).replace(_sent, "")
+                    _short.append(_t)
+                out["equation_check"] = _short
+        # ONE LINE PER LEVEL, ITS FIRST FINDING AND ITS FILES (see _LADDER_SCOPE_STATE); the
+        # files are named relative to history_dir where they lie under it.
+        out["levels"] = [_compact_ladder_level(_x, specs, Path(history_dir)) for _x in out_levels]
+        if _coverage_txt:
+            out["coverage"] = (_coverage_txt if _scope_first else
+                               "COVERAGE: as said in this session's first ladder reply -- the review binds the "
+                               "files the participant spec names; a responding export, the surface a side applied "
+                               "its condition on and agreement with an un-split solve are not established here.")
+        else:
+            out["coverage"] = _COVERAGE_ALL
+        out["files_note"] = _LADDER_FILES_NOTE + " Paths are relative to history_dir unless absolute."
+        out["interface_point_sets"] = _interface_point_sets(_sides, out.get("next_step", ""))  # the same keys (F2)
+        _LADDER_SCOPE_STATE["served"] = True
         return json.dumps(out, indent=2)
 
     async def write_participant_contract(solver: str, path: str, variant: str = "",
-                                         overwrite: bool = False) -> str:
+                                         overwrite: bool = False, restore_library: bool = False) -> str:
         """Write the served participant CONTRACT for `solver` to `path`, solve elided.
 
         The file is byte-for-byte the text `knowledge(topic='coupling', solver=...,
@@ -9732,6 +11757,9 @@ def register_consolidated_tools(mcp: FastMCP):
         SOLVE elided where the banner sits. It is not a runnable program; fill the
         marked hole(s) yourself. {VARIANTS} The knowledge door takes the same words.
         Refuses to overwrite an existing file unless overwrite=True.
+        A file of yours named like a module of openPASO's participant library beside
+        `path` stops it; restore_library=True moves that file aside, kept, and writes
+        the library's copy.
         """
         from .coupling_knowledge import (participant_companions, participant_contract_text,
                                          resolve_participant)
@@ -9743,6 +11771,63 @@ def register_consolidated_tools(mcp: FastMCP):
         err = err or _cerr
         if err:
             return json.dumps({"written": False, "error": err})
+        # THE REFERENCE TEXTS BESIDE IT (4C: its two deck skeletons), decision D4: code is delivered as files, so
+        # what a reply used to print reaches the side's folder whole. They hold no hole and are never filled: one
+        # is written where it is missing, kept where it is this text, and moved aside (never lost) and written
+        # where another text holds its name -- on every call that hands this contract over.
+        from .coupling_knowledge import participant_references as _prefs
+        _refs = _prefs(solver, variant or "")
+
+        def _put_references(folder: Path) -> tuple:
+            """(also_written entries, note) for the reference texts beside the contract in `folder`."""
+            import hashlib as _hlr
+            import time as _tr
+            entries, names, note = [], [], ""
+            for _nm, _tx in _refs:
+                _rp = folder / _nm
+                try:
+                    if not (_rp.is_file() and _rp.read_text(errors="replace") == _tx):
+                        if _rp.exists():
+                            _keep = _rp.with_name(f"{_rp.stem}.replaced-{_tr.strftime('%H%M%S')}{_rp.suffix}")
+                            _n = 2
+                            while _keep.exists():
+                                _keep = _rp.with_name(f"{_rp.stem}.replaced-{_tr.strftime('%H%M%S')}-{_n}"
+                                                      f"{_rp.suffix}")
+                                _n += 1
+                            _rp.rename(_keep)
+                            note += f" Your {_nm} held another text and was moved aside to {_keep.name}."
+                        folder.mkdir(parents=True, exist_ok=True)
+                        _rp.write_text(_tx)
+                except OSError as exc:
+                    note += f" {_nm} could not be written beside it ({type(exc).__name__}: {exc})."
+                    continue
+                names.append(_nm)
+                entries.append({"path": str(_rp), "chars": len(_tx),
+                                "sha256": _hlr.sha256(_tx.encode()).hexdigest()})
+            if names:
+                note = (f" Beside it are {' and '.join(names)}: this code's deck skeletons, reference text (every "
+                        f"number a placeholder, no hole); the deck_grammar below says what each holds." + note)
+            return entries, note
+
+        # THE PARTICIPANT LIBRARY BESIDE IT (development round 1, 14-15 Nov 2026: a served participant run standalone,
+        # as its brief says, stopped on "No module named 'openpaso_interface'" in 67 of 80 coupled runs, the library
+        # being on the path of the processes couple starts only): every module of the participant library, written
+        # into the contract's folder where missing or not the server's bytes, the folder recorded with this contract
+        # (contract_integrity.put_library) -- on every call that hands this contract over, and on the call that
+        # finds another file at its path, so that this call is the one that writes the library again.
+        def _put_library(folder: Path) -> tuple:
+            """([], note) for the participant library beside the contract in `folder`: the reply lists none of its
+            files (decision (iii), 7 Oct 2026: the writer's reply names no deck module), and says only what was moved
+            aside or could not be written."""
+            try:
+                from .contract_integrity import put_library as _pl
+                _w, _m, _f = _pl(folder, _key, _suffix.lstrip("_"), target, restore=bool(restore_library))
+            except Exception as exc:                           # noqa: BLE001
+                return [], f" The participant library could not be written beside it ({type(exc).__name__}: {exc})."
+            note = "".join(f" Your {_a} was not openPASO's participant library as served and was moved aside to "
+                           f"{_b}." for _a, _b in _m)
+            note += "".join(f" {_n} could not be written beside it ({_why})." for _n, _why in _f)
+            return [], note
         # WHICH CONTRACT THIS IS, SAID. Measured: two runs took the default Kratos
         # contract -- its Dirichlet side -- for their Neumann side, because the
         # reply said only "written"; one re-typed the Neumann text by hand after it.
@@ -9753,6 +11838,15 @@ def register_consolidated_tools(mcp: FastMCP):
         # contract is named participant_fsi_<role>_<code>.py, and its stem's second word is 'fsi'.
         from .coupling_knowledge import _participant_key_suffix, participant_variants
         _key, _suffix = _participant_key_suffix(solver, variant or "")
+        # THIS REPLY SERVES THE CODE'S CONTRACT, ITS MAP AND ITS FACTS: it is a lookup of that code, on
+        # record as one. Since the setup call writes the contracts, a worker may never call knowledge for
+        # its code, and the write check that asks "was this code's contract ever fetched?" reads the
+        # journal's lookups only.
+        try:
+            _get_journal().record("knowledge_lookup", "write_participant_contract", solver=_key,
+                                  physics=variant or "", notes="topic=coupling contract")
+        except Exception:                                      # noqa: BLE001
+            pass
         _others = [_w for _w in participant_variants().get(_key, []) if _w and f"_{_w}" != _suffix]
         if _suffix:
             _others.insert(0, "the base one (variant='')")
@@ -9806,9 +11900,108 @@ def register_consolidated_tools(mcp: FastMCP):
                 f"solver='{solver}', path='{target.parent / 'participant_<x>.py'}'{_var})"
                 + (f". Its program {companions[0][0]} and CMakeLists.txt are written beside it by that same "
                    f"call" if companions else "") + ".")})
+        # A FILE OF THE SIDE'S OWN UNDER A LIBRARY MODULE'S NAME STOPS THE WRITER (the review of b9b37cfc, item 4, 15 Nov
+        # 2026: the writer moved such a file aside and wrote the library's copy, so an agent's file was replaced without
+        # its word). Nothing is written then, the contract neither; the one call that restores the library's copy is
+        # this call with restore_library=True, which moves the file aside, kept, and writes the library
+        # (contract_integrity.library_conflicts, put_library).
+        if not restore_library:
+            try:
+                from .contract_integrity import library_conflicts as _lc
+                _clash = _lc(target.parent)
+            except Exception:                                  # noqa: BLE001 -- never block on our own fault
+                _clash = []
+            if _clash:
+                _var = f", variant='{variant}'" if variant else ""
+                return json.dumps({"written": False, "path": str(target), "nothing_written": True,
+                                   "library": [{"file": _a, "is": _b} for _a, _b in _clash],
+                                   "error": (
+                    "; ".join(f"{_a} beside {target.name} ({target.parent}): {_b}" for _a, _b in _clash)
+                    + ". Those names are openPASO's participant library, which the contract imports from its own "
+                      "folder, and this call replaces no file of yours: nothing was written. The one call that "
+                      f"restores the library's copy: write_participant_contract(solver='{solver}', path='{target}'"
+                      f"{_var}, restore_library=True) -- it moves each of those aside (kept as "
+                      "<name>.replaced-<time>) and writes the library's module in its place.")})
+        # A SIDE THIS SESSION PREPARED FOR ANOTHER CODE: the reply that serves this contract opens with the sentence of
+        # fact (_prepared_for: the side prepared in the folder written into, else every side of the session)
+        try:
+            _note = _prepared_for(_key, folder=target.parent)
+        except Exception:                                      # noqa: BLE001
+            _note = ""
+        _lead = {"prepared_for": _note} if _note else {}
         if target.exists() and not overwrite:
+            # A FILE THAT ALREADY IS THIS CONTRACT IS NOT AN ERROR: the setup call wrote it, and the
+            # worker's own call is how that worker gets the hole map, the facts and the traps.
+            try:
+                _same = target.read_text() == text
+            except OSError:
+                _same = False
+            if _same:
+                try:
+                    from .contract_integrity import record_written as _rw
+                    _rw(target, _key, _suffix.lstrip("_"))
+                except Exception:                              # noqa: BLE001
+                    pass
+                _ref_done, _ref_note = _put_references(target.parent)
+                _lib_done, _lib_note = _put_library(target.parent)
+                _ref_done, _ref_note = _ref_done + _lib_done, _ref_note + _lib_note
+                return json.dumps({
+                    **_lead, "written": False, "already_this_contract": True, "path": str(target),
+                    **({"also_written": _ref_done} if _ref_done else {}),
+                    "note": (_which + "The file is already this served contract, unfilled: nothing was "
+                             "rewritten. Fill its holes in place; the map below says where each is and "
+                             "what it must leave set." + _ref_note),
+                    **_worker_pack(_key, _suffix.lstrip("_"), text, companions)})
+            # A FILE THAT STILL CARRIES THIS CONTRACT WITH ITS HOLES (PARTLY) FILLED is not an error
+            # either: a second setup call, or a worker spawned again for the same side, gets the map of
+            # the file as it stands, and nothing is rewritten (measured: the bare "file exists" sent a
+            # second setup call to a refusal naming an argument it does not have). Every served
+            # statement must still be there: a file of another variant of the same code carries at
+            # most 88% of them (measured across the served variants), a filled one all of them.
+            try:
+                from .contract_integrity import judge_text as _jt, locate_hole as _lh, record_written as _rw
+                _cur = target.read_text(errors="replace")
+                _v = _jt(_cur, text)
+            except Exception:                                  # noqa: BLE001
+                _cur, _v = "", None
+            if _v and _v.get("judged") and _v.get("ok") and _v.get("coverage", 0) >= 0.95:
+                _rw(target, _key, _suffix.lstrip("_"))
+                _pack = _worker_pack(_key, _suffix.lstrip("_"), text, companions)
+                for _h in _pack.get("holes") or []:
+                    _a, _b = _lh(_cur, text, _h["hole"])
+                    if _a is not None:
+                        _h["lines"] = f"{_a + 1}-{_b + 1}"
+                _prog = _pack.get("program_holes") or {}
+                _ccp = target.parent / str(_prog.get("file", ""))
+                _cc_text = dict(companions).get(str(_prog.get("file", "")), "")
+                if _prog and _ccp.is_file() and _cc_text:
+                    _cc_cur = _ccp.read_text(errors="replace")
+                    for _h in _prog.get("holes") or []:
+                        _a, _b = _lh(_cc_cur, _cc_text, _h["hole"], True)
+                        if _a is not None:
+                            _h["lines"] = f"{_a + 1}-{_b + 1}"
+                _ref_done, _ref_note = _put_references(target.parent)
+                _lib_done, _lib_note = _put_library(target.parent)
+                _ref_done, _ref_note = _ref_done + _lib_done, _ref_note + _lib_note
+                return json.dumps({
+                    **_lead, "written": False, "already_this_contract": True, "holes_filled_in_place": True,
+                    "path": str(target),
+                    **({"also_written": _ref_done} if _ref_done else {}),
+                    "note": (_which + "The file is already this served contract, its holes filled in place as "
+                             "they stand: nothing was rewritten. The map below gives each hole's lines in "
+                             "the file as it is now; fill_hole replaces one hole's body." + _ref_note),
+                    **_pack})
+            _kept = (f" (it keeps {_v['coverage']:.0%} of this contract's served statements; a file written "
+                     f"from it keeps all of them, holes filled or not)" if _v and _v.get("judged") else "")
+            _lib_done, _lib_note = _put_library(target.parent)
             return json.dumps({"written": False, "path": str(target),
-                               "error": "the file exists; pass overwrite=True to replace it"})
+                               "error": (f"the file exists and is not this contract as served{_kept}; "
+                                         f"pass overwrite=True to move it aside and write the contract fresh. The "
+                                         f"participant library beside it is openPASO's as served (written again "
+                                         f"where a file was missing"
+                                         + (", and where another file held its name, that file moved aside first"
+                                            if restore_library else "")
+                                         + "); the file itself was not changed" + _lib_note)})
         _beside = [(target.parent / _nm, _tx) for _nm, _tx in companions]
         # THE WRITTEN BUILD FINDS THE TREE DISCOVER NAMES. Measured: a cell's first build found the
         # system deal.II 9.1.1, because the served HINTS were ${DEAL_II_DIR} $ENV{DEAL_II_DIR} and it
@@ -9903,6 +12096,12 @@ def register_consolidated_tools(mcp: FastMCP):
                 f"{type(exc).__name__}: {exc}. Nothing was written: what this call had written is "
                 f"removed and every file it had moved aside is back in its place.")})
         import hashlib as _hl
+        # WHAT WAS WRITTEN WHERE, so the coupling tools judge this file against this contract.
+        try:
+            from .contract_integrity import record_written as _rw
+            _rw(target, _key, _suffix.lstrip("_"))
+        except Exception:                                      # noqa: BLE001
+            pass
         # COUNTED FROM THE MARKERS THEMSELVES. It counted "does not serve the
         # solve itself", a phrase the names list carries once however many solve
         # regions were cut, so a contract with three elided regions said "2".
@@ -9957,12 +12156,16 @@ def register_consolidated_tools(mcp: FastMCP):
                       + (f"On this install: {_tree}." if _tree else
                          "discover(query='list') names the tree when deal.II is installed.")
                       + " A compile that reads /usr/include/deal.II is not building against that tree.")
+        _ref_done, _ref_note = _put_references(target.parent)
+        _lib_done, _lib_note = _put_library(target.parent)
+        _ref_done = _ref_done + _lib_done
+        _also += _ref_note + _lib_note
         return json.dumps({
-            "written": True, "path": str(target), "chars": len(text),
+            **_lead, "written": True, "path": str(target), "chars": len(text),
             "sha256": _hl.sha256(text.encode()).hexdigest(),
             **({"also_written": [{"path": str(_bp), "chars": len(_tx),
                                   "sha256": _hl.sha256(_tx.encode()).hexdigest()}
-                                 for _bp, _tx in _beside]} if _beside else {}),
+                                 for _bp, _tx in _beside] + _ref_done} if _beside or _ref_done else {}),
             "note": (_which + f"The served contract with the solve elided, not a program: "
                      f"{edit_blocks + solve_holes} marked region(s) are yours to fill "
                      f"({edit_blocks} EDIT THIS BLOCK, and {solve_holes} elided solve "
@@ -9975,10 +12178,15 @@ def register_consolidated_tools(mcp: FastMCP):
                         "and the recovery it carries are")
                      + " the same ones the knowledge reply serves."
                      + ("" if _beside or not _src_path.name.startswith("participant_dealii") else
-                        " Its flux recovery is YOUR program's, the consistent one: the residual of "
-                        "the system it assembled with no boundary condition applied, divided by "
-                        "the nodal interface weight.")
-                     + _also + replaced)})
+                        " Its flux recovery starts in YOUR program: -r_i of the system it assembled "
+                        "with no boundary condition applied, the functional int q phi_i ds at each "
+                        "interface node, which the wrapper turns into the density.")
+                     + _also + replaced
+                     + " The map below gives each hole's lines in the file as written, its contract in "
+                       "words and the names it must leave set; then this code's measured facts and "
+                       "traps -- read those rather than the whole file. fill_hole(path=<this file>, "
+                       "hole=k, code=<your code>) puts your code in hole k and changes nothing else."),
+            **_worker_pack(_key, _suffix.lstrip("_"), text, companions)})
 
     # THE VARIANTS ARE THE RESOLVER'S, read when the tool is registered. The docstring listed
     # 'neumann' among the variants of every solver; three FEniCSx workers of one round asked
@@ -9993,16 +12201,427 @@ def register_consolidated_tools(mcp: FastMCP):
     mcp.tool()(write_participant_contract)
 
     @mcp.tool()
+    async def prepare_coupling(sides: list | str) -> str:
+        """ONE CALL PREPARES THE SIDES IT IS GIVEN, ONE OR SEVERAL -- call it first.
+
+        sides: a list, one object per side, e.g.
+            [{"name": "A", "solver": "<code>", "role": "dirichlet", "work_dir": "side_A",
+              "physics": "<'' or the physics word: thermoelastic, elasticity, transient, 3d, fsi_fluid, fsi_solid>"},
+             {"name": "B", "solver": "<code>", "role": "neumann", "work_dir": "side_B", "physics": ...}]
+          work_dir is absolute, or relative to your working directory; it is created.
+
+        For each side it writes the served participant CONTRACT for that code, role and physics, where one
+        is served for it, to <work_dir>/participant_<name>.py (the same file write_participant_contract writes), and a
+        <work_dir>/config.json naming every key that contract reads, each value a <...>
+        placeholder: until the placeholders are replaced by the task's data the script stops at its
+        config read, so nothing runs on a default. Where your working directory holds the side's
+        problem file, problem_<name>.json, it is copied beside that config.json, which states its
+        every key unchanged first; the placeholders are then only your own declarations. Values that
+        are not task data are filled in (the level, the side's role and partner, a 4C binary, the
+        model a code solves: "kinematics" for FEBio's solid elements). It returns, per side, its brief:
+        the side's task, for the context that writes its script. A coupled side's brief goes verbatim
+        to spawn_subagent(role='worker', task=...), its last block the side's data copied from your
+        task; the brief of the one side of a problem without a coupling is yours. It also returns the
+        participants list for couple_levels / couple. It writes no physics: the mesh, the form, the
+        material, the source and the solve stay the side's, in the contract's holes. The sides are the
+        session's (its problem files, with the sides you name). A side without a partner gets no
+        role, no partner and no interface keys, and its hand-in list; where no served contract solves
+        its problem, its config.json is written in your working directory and its script comes from
+        the code's template (prepare_simulation). A side that is prepared already keeps its
+        config.json, and the reply says where it is.
+        """
+        import os as _os
+        from .coupling_knowledge import _ALIAS_CANON, participant_contract_text, participant_variants
+        specs, _bad = _plain_arg(sides, "sides", list, _PREPARE_CALL, ())
+        if _bad:
+            return json.dumps({"prepared": False, "error": _bad})
+        if not isinstance(specs, list) or not specs or not all(isinstance(x, dict) for x in specs):
+            return json.dumps({"prepared": False, "error": f"sides must list one side or several: {_PREPARE_CALL}"})
+        names = [str(x.get("name") or "").strip() for x in specs]
+        if not all(names) or len(set(names)) != len(names):
+            return json.dumps({"prepared": False, "error": "every side needs its own name (A, B, ...)"})
+        _cell = _os.environ.get("OPENPASO_CELL_WORKDIR")
+        # THE NUMBER OF SIDES IS THE SESSION'S, NEVER THE LENGTH OF THIS CALL'S LIST (_session_declares): its problem
+        # files, with the sides this call names beside them. A SIDE WITHOUT A PARTNER IS THE n = 1 CASE OF THE SAME
+        # STEP (decision D1, 7 Nov 2026): that code's served contract and its config.json, with no interface, no
+        # partner and no role (openpaso_interface.interface_declared). WHO WRITES A SIDE'S SCRIPT, and every text of
+        # this reply that depends on it, is the authoring rule's with those sides put in (result_audit.authoring)
+        from .result_audit import authoring as _authoring
+        _declared, _coupled = _session_declares(_cell, names)
+        _words = _authoring(_declared, _coupled)
+        _alone = not _coupled
+        out_sides, participants, problems = [], [], []
+        _switched: dict = {}                 # side -> the sentence of a side prepared before for another code
+
+        def _one_code_side(name: str, solver: str, why: str, asked: Path) -> None:
+            """Enter a side no served contract solves (one side, no partner): its brief from the code's template
+            (_template_brief), and its preparation (_prepare_side: config.json, the hand-in list) where the side is
+            prepared already, else in the working directory, where its problem file lies and prepare_simulation
+            prepares it too (`asked`, the folder the call names, where no working directory is declared)."""
+            root = _side_home(name, _cell)[0] if _cell else asked
+            interp = _side_interpreter(solver)
+            prep = _prepare_side(name, solver, root, _cell, alone=True)
+            out_sides.append({"name": name, "word": "", "from_template": True,
+                              "contract": f"{solver} (no served contract solves its problem: its template)",
+                              "contract_note": why,
+                              "path": str(root / f"participant_{name}.py"),
+                              "config": str(prep["config"]) if prep["config"] else None,
+                              "problem_file": prep["problem_note"],
+                              "keys": prep["keys"], "holes": 0,
+                              "brief": _template_brief(name, solver, why, interp, root, _words, prep["config"],
+                                                       _cell),
+                              "hand_in": prep["hand_in"]})
+            participants.append({"name": name, "command": [interp or "<the interpreter>", f"participant_{name}.py"],
+                                 "work_dir": str(root)})
+
+        for spec, name in zip(specs, names):
+            solver = str(spec.get("solver") or "").strip()
+            # the code as the task names it ('4C', 'FEniCSx') is the code's key here, as at the writer
+            solver = _ALIAS_CANON.get(solver.lower(), solver)
+            role = str(spec.get("role") or "").strip().lower()
+            physics = str(spec.get("physics") or "").strip()
+            if _alone:
+                role = ""                                  # no partner, no interface: no role
+            elif role not in ("dirichlet", "neumann"):
+                problems.append(f"side {name}: role must be 'dirichlet' or 'neumann' -- the role your task gives it")
+                continue
+            # a fluid-structure word first: 'fsi_solid' also reads as a vector (elastic) word
+            if _is_fsi_physics(physics):
+                word = physics.strip().lower() if physics.strip().lower() in ("fsi_fluid", "fsi_solid") else "fsi"
+            else:
+                word = _variant_for(physics)
+            try:
+                _have = participant_variants().get(solver.strip().lower(), [""])
+            except Exception:                                  # noqa: BLE001
+                _have = [""]
+            wd = Path(str(spec.get("work_dir") or f"side_{name}"))
+            if not wd.is_absolute():
+                if not _cell:
+                    problems.append(f"side {name}: work_dir must be ABSOLUTE -- this server was not told your "
+                                    f"working directory")
+                    continue
+                wd = Path(_cell) / wd
+            path = wd / f"participant_{name}.py"
+            # A SIDE THIS SESSION PREPARED BEFORE FOR ANOTHER CODE: the sentence of fact its reply opens with, where the
+            # side's brief is served (_prepared_for, before this call records anything)
+            try:
+                _switched[name] = _prepared_for(solver, sides=[name], folder=wd, replaces=True)
+            except Exception:                                  # noqa: BLE001
+                _switched[name] = ""
+            # THE VARIANT FOLLOWS THE SIDE'S PROBLEM FILE (development round 1, 14-15 Nov 2026: "tsi_thermal" for a side
+            # whose problem file states the thermoelastic equation silently gave the scalar contract). Declared, never
+            # inferred: where the side's problem_<name>.json is supplied (read here, nothing written yet), its equation,
+            # dimension and time interval choose the contract, and a physics word naming another one is refused; where
+            # none is supplied, the word stands as before (_variant_by_problem)
+            word, _why, _eq_note = _variant_by_problem(solver, physics, word,
+                                                       _side_problem(name, wd, _cell, copy=False)[0], name,
+                                                       alone=_alone)
+            if _why:
+                # A REFUSAL NAMES THE ROUTE THAT REMAINS (F-KR, development round 4, 20 Nov 2026): a problem of one side
+                # whose problem no served contract solves was refused with "nothing was written for this side", and
+                # four runs read it, with the template list of discover, as the code's verdict and solved the problem
+                # with another code. The contracts serve the interface of a coupled side; a problem of one side (one
+                # side named here, the session's problem files naming no other) is prepared by prepare_simulation
+                if _why.endswith("so nothing was written for this side") and _alone:
+                    # ... AND THE SIDE GETS ITS BRIEF ALL THE SAME (one procedure for any number of sides: the review
+                    # against Christian's comments, 22 Nov 2026). The sentence that followed here, "prepare_simulation
+                    # (...) prepares <code>'s hand-in for it" with the solve left to the reader, gave the main agent the
+                    # script the served procedure says is a worker's. The side's brief is the same step from the
+                    # code's template (_template_brief)
+                    _one_code_side(name, solver, _why[:-len(", so nothing was written for this side")], wd)
+                    continue
+                problems.append(f"side {name}: {_why}")
+                continue
+            if not word and role == "neumann" and "neumann" in _have:
+                word = "neumann"
+            # THE SIDE'S FOLDER IS WHERE IT IS PREPARED ALREADY (_side_home): one config.json for a side in a session,
+            # whichever door prepared it first; else the folder this call names. Nothing is created before the
+            # contract is written (the writer makes the folder), so a side whose contract is refused leaves no file
+            # (until then a 4C side whose problem is in time left a lone copy of its problem file in its folder)
+            _asked = wd
+            wd = _side_home(name, _cell, wd)[0]
+            path = wd / f"participant_{name}.py"
+            w = json.loads(await write_participant_contract(solver, str(path), variant=word))
+            # A SECOND SETUP CALL REPLACES AN UNFILLED CONTRACT OF ANOTHER VARIANT. Measured: after a wrong
+            # physics word, the second call was refused with "pass overwrite=True", an argument this call
+            # does not have, and the parent gave up. A file that is a served contract with no hole filled
+            # holds no work: it is replaced (the writer moves it aside, never losing it) and so is its
+            # config.json of placeholders. A file with code in it is never replaced here.
+            _replaced = ""
+            if (not (w.get("written") or w.get("already_this_contract"))
+                    and "is not this contract as served" in str(w.get("error") or "")):
+                _was = _unfilled_served_contract(path)
+                if _was:
+                    w = json.loads(await write_participant_contract(solver, str(path), variant=word,
+                                                                    overwrite=True))
+                    if w.get("written"):
+                        _kept = re.findall(r"aside to (\S+) first", str(w.get("note") or ""))
+                        _replaced = (f"{path.name} held the unfilled {_was} contract and was replaced; that file is "
+                                     f"kept as " + (", ".join(_kept) if _kept else "a .replaced- copy beside it"))
+                        try:
+                            if _config_still_placeholders(wd / "config.json"):
+                                (wd / "config.json").unlink()      # its keys were the other contract's
+                        except OSError:
+                            pass
+                else:
+                    _v = f", variant='{word}'" if word else ""
+                    w = dict(w, error=(
+                        f"{path} is not this contract as served, nor an unfilled served contract, so this call "
+                        f"does not replace it. write_participant_contract(solver='{solver}', path='{path}'{_v}, "
+                        f"overwrite=True) replaces it -- the filled file is moved aside, never lost -- and "
+                        f"prepare_coupling then writes this side's brief"))
+            if not (w.get("written") or w.get("already_this_contract")):
+                # the writer's own refusal of a one-side problem (no contract of that variant for the code): the same
+                # brief from the code's template, where nothing was written
+                _no = re.match(r"\s*#?\s*(No [^\n]*? participant for solver=\S+)", str(w.get("error") or ""))
+                if _alone and not path.exists() and _no:
+                    _one_code_side(name, solver, _no.group(1), _asked)
+                    continue
+                problems.append(f"side {name}: {w.get('error') or w}")
+                continue
+            # the variant the writer resolved ('fsi' on a code with one structure contract is 'fsi_solid'),
+            # so the label, the brief's writer call and the config keys name the contract that was written
+            try:
+                from .coupling_knowledge import _participant_key_suffix
+                word = _participant_key_suffix(solver, word)[1].lstrip("_")
+            except Exception:                                  # noqa: BLE001
+                pass
+            text, _err = participant_contract_text(solver, word)
+            partner = next((n for n in _declared if n != name), "")
+            # THE ONE PREPARATION (_prepare_side): the side's config.json, its problem file beside it and its hand-in
+            # list -- for a side without a partner the call prepare_simulation makes for a session of one problem
+            prep = _prepare_side(name, solver, wd, _cell, alone=_alone, text=text or "", word=word, role=role,
+                                 partner=partner, replaced=_replaced)
+            keys, cfg_path = prep["keys"], prep["config"]
+            interp = _side_interpreter(solver)
+            try:
+                from .contract_integrity import edit_values_to_set as _evs
+                _vals = _evs(text) if text else []
+            except Exception:                                  # noqa: BLE001
+                _vals = []
+            brief = _worker_brief(name, solver, word, role, path, cfg_path, keys, interp,
+                                  w.get("also_written") or [], _vals, words=_words,
+                                  problem_file=(f"problem_{name}.json" if prep["problem"] and prep["written"] else ""),
+                                  contract_note=_eq_note, root=_cell or None,
+                                  # the brief states nothing the list states where one reader reads both: the list
+                                  # follows the brief outside its two lines, which alone cross to a worker
+                                  listed=bool(prep["hand_in"]) and not _words["worker"](name))
+            out_sides.append({"name": name, "word": word,
+                              "contract": f"{solver}" + (f" '{word}'" if word else " (base)"),
+                              **({"contract_note": _eq_note} if _eq_note else {}),
+                              "path": str(path), "config": str(cfg_path) if cfg_path else None,
+                              # where the side was prepared before this call in another folder than the call names
+                              **({"prepared_in": f"side {name} is prepared in {wd}, where its config.json already "
+                                                 f"is: its contract is written beside it, and {_asked} is not used"}
+                                 if wd != _asked else {}),
+                              "problem_file": prep["problem_note"],
+                              # (item 1 of the side's hand-in list says what became of config.json)
+                              **({} if prep["hand_in"] else
+                                 {"config_note": prep["note"] or "this contract reads no config.json: its data go "
+                                                                 "in its EDIT THIS BLOCK"}),
+                              "keys": keys, "holes": len(w.get("holes") or []), "brief": brief,
+                              "hand_in": prep["hand_in"],
+                              **({"replaced": _replaced} if _replaced else {})})
+            _facts_again_under(wd)                     # this side's worker gets the facts on its first fill
+            participants.append({"name": name, "command": [interp or "<the interpreter>", path.name],
+                                 "work_dir": str(wd),
+                                 # (a side without a partner imports from none: the key is the coupling's)
+                                 **({} if _alone else {"imports_from": [n for n in _declared if n != name]})})
+        try:
+            from .contract_integrity import record_prepared as _rp
+            _rp([(x["path"], x["contract"].split()[0], x["word"]) for x in out_sides if not x.get("from_template")])
+        except Exception:                                      # noqa: BLE001
+            pass
+        for x in out_sides:
+            x.pop("word", None)
+        # the sentence of each side whose brief is served and that this session prepared before for another code
+        _lead = " ".join(_switched[x["name"]] for x in out_sides if _switched.get(x["name"]))
+        if problems:
+            # THE PREPARED SIDES' BRIEFS COME BACK ANYWAY: a side that is ready is not held back by the
+            # other one (measured: a refused second side left the parent with no brief at all).
+            return _briefs_first(out_sides, {"prepared": False, "error": "; ".join(problems),
+                                             "prepared_sides": [x["name"] for x in out_sides],
+                                             "sides": out_sides}, _words, lead=_lead)
+        # THE COUPLING'S RULES GO WITH A COUPLING: a reply for sides that share no interface carries none of them (the
+        # handshake, the Neumann side's imported flux, the interface file, the residual, the iteration: 22,522
+        # characters of a one-side reply until then). What holds for the one side -- config.json for its equation
+        # check, the dumps its solve leaves, its run log -- is its hand-in list (_prepare_side)
+        _rules = {}
+        if _coupled:
+            _rules = {"coupled_rules": _COUPLING_LEAD_B if not _RULES_STATE.get("served") else (
+                "served with this session's first prepare_coupling reply; knowledge(topic='coupling', "
+                "signal='must-read') serves it again")}
+            _RULES_STATE["served"] = True
+        return _briefs_first(out_sides, {
+            "prepared": True, "sides": out_sides, "participants": participants, **_rules,
+            "next": _words["next"]([x["name"] for x in out_sides])}, _words, lead=_lead)
+
+    @mcp.tool()
+    async def fill_hole(path: str, hole: int, code: str) -> str:
+        """Put YOUR code in ONE marked hole of a written participant contract, and change nothing else.
+
+        path: the participant script write_participant_contract (or prepare_coupling) wrote -- or, for
+          deal.II, the program .cc written beside it. Absolute, inside your working directory.
+        hole: the hole's number as the writer's map numbers it (1 = the first hole in the file).
+        code: the hole's own code only, at any indentation: it is re-indented to the hole's.
+
+        Each call replaces that hole's whole body -- a second call on the same hole replaces the
+        first one's code -- and keeps the hole's banner above it. The served lines around it are
+        not touched, and code that carries served lines of the contract is refused: a repair costs
+        the hole's size, not the file's. The reply gives the lines the hole now spans, whether the
+        file still compiles, whether its served blocks are intact, and which holes are still empty.
+        """
+        from .contract_integrity import (contract_of, fill as _fill, judge_text as _judge,
+                                         locate_hole as _locate, _line_kinds, _regions)
+        from .coupling_knowledge import participant_contract_text, participant_variants, served_program
+        from .result_audit import resolve_under_cell
+        import os as _os
+        target = resolve_under_cell(path)
+        if not target.is_absolute():
+            return json.dumps({"filled": False, "error": "pass the ABSOLUTE path of the file"})
+        _cell = _os.environ.get("OPENPASO_CELL_WORKDIR")
+        _root = Path(_cell) if _cell else Path.home()
+        try:
+            target.resolve().relative_to(_root.resolve())
+        except ValueError:
+            return json.dumps({"filled": False, "path": str(target),
+                               "error": f"{target} is outside your working directory {_root}"})
+        if not target.is_file():
+            return json.dumps({"filled": False, "path": str(target), "error": (
+                f"{target} does not exist: write the contract first, write_participant_contract("
+                f"solver=..., path='{target}', variant=...)")})
+        try:
+            hole = int(hole)
+        except (TypeError, ValueError):
+            return json.dumps({"filled": False, "error": f"hole must be a number, got {hole!r}"})
+        text = target.read_text(errors="replace")
+        cc = target.suffix in (".cc", ".cpp")
+        served, label = "", ""
+        key, best = "", None
+        if cc:
+            served, _err = served_program(target.name)
+            label = target.name
+            key = "dealii" if served else ""          # the served programs are deal.II's
+        else:
+            key, word, _how = contract_of(target, text)
+            words = [word] if word is not None else (participant_variants().get(key, [""]) if key else [])
+            best = None
+            for w in words:
+                cand, _err = participant_contract_text(key, w)
+                if not cand:
+                    continue
+                cov = _judge(text, cand, cc)["coverage"]
+                if best is None or cov > best[0]:
+                    best = (cov, cand, w)
+            if best is not None and (word is not None or best[0] >= 0.25):
+                served, label = best[1], f"{key}" + (f" '{best[2]}'" if best[2] else "")
+        if not served:
+            return json.dumps({"filled": False, "path": str(target), "error": (
+                f"{target.name} is not a contract this server serves (no served program of that name)"
+                if cc else
+                f"{target.name} is not read as a served participant contract: write it with "
+                f"write_participant_contract(solver=..., path='{target}', variant=...) and fill its holes "
+                f"with this call")})
+        new, why = _fill(text, served, hole, code, cc)
+        if new is None:
+            return json.dumps({"filled": False, "path": str(target), "hole": hole, "error": (
+                why + (". Restore the contract with write_participant_contract(..., overwrite=True) -- "
+                       "it moves this file aside -- and fill its holes again"
+                       if "not in the file as served" in why else ""))})
+        try:
+            target.write_text(new)
+        except OSError as exc:
+            return json.dumps({"filled": False, "path": str(target),
+                               "error": f"{type(exc).__name__}: {exc}; the file is as it was"})
+        a, b = _locate(new, served, hole, cc)
+        s_lines = served.splitlines()
+        banners = [(x, y) for x, y in _regions(s_lines, _line_kinds(served, cc))]
+        n_banner = banners[hole - 1][1] - banners[hole - 1][0] + 1
+        empty = []
+        for j in range(1, len(banners) + 1):
+            ja, jb = _locate(new, served, j, cc)
+            if ja is None:
+                continue
+            body = [ln for ln in new.splitlines()[ja:jb + 1] if ln.strip()]
+            bl = banners[j - 1][1] - banners[j - 1][0] + 1
+            if len(body) <= bl:
+                empty.append(j)
+        # the hole starts at its banner; a door scaffold's hole is marked at both ends, and the code
+        # sits between the two marks
+        _two_marks = n_banner > 1 and "SOLVE ─ openPASO DOES NOT SERVE THIS" in s_lines[banners[hole - 1][1]]
+        _nl = new.splitlines()
+        _bs = next((i for i in range(a, b + 1) if _nl[i].rstrip() == s_lines[banners[hole - 1][0]].rstrip()), a)
+        _first = _bs + n_banner - (1 if _two_marks else 0)
+        _last = b - 1 if _two_marks else b
+        out = {"filled": True, "path": str(target), "contract": label, "hole": hole,
+               "hole_lines": f"{_bs + 1}-{b + 1}", "your_code_lines": f"{_first + 1}-{_last + 1}",
+               "holes_still_empty": empty}
+        if not cc:
+            try:
+                compile(new, str(target), "exec")
+                out["compiles"] = True
+            except SyntaxError as exc:
+                out["compiles"] = False
+                out["compile_error"] = f"line {exc.lineno}: {exc.msg}"
+        # WHAT THE CODE WILL STOP ON, READ WITHOUT RUNNING IT. Measured on recorded runs: hole code that left a
+        # name the hole must set unset (a NameError) and code that assigned a name a line of the same
+        # function reads earlier (an UnboundLocalError) each cost runs of the worker's own script; and a name the
+        # code reads that nothing binds before the read runs (development round 2: 15 of its 20 NameErrors), named
+        # with the import that binds it where a module the contract imports from has it (the code's interpreter).
+        try:
+            from .contract_integrity import hole_code_findings as _hcf
+            _found = _hcf(new, served, hole, _first + 1, _last + 1, cc,
+                          resolve=_names_in_modules(_side_interpreter(key or ""), str(target.parent)),
+                          importable=_imports_raise(_side_interpreter(key or ""), str(target.parent)))
+        except Exception:                                      # noqa: BLE001
+            _found = []
+        # VALUES IN A HIERARCHICAL COEFFICIENT VECTOR (development round 3: 7 of the 8 NGSolve sides that ran wrote their
+        # Q2 source's point values into a GridFunction's vector without from_values, and solved another problem): on an
+        # NGSolve side of a declared degree above 1 (config.json beside the file), a write of values into a
+        # GridFunction's vector that no from_values on it follows in the hole is named (the write check reads the same)
+        if key == "ngsolve" and not cc:
+            try:
+                from participant_lib.openpaso_interface import declared_degree as _dd
+                from .contract_integrity import coefficient_statement as _cst, coefficient_write_findings as _cwf
+                _cp = target.parent / "config.json"
+                _deg = _dd(json.loads(_cp.read_text()))[0] if _cp.is_file() else None
+                _found += _cwf(new, [(_first + 1, _last + 1)], _deg, _cst(served))
+            except Exception:                                  # noqa: BLE001
+                pass
+        if _found:
+            out["findings"] = _found
+        verdict = _judge(new, served, cc)
+        out["served_blocks"] = ("intact" if verdict["ok"] else
+                                f"NOT INTACT -- {verdict['finding']['why']} in {verdict['finding']['block'][:100]!r}: "
+                                f"the coupling tools will refuse this file until that block is restored")
+        # THE CODE'S FACTS COME WITH THE FIRST FILL OF EACH FILE. Measured: workers briefed by their
+        # parent rather than by the setup call never called the writer, so the facts that decide a
+        # hole's code reached 1 of 17 of them, and they failed a median of 6 runs of their own hole
+        # code; the same workers made 161 fill_hole calls. Once per file and session: it costs no step.
+        _fk = str(target.resolve())
+        if key and _fk not in _FILL_FACTS_SERVED and _DECIDING_FACTS.get(key):
+            try:
+                _w = (best[2] if (not cc and best is not None) else "") or ""
+                _fx = _deciding_block(key, "coupled side", fsi=_w.startswith("fsi"), of=_w)
+            except Exception:                                  # noqa: BLE001
+                _fx = ""
+            if _fx:
+                out["facts"] = _fx
+                _FILL_FACTS_SERVED.add(_fk)
+                _FILL_FACTS_SERVED.add(_facts_mark(key, _w))  # served to this session (D13)
+        return json.dumps(out, indent=1)
+
+    @mcp.tool()
     async def couple_precice(participants: str, data: str, exchanges: str,
                              work_dir: str, scheme: str = "serial-explicit",
                              dimensions: int = 2, max_time: float = 10.0,
                              time_window: float = 1.0, timeout: int = 1800,
                              max_iterations: int = 20,
-                             convergence_tol: float = 1e-6,
+                             convergence_tol: float | None = None,
                              relaxation: float = 0.5,
                              mapping: str = "nearest-neighbor",
                              extra_env: str = "",
-                             critic_approved: bool = False) -> str:
+                             critic_approved: bool = False, window: int = 5) -> str:
         """GENERAL preCICE coupling of ARBITRARY codes/paradigms, end-to-end.
 
         Have an independent critic review the setup before coupling; pass
@@ -10026,10 +12645,17 @@ def register_consolidated_tools(mcp: FastMCP):
                        no convergence at all — it cannot establish a coupled fixed
                        point, and the verdict here says so rather than implying one.
             dimensions, max_time, time_window, timeout: coupling controls.
-            max_iterations, convergence_tol, relaxation: implicit-scheme controls
-                       (ignored for explicit). These were previously not forwarded
-                       at all, so every implicit coupling ran on the defaults
-                       whatever the caller asked for.
+            max_iterations, convergence_tol, relaxation, window: implicit-scheme controls
+                       (ignored for explicit). convergence_tol: leave it out: an implicit
+                       scheme iterates to the "coupling_tol" the config.json in work_dir
+                       declares (none declared, and nothing runs; a value passed must be
+                       that number). An implicit scheme is accelerated by
+                       preCICE's IQN-ILS, the Anderson-acceleration family couple()
+                       runs: `relaxation` is its initial relaxation theta, `window`
+                       the past iterations of the time window its least-squares fit
+                       uses (max-used-iterations); no columns are reused from earlier
+                       time windows, and preCICE's own default filter (QR2, limit
+                       1e-2) and preconditioner (residual-sum) are written out.
             mapping:   nearest-neighbor|nearest-projection. Mapped with
                        constraint="consistent", which preserves nodal values and
                        NOT integrals — a flux/force field on a non-matching
@@ -10058,6 +12684,26 @@ def register_consolidated_tools(mcp: FastMCP):
             return json.dumps({"error": f"invalid JSON argument: {e}"})
         if not isinstance(parts, list) or len(parts) < 2:
             return json.dumps({"error": "need a JSON list of >=2 participants"})
+        # THE PARTICIPANT LIBRARY BESIDE A PARTICIPANT IS THE SERVER'S (development round 1, 14-15 Nov 2026), as couple
+        # and couple_levels judge it: a script imports the copy in its own folder first (contract_integrity.
+        # library_findings; the served-contract gate is theirs, a preCICE participant need not carry one)
+        try:
+            from .contract_integrity import library_findings as _libf, refusal as _lib_refusal
+            _lib = _libf([{"name": _p.get("name"), "command": _p.get("command"), "work_dir": work_dir}
+                          for _p in parts if isinstance(_p, dict)])
+        except Exception:                                      # noqa: BLE001 -- never block on our own fault
+            _lib = []
+        if _lib:
+            return json.dumps({"error": _lib_refusal(_lib), "nothing_ran": True,
+                               "restore": [g["restore"] for g in _lib]}, indent=2)
+        # THE TOLERANCE THE SIDES DECLARE (batch 10Q item 27): an implicit scheme iterates to the "coupling_tol" of the
+        # config.json its participants run beside (work_dir), a convergence_tol passed is that number; an explicit
+        # scheme measures no convergence and reads none
+        if "implicit" in str(scheme):
+            convergence_tol, _tol_why = _declared_coupling_tol([("the run", Path(work_dir))], convergence_tol,
+                                                                arg="convergence_tol")
+            if _tol_why:
+                return json.dumps({"error": "NOTHING RAN: " + _tol_why + "."})
         try:
             r = run_precice_coupling(parts, ds, exs, Path(work_dir), scheme=scheme,
                                      dimensions=dimensions, max_time=max_time,
@@ -10065,7 +12711,7 @@ def register_consolidated_tools(mcp: FastMCP):
                                      extra_env=env, max_iterations=max_iterations,
                                      convergence_tol=convergence_tol,
                                      mapping=mapping,
-                                     initial_relaxation=relaxation)
+                                     initial_relaxation=relaxation, window=window)
         except ValueError as e:
             return json.dumps({"error": f"preCICE configuration refused: {e}"})
         except Exception as e:
@@ -10117,6 +12763,8 @@ def register_consolidated_tools(mcp: FastMCP):
         _stamp_verification(
             r, evidence_ok=evidence_ok, critic_approved=critic_approved,
             solver="couple_precice",
+            checked=("every participant exited cleanly, data were exchanged, no implicit window ended "
+                     "unconverged, and no participant log holds a non-finite value"),
             # Every argument that changes what preCICE computes. max_iterations,
             # convergence_tol, relaxation and mapping were absent, so a review of
             # one coupling silently approved the same coupling run to a
@@ -10455,6 +13103,17 @@ def register_consolidated_tools(mcp: FastMCP):
         Returns: knowledge + real test file examples + generated template.
         This eliminates 3 separate tool calls before every simulation.
 
+        In a session that supplies one problem file (problem_<s>.json in your working
+        directory) that states no interface, it also makes that side's preparation, the one
+        prepare_coupling makes:
+        config.json there (every key of the problem file unchanged and first, then your
+        declarations as <...> placeholders), and the reply begins with the side's hand-in
+        list. A side that is prepared already keeps its config.json, and the reply says
+        where it is. In a session that declares coupled sides (several problem files, or one
+        that states an interface) it prepares no side; its reply leads with the coupled
+        must-read, once, while no side is prepared yet (prepare_coupling writes each side's
+        config.json), and is this code's knowledge, test files and template alone after that.
+
         Supports fuzzy matching: e.g. 'magnetostatics' finds 'maxwell',
         'thermal' finds 'heat', and method-qualified requests select distinct
         recipes. Preserve qualifiers from the problem: use phrases such as
@@ -10476,65 +13135,60 @@ def register_consolidated_tools(mcp: FastMCP):
         if not backend:
             return f"Unknown solver: {solver}"
 
-        # A SECOND prepare_simulation WITH A DIFFERENT SOLVER IS A COUPLING.
+        # A SESSION THAT DECLARES COUPLED SIDES GETS THE COUPLED MUST-READ ONCE, AT A CALL MADE WHILE NO SIDE IS PREPARED
+        # YET; ONCE ANY SIDE IS PREPARED, THIS CODE'S PAYLOAD ALONE: prepare_coupling has run then, and its reply reached
+        # the task holder, so the must-read has done its work. Both are read from the session's own
+        # state: the sides and whether they are coupled from its problem files (_session_declares, the one count
+        # prepare_coupling and the ladder read), and whether a side is prepared from its config.json where
+        # _prepare_side writes it (_a_side_prepared); nothing here reads which codes were called. The must-read
+        # addresses the task holder before its first call ("Your FIRST call ... is prepare_coupling", "your NEXT
+        # action is spawn_subagent(role='worker', ...)"); once the sides are prepared this door is a side's author's
+        # (the authoring rule). Measured on recorded coupled runs: the 4 prepare_simulation calls of 31 runs were all
+        # workers', each after prepare_coupling, and 2 of the 3 calls of 30 other runs. Served at the first call of
+        # every session that declares coupled sides, the must-read stood in front of such a worker's payload: side A's
+        # reply after prepare_coupling for both sides was 59,301 characters for a DUNE side coupled with 4C and 65,487
+        # for a deal.II side coupled with NGSolve, against 36,950 and 52,225 for the payload alone. A second
+        # prepare_simulation with a different solver was once taken as the coupling's signature (measured over three
+        # coupled recorded runs: two called prepare_simulation once per prescribed code and never opened a knowledge
+        # door, so the must-read reached them through this door alone).
         #
-        # Measured over three coupled recorded runs: two of the three
-        # called prepare_simulation twice -- once per prescribed
-        # code -- and NEVER opened a knowledge door, so the coupled must-read
-        # (the couple() recipe, the fields-vs-evidence hierarchy, the
-        # measured-not-modelled history rule, the captured-log contract)
-        # never reached them at all. It hung off a door they did not open,
-        # while the door they DID open is the one server.py tells every agent
-        # to call first. Same defect the _UNIVERSAL_BLOCK comment below
-        # records, one layer up.
-        #
-        # Preparing two DIFFERENT backends in one session is the agent's own
-        # signature of a partitioned coupling -- no task knowledge is used.
-        # The must-read is prepended ONCE, on the call that reveals it.
-        _prepared = _PREPARED_SOLVERS.setdefault(id(mcp), set())
+        # THE MUST-READ ARRIVES WHOLE; THE CONTRACTS ARE THE WORKERS'. This call used to push both codes' participant
+        # contracts (60k for 4C + Kratos, deck grammar included) in front of the must-read, 109k in one reply, and
+        # dropped the second code's pitfalls to make room. The reply keeps the must-read whole and says where the contract
+        # comes from: it is a file, written by write_participant_contract, the call each side's brief from
+        # prepare_coupling makes, whose reply maps its holes and carries the code's facts, traps and deck grammar; the
+        # knowledge door names that contract and does not print it
+        _cell_d = os.environ.get("OPENPASO_CELL_WORKDIR")
+        _sides_d, _coupled_d = _session_declares(_cell_d)
         _coupling_head = ""
-        if _prepared and backend.name() not in _prepared \
-                and not _PREPARED_SOLVERS.get((id(mcp), "served")):
-            # THE MUST-READ ARRIVES WHOLE; THE CONTRACTS ARE THE WORKERS'.
-            #
-            # This call used to push BOTH codes' participant contracts (60k
-            # for 4C + Kratos, deck grammar included) in front of the
-            # must-read, 109k in one reply, and dropped the second code's
-            # pitfalls to make room. The coupling door had already settled the
-            # same question the other way, measured 2026-09-11: the parent's
-            # first reply keeps the must-read whole and says where the block
-            # comes from, because under the orchestrator rule the parent never
-            # copies the contract -- its worker's own knowledge(topic=
-            # 'coupling', solver=...) call leads with the complete block, the
-            # deciding facts and the deck grammar (measured 2026-09-23: that
-            # call is 53k with both fences for Kratos). Two doors must not
-            # disagree, and the one that pushed 60k was the one losing
-            # pitfalls. What this call adds is the must-read, once, whole.
+        if (_coupled_d and not _PREPARED_SOLVERS.get((id(mcp), "served"))
+                and not _a_side_prepared(_cell_d, _sides_d)):
             _mr = (_MUST_READ_POINTER if _MUST_READ_STATE["served"]
                    else _COUPLING_MUST_READ)
             _MUST_READ_STATE["served"] = True
-            _codes = sorted(_prepared | {backend.name()})
-            _calls = " and ".join(
-                f"knowledge(topic='coupling', solver='{c}')" for c in _codes)
+            _code = backend.name()
             _coupling_head = (
-                "# YOU HAVE NOW PREPARED TWO DIFFERENT CODES IN THIS SESSION.\n"
-                "# If your task couples them -- two subdomains exchanging "
-                "interface data --\n# the coupled must-read comes first, then "
-                "where each code's participant contract comes from, then this "
-                "code's physics payload.\n# If your task uses one code only, "
-                "skip to the physics payload after the second rule.\n\n"
+                f"# THIS SESSION DECLARES COUPLED SIDES ({', '.join(str(s_) for s_ in _sides_d)}): the coupled "
+                "must-read comes first, then where this code's participant contract comes from, then this code's "
+                "physics payload.\n\n"
                 + _mr
-                + f"\n[THE PARTICIPANT CONTRACTS FOR {' and '.join(_codes)} ARE "
-                  f"NOT REPEATED HERE. {_calls} each lead with that code's "
-                  "complete contract block and its deciding facts (and its deck "
-                  "grammar where the code takes an input deck); add the physics "
-                  "word where the code ships a variant for it. That is the call "
-                  "each WORKER makes for its own code: hand the worker the "
-                  "brief, not this text. If you write the participants "
-                  "yourself, make both calls yourself.]\n"
+                + f"\n[THE PARTICIPANT CONTRACT FOR {_code} IS NOT REPEATED HERE: it is a file. "
+                  f"write_participant_contract(solver='{_code}', path=<the side's participant file>), the call each "
+                  f"side's brief from prepare_coupling makes, writes it, and its reply maps the contract's holes and "
+                  f"carries {_code}'s facts and traps (and its deck grammar where the code takes an input deck). "
+                  f"knowledge(topic='coupling', solver='{_code}') returns {_code}'s facts, which contract it serves for "
+                  "which physics word, the sides it can take, its launch and where the rest of its coupling text is. "
+                  "Hand each worker its brief, not this text.]\n"
                 + "\n" + "-" * 70 + "\n\n")
             _PREPARED_SOLVERS[(id(mcp), "served")] = True
-        _prepared.add(backend.name())
+        # A SESSION OF ONE PROBLEM: the side's preparation (config.json and its problem part) and its hand-in list, at
+        # the top of the reply -- the one preparation prepare_coupling makes for each side it is given
+        # (_one_problem_preparation); a session that declares coupled sides is prepared by prepare_coupling alone, and
+        # this call writes nothing there
+        try:
+            _hand_in_head = "" if _coupled_d else _one_problem_preparation(backend.name())
+        except Exception:                                      # noqa: BLE001
+            _hand_in_head = ""
 
         # Warn up front if the REQUESTED backend is not usable on this install.
         # Otherwise a user follows the returned template and only discovers at
@@ -10581,7 +13235,9 @@ def register_consolidated_tools(mcp: FastMCP):
         # to the LLM client; every Layer F fix landed but never
         # reached the prepare_simulation surface that's meant to
         # teach the agent.
-        k = _strip_pitfalls(backend.get_knowledge(matched_physics))
+        # a module's own record ('_provenance', '_general', ...) is not physics (_module_record)
+        k = ({} if _module_record(matched_physics)
+             else _strip_pitfalls(backend.get_knowledge(matched_physics)))
         if k:
             pitfalls_separate = None
             json_payload = k
@@ -10600,10 +13256,18 @@ def register_consolidated_tools(mcp: FastMCP):
             # Never slice: _fit_json_block drops or thins WHOLE entries so the
             # rendered block always parses, and never removes a load-bearing
             # one. See the helper's header for the sweep that motivated it.
+            # THE NOTE NAMES EACH ENTRY THE BLOCK LEAVES OUT OR SHORTENS, WITH THE ONE CALL THAT SERVES IT WHOLE: the
+            # physics reply, which serves the whole record where the record fits it (_physics_whole_room), else the same
+            # call by the entry's name, which serves one entry whole
+            _whole_there = (len(json.dumps(json_payload, indent=2, default=str)) <= KNOWLEDGE_LIMIT
+                            or len(json.dumps(k, indent=2, default=str))
+                            <= _physics_whole_room(solver, matched_physics))
             payload_text, payload_suffix = _fit_json_block(
                 json_payload, KNOWLEDGE_LIMIT,
                 fetch_hint=(f'knowledge(topic="physics", solver="{solver}", '
-                            f'physics="{matched_physics}")'))
+                            f'physics="{matched_physics}")' if _whole_there else
+                            f'knowledge(topic="physics", solver="{solver}", '
+                            f'physics="{matched_physics}", signal="<section name>")'))
             # The trim note goes OUTSIDE the fence: whatever sits between
             # ```json and ``` must be parseable on its own, because that is
             # what a consumer extracts.
@@ -10660,29 +13324,18 @@ def register_consolidated_tools(mcp: FastMCP):
                 # nothing else served a 2D plane-stress deck for "3d linear
                 # elasticity" while a 3d variant sat unreachable in the catalog.
                 variant, variant_note = _select_template_variant(
-                    physics, list(p.template_variants))
+                    physics, list(p.template_variants), _session_dimension())
                 try:
-                    # A SMALL MESH FOR A DOCUMENTATION TEMPLATE.
-                    #
-                    # The generators default to nx=ny=32, which for an
-                    # inline-mesh code means a 33x33 = 1089-node listing.
-                    # Measured on prepare_simulation("fourc", "heat"): the
-                    # template alone was 39,200 of the reply's 82,949
-                    # characters -- 47% -- and 271 of its 774 lines were
-                    # NODE COORDS. Those lines teach nothing and displace what
-                    # does: over every door an agent can open for a coupled
-                    # task the payload came to 145,321 characters while the
-                    # lines carrying a decisive fact totalled 571, or 0.4%.
-                    # The agent must generate its own mesh anyway -- the
-                    # blind tasks prescribe THREE levels -- so a listing of
-                    # one fixed mesh is the one part of the template that
-                    # cannot be reused.
-                    #
-                    # 3x3 keeps the structure visible (every section, the
-                    # topology, the ordering) at a fraction of the size. The
-                    # note below tells the agent to scale it.
-                    content = backend.generate_input(
-                        matched_physics, variant, {"nx": 3, "ny": 3, "nz": 3})
+                    # NO PROBLEM VALUE IN A TEMPLATE, THE MESH SIZE INCLUDED (decision D7, 7 Nov 2026): a template the
+                    # params do not give a value renders it as a named placeholder (SET_<name> in Python and C++,
+                    # <name> in YAML, XML and decks; backends._placeholders), and the reply names every one, so the
+                    # agent sets each from its problem. (Until 7 Nov 2026 this call passed nx = ny = nz = 3, a served
+                    # mesh size; before that the generators defaulted to 32 cells per direction, and an inline-mesh
+                    # deck's NODE COORDS listing filled 47 % of a reply, measured on prepare_simulation("fourc",
+                    # "heat").)
+                    from backends._placeholders import collect as _collect_missing
+                    with _collect_missing() as _missing:
+                        content = backend.generate_input(matched_physics, variant, {})
                     fmt = backend.input_format().value
                     truncated = len(content) > TEMPLATE_LIMIT
                     body = content[:TEMPLATE_LIMIT]
@@ -10694,7 +13347,7 @@ def register_consolidated_tools(mcp: FastMCP):
                     if any(k in content for k in ("NODE COORDS", "NODE ",
                                                   "COORD ")):
                         mesh_note = (
-                            "\nTHE MESH HERE IS 3x3 AND ILLUSTRATIVE. It shows "
+                            "\nTHE MESH HERE IS ILLUSTRATIVE. It shows "
                             "the sections, the node ordering and the topology "
                             "blocks; it is NOT the mesh your problem wants. A mesh "
                             "study prescribes its own refinement sequence, "
@@ -10702,6 +13355,10 @@ def register_consolidated_tools(mcp: FastMCP):
                             "and emit one deck per level. A hard-coded listing "
                             "is the one part of this template you cannot "
                             "reuse.\n")
+                    if _missing:
+                        note += ("\nTHE TEMPLATE LEAVES THESE PROBLEM VALUES TO YOU (each is a SET_<name> or <name> "
+                                 "placeholder in its text; set each from your problem): "
+                                 + ", ".join(_missing) + "\n")
                     parts.append(f"## Template ({variant}){stub_tag}\n{note}"
                                  f"{mesh_note}```{fmt}\n{body}{suffix}\n```\n")
                 except Exception as exc:
@@ -10776,6 +13433,8 @@ def register_consolidated_tools(mcp: FastMCP):
         _SEP = "\n---\n"
         _NOTE_RESERVE = 700        # the omission note, budgeted before anything yields
         _deciding = _deciding_block(solver, matched_physics)
+        if _deciding:
+            _FILL_FACTS_SERVED.add(_facts_mark(solver, matched_physics))      # served to this session (D13)
         _header = f"# Preparation for {matched_physics} on {solver}\n\n"
         _universal = _UNIVERSAL_BLOCK
 
@@ -10886,7 +13545,14 @@ def register_consolidated_tools(mcp: FastMCP):
                 f"prepare_simulation(solver='{solver}', "
                 f"physics='{matched_physics}') called again serves this code's "
                 f"preparation whole, without the coupled hand-off.\n")
-        _body = _coupling_head + _deciding + _header + _SEP.join(_ordered)
+        # A SIDE PREPARED FOR ANOTHER CODE IS SAID FIRST (_prepared_for: the sides of the session, as this call names
+        # none, and the code of each one's first preparation; nothing where one of them is prepared for this code)
+        try:
+            _switch = _prepared_for(backend.name())
+        except Exception:                                      # noqa: BLE001
+            _switch = ""
+        _body = ((_switch + "\n\n" if _switch else "") + _hand_in_head + _coupling_head + _deciding + _header
+                 + _SEP.join(_ordered))
         return _true_to_its_length(_body + _universal)
 
     # ═══════════════════════════════════════════════════════════
@@ -10898,6 +13564,7 @@ def register_consolidated_tools(mcp: FastMCP):
         source_vtu: str, field_name: str,
         interface_coord: float, interface_axis: int = 0,
         target_format: str = "json", output_path: str = "",
+        target_interface: str = "",
     ) -> str:
         """Extract field values at an interface from a VTU file and format for transfer.
 
@@ -10927,10 +13594,15 @@ def register_consolidated_tools(mcp: FastMCP):
                 - "fenics"      — Python BoundaryCondition snippet (Dirichlet
                                   at this interface), saved as .py
                 - "4c_neumann"  — 4C-format YAML snippet for a Neumann
-                                  boundary condition, saved as .yaml
+                                  boundary condition, saved as .yaml: the
+                                  flux L2-projected onto the 4C side's own
+                                  interface cells (target_interface)
             output_path: Where to save the formatted output. If empty,
                 auto-generated next to the source VTU as
                 'interface_<field_name>.<ext>'.
+            target_interface: For "4c_neumann": a JSON file with the 4C
+                side's interface "coordinates", "cells" (VTK order),
+                "degree" and "cell_dim" -- its exports.json declares them.
 
         Returns:
             A summary string with the interface min/max/mean and the path
@@ -10958,13 +13630,21 @@ def register_consolidated_tools(mcp: FastMCP):
             iface.to_json(out)
         elif target_format == "fenics":
             from core.field_transfer import format_for_fenics
-            code = format_for_fenics(
-                iface, "dirichlet", interface_axis, interface_coord)
+            try:
+                code = format_for_fenics(
+                    iface, "dirichlet", interface_axis, interface_coord)
+            except ValueError as e:
+                return f"Not transferred: {e}"
             out = out.with_suffix(".py")
             out.write_text(code)
         elif target_format == "4c_neumann":
             from core.field_transfer import format_for_4c_neumann
-            yaml_snippet = format_for_4c_neumann(iface)
+            try:
+                yaml_snippet = format_for_4c_neumann(
+                    iface, target=target_interface or None,
+                    interface_axis=interface_axis)
+            except ValueError as e:
+                return f"Not transferred: {e}"
             out = out.with_suffix(".yaml")
             out.write_text(yaml_snippet)
         else:
@@ -11121,6 +13801,34 @@ def register_consolidated_tools(mcp: FastMCP):
             return f"Error: {e}"
 
     # ═══════════════════════════════════════════════════════════
+    # 11b. A 4C DECK FROM YOUR SECTIONS (serialized, checked, nothing added)
+    # ═══════════════════════════════════════════════════════════
+    # Ruled 2026-10-07: openPASO may write the agent's own composed 4C deck,
+    # serialized, plus one provenance line (no box mesh through this tool: its
+    # tables are written only by a participant's own process until ruled otherwise).
+    # The body and its docstring live in tools.fourc_deck_tool.
+    from tools.fourc_deck_tool import DOC as _FOURC_DECK_DOC
+
+    @mcp.tool(description=_FOURC_DECK_DOC)
+    def write_fourc_deck(path: str, sections: str | dict | list, overwrite: bool = False) -> str:
+        from tools.fourc_deck_tool import write_fourc_deck as _write_fourc_deck
+        return _write_fourc_deck(path, sections, overwrite)
+
+    # ═══════════════════════════════════════════════════════════
+    # 11c. A FIELD FILE EVALUATED AT YOUR POINTS (its own cells, nothing else computed)
+    # ═══════════════════════════════════════════════════════════
+    # Ruled 2026-10-07: openPASO may write the field held by a solver output file
+    # the agent names, evaluated with that file's own cells at the agent's points,
+    # at a path the agent names. The body and its docstring live in tools.field_probe.
+    from tools.field_probe import DOC as _PROBE_FIELD_DOC
+
+    @mcp.tool(description=_PROBE_FIELD_DOC)
+    def probe_field(source: str, points: str | list, output: str, columns: str | list,
+                    coords: str | list, overwrite: bool = False) -> str:
+        from tools.field_probe import probe_field as _probe_field
+        return _probe_field(source, points, output, columns, coords, overwrite)
+
+    # ═══════════════════════════════════════════════════════════
     # 12. BACKEND DISCOVERY
     # ═══════════════════════════════════════════════════════════
 
@@ -11216,12 +13924,6 @@ def register_consolidated_tools(mcp: FastMCP):
             _reset_dune_python_cache()
         except Exception:
             pass
-        # Spack lookups are cached per process too, and so are the
-        # availability answers the served host paths rest on.
-        from core import host_paths as _host_paths
-        from core.spack import forget as _forget_spack_lookups
-        _forget_spack_lookups()
-        _host_paths.forget()
 
         results = _discover()
         report = format_discovery(results)
@@ -11257,18 +13959,12 @@ def register_consolidated_tools(mcp: FastMCP):
           plan    — recommended install route for `solver` on this OS,
                     incl. system deps (apt/brew), human notes, and
                     whether the route is verified on this OS. Nothing
-                    executes. Optional `route` (pip|conda|binary|source|
-                    spack) forces an alternative.
+                    executes. Optional `route` (pip|conda|binary|source)
+                    forces an alternative.
           install — execute the planned route. pip/conda run inline
                     (minutes); source builds start in the BACKGROUND
                     (30-120 min) — re-run with action='verify' when
                     done. binary routes return manual instructions.
-                    route='spack' (dealii, sparta, fourc) builds the solver
-                    and its dependencies with Spack in the BACKGROUND
-                    (minutes for SPARTA, over an hour for 4C) from the
-                    recipes openPASO ships; the result names the log. Re-run
-                    with action='verify' when the log's last line is `[+]`
-                    for the package itself.
           verify  — run the smoke test for `solver` and, on success,
                     persist its paths.
 
@@ -11281,7 +13977,7 @@ def register_consolidated_tools(mcp: FastMCP):
         Args:
             action: status | plan | install | verify
             solver: backend name (required for plan/install/verify)
-            route:  optional route kind override (pip|conda|binary|source|spack)
+            route:  optional route kind override (pip|conda|binary|source)
         """
         import json as _json
         from core.backend_setup import (
@@ -11294,8 +13990,8 @@ def register_consolidated_tools(mcp: FastMCP):
             return ("setup_backend: actions plan/install/verify need "
                     "solver=<backend>. Usage: action=status|plan|install"
                     "|verify, solver=fourc|fenics|dealii|ngsolve|skfem"
-                    "|kratos|dune|febio|sparta, route=pip|conda|binary"
-                    "|source|spack (optional).")
+                    "|kratos|dune|febio, route=pip|conda|binary|source "
+                    "(optional).")
         if action == "plan":
             return _json.dumps(plan_setup(solver, prefer=route or None),
                                indent=2, default=str)
@@ -11694,6 +14390,488 @@ def _variant_for(physics: str) -> str:
     return ""
 
 
+# THE PROBLEM EACH VARIANT'S CONTRACT SOLVES, in a problem file's own terms: its "equation", its dimension and whether
+# it states t_end, read as openPASO's checks read them (core.catalogue_inputs: the equation's normal form,
+# declared_dimension, _transient). None for a datum the contract does not fix: the time of the vector and
+# thermoelastic contracts, one per code, is that code's own where it has one (FEBio's deck steps in time; measured: a
+# FEBio elastic side whose problem states t_end is openPASO's own path to that problem), and the fluid-structure
+# contracts take one implicit step from rest. The time interval chooses among the scalar contracts alone, the
+# transient ones. The whole-body thermo-structural contracts (tsi_thermal, tsi_mech) are absent: each solves one field
+# of a field coupling on a whole body, and a side's problem file states that side's whole equation, so they solve no
+# problem file's problem.
+_VARIANT_PROBLEM = {"": ("scalar", 2, False), "neumann": ("scalar", 2, False), "transient": ("scalar", 2, True),
+                    "3d": ("scalar", 3, False), "elastic": ("elasticity", 2, None),
+                    "thermoelastic": ("thermoelastic", 2, None), "fsi_fluid": ("navier_stokes", 2, None),
+                    "fsi_solid": ("elasticity", 2, None)}
+# the variants a problem file selects by itself, the first whose problem agrees with the file's (a fluid-structure side
+# is named by its word: its problem file states its own equation, not that its partner is a fluid or a structure)
+_PROBLEM_VARIANTS = ("", "transient", "3d", "elastic", "thermoelastic")
+# the fluid-structure contracts, chosen by their word alone (their handshake presupposes the partner's field)
+_FSI_VARIANTS = ("fsi_fluid", "fsi_solid")
+# WHAT EACH CONTRACT'S SERVED LINES READ OF A PROBLEM FILE'S DATA, read off the contracts of every code that serves the
+# variant (data/coupling_participants), whose calls pass the same: (the coordinates its problem_data call reads every
+# source in, {the outer datum its outer_data calls read: (components, coordinates)}, {the field whose "initial"
+# problem_data reads: (components, coordinates)}). problem_data reads each source the file states -- source_expr,
+# source_T, and the body force source_u<x, y[, z]> where every component of its dimension is stated -- in x, y[, z] by
+# its dimension, with t only where the contract calls it transient; and "initial" of the field u, in one component, in
+# x, y[, z] (initial_data, on every contract). The outer data are read under the contract's own key, in its components,
+# in x, y[, z], with t only where the call names it (the base contract that takes its walls' temperature as one number,
+# "T_outer", with one code reads no outer data by outer_data). _unread_datum tests a problem file's data against them.
+# What the served lines REQUIRE differs between the codes of one variant, so it is read off each contract file
+# (_contract_needs).
+_XY, _XYT, _XYZ = ("x", "y"), ("x", "y", "t"), ("x", "y", "z")
+_VARIANT_READS = {"": (_XY, {"outer": (1, _XY)}, {"u": (1, _XY)}),
+                  "neumann": (_XY, {"outer": (1, _XY)}, {"u": (1, _XY)}),
+                  "transient": (_XYT, {"outer": (1, _XYT)}, {"u": (1, _XY)}),
+                  "3d": (_XYZ, {"outer": (1, _XYZ)}, {"u": (1, _XYZ)}),
+                  "elastic": (_XY, {"u_outer": (2, _XY)}, {"u": (1, _XY)}),
+                  "thermoelastic": (_XY, {"T_outer": (1, _XY), "u_outer": (2, _XY)}, {"u": (1, _XY)}),
+                  "fsi_fluid": (_XY, {}, {"u": (1, _XY)}),
+                  "fsi_solid": (_XY, {"u_outer": (2, _XY)}, {"u": (1, _XY)})}
+# EVERY DECLARED EQUATION IS COMPARED (the review of b9b37cfc, item 5: a navier_stokes, Stokes or viscoelastic file with
+# physics '' got the scalar contract, and with 'elastic' the elasticity contract, silently). An equation no served
+# contract solves gets a contract by the interface data its side exchanges -- its HANDSHAKE, the served lines' part of
+# the contract -- and the reply says so, naming the equation, the contract served instead and why: its solve, in the
+# contract's holes, is then the side's own. (variants whose handshake it is, the first the one a file chooses without a
+# word; why). An equation with no entry (the biharmonic plate exchanges a deflection and a slope with a moment and a
+# shear force, which no contract carries; an equation openPASO's checks do not know), or whose handshake contract the
+# code or the dimension lacks: nothing is written, and the reply says so.
+_SCALAR_FAMILY = ("", "transient", "3d")
+_HANDSHAKE = {
+    "viscoelastic": (("elastic", "fsi_solid"),
+                     "a viscoelastic solid exchanges its displacement and its traction sigma . n at the interface, as "
+                     "that contract does; its solve is linear elasticity, and the viscoelastic law (in time, where the "
+                     "problem states t_end) is this side's own solve, written in the contract's holes"),
+    "near_incompressible": (("elastic", "fsi_solid"),
+                            "a nearly incompressible solid exchanges its displacement and its traction sigma . n (the "
+                            "pressure in it) at the interface, as that contract does; its solve is linear elasticity "
+                            "in the displacement alone, and the near-incompressible solve with its pressure is this "
+                            "side's own, written in the contract's holes"),
+    "nonlinear_diffusion": (_SCALAR_FAMILY,
+                            "a nonlinear diffusion side exchanges its field and its conormal flux -a(u) grad u . n at "
+                            "the interface, as that contract does; its solve takes a coefficient that does not depend "
+                            "on u, and the nonlinear solve is this side's own, written in the contract's holes"),
+    "stokes": (("fsi_fluid",),
+               "a Stokes fluid on a fluid-structure interface exchanges what that contract exchanges (the structure's "
+               "displacement in, the fluid's traction out); its solve is the Navier-Stokes equations, and the Stokes "
+               "solve (no convection) is this side's own, written in the contract's holes"),
+}
+
+
+# WITH ONE CODE, NO HANDSHAKE CONTRACT WHOSE SERVED SOLVE LOCKS FOR THE PROBLEM (the principle above: a contract is
+# served only where its served lines can solve what the problem states). A handshake contract carries what a side
+# exchanges at its interface; with one code there is none, and the contract is served for its served lines alone. The
+# vector elasticity contracts' served lines solve linear elasticity in the displacement alone, which locks for a nearly
+# incompressible solid (measured with the FEniCSx contract's own solve on a recorded problem, nu = 0.499963, levels
+# h = 1/8, 1/16, 1/32 against the mixed displacement-pressure solve: degree 1 left the displacement 99.8%, 99.1% and
+# 96.4% off it, 25 times too small; degree 2 converged at order 2.02 where the mixed solve converges at 3.24, 8.8%,
+# 2.1% and 0.39% off it). A run served that contract filled its holes around the displacement-only form, and its
+# field converged at order 2.02. {equation: why its handshake contract's served solve does not solve it}
+_ALONE_LOCKS = {
+    "near_incompressible": ("its served lines solve linear elasticity in the displacement alone, which locks for a "
+                            "nearly incompressible solid (measured with the FEniCSx contract's own solve on such a "
+                            "problem, nu = 0.49996: of degree 1 its displacement came out 25 times too small, and of "
+                            "degree 2 it converged at order 2.02 where the mixed displacement-pressure solve converges "
+                            "at 3.24); with one code no participant contract is needed, and the side's script is "
+                            "written from the code's own template for the problem's physics"),
+}
+
+
+def _agrees(solves, said) -> bool:
+    """A contract's problem (_VARIANT_PROBLEM) agrees with a problem file's on every datum both fix (a file that
+    declares no domain fixes no dimension)."""
+    return all(a is None or b is None or a == b for a, b in zip(solves, said))
+
+
+def _problem_states(prob) -> tuple | None:
+    """(equation, dimension or None, transient) a side's problem file states, read as openPASO's checks read them (the
+    equation's normal form; declared_dimension, None where it declares no domain; _transient); None where it states no
+    equation: it then chooses no contract."""
+    if not isinstance(prob, dict):
+        return None
+    from types import SimpleNamespace
+    from core import catalogue_inputs as _CI
+    eq = str(prob.get("equation") or "").strip().lower().replace("-", "_").replace(" ", "_")
+    if not eq:
+        return None
+    side = SimpleNamespace(cfg=prob)
+    return eq, _CI.declared_dimension(side), _CI._transient(side)
+
+
+def _problem_words(said) -> str:
+    """'the <equation> equation in <d>-D, steady' (or 'in time'), of _problem_states or a _VARIANT_PROBLEM entry."""
+    eq, dim, tr = said
+    return (f"the {eq} equation" + (f" in {dim}-D" if dim else "")
+            + ("" if tr is None else ", in time (t_end)" if tr else ", steady"))
+
+
+def _handshake_of(said, have) -> tuple:
+    """(the variants of `have` whose handshake an equation no contract solves takes, with its dimension and time; why),
+    ((), '') where there is none (_HANDSHAKE)."""
+    entry = _HANDSHAKE.get(said[0])
+    if entry is None:
+        return (), ""
+    words, why = entry
+    fit = tuple(w for w in words if w in have and _agrees(_VARIANT_PROBLEM[w][1:], said[1:]))
+    return fit, why
+
+
+# the data the served lines of each code's contract require (_contract_needs), read off its file once
+_NEEDS_READ: dict = {}
+
+
+def _contract_needs(solver: str, variant: str) -> tuple:
+    """THE DATA THE SERVED LINES OF A CODE'S CONTRACT REQUIRE, read off the contract file the writer serves
+    (coupling_knowledge.resolve_participant): (the `need` of its problem_data call, its dimension, whether it takes
+    "regions", the keys of its outer_data calls). Only the calls the file makes on every side count: a call
+    under a condition is made on some sides only and requires nothing of every side. A `need` that is no literal is
+    evaluated with the file's own settings as served (the static structure contract's time step 0 asks for no
+    density). () where the code has no contract of the variant, or its file makes no such call."""
+    key = ((solver or "").strip().lower(), variant)
+    if key in _NEEDS_READ:
+        return _NEEDS_READ[key]
+    import ast as _ast
+    from .coupling_knowledge import resolve_participant
+    try:
+        path = resolve_participant(*key)[0]
+        tree = _ast.parse(Path(path).read_text()) if path else None
+    except (OSError, SyntaxError, ValueError):
+        tree = None
+
+    def _every_side(stmts):
+        """The statements the file runs on every side: its own, and those of a try block (a served stop's)."""
+        for s in stmts:
+            if isinstance(s, (_ast.Try, _ast.With)):
+                yield from _every_side(s.body)
+            elif not isinstance(s, (_ast.If, _ast.For, _ast.While, _ast.FunctionDef, _ast.AsyncFunctionDef,
+                                    _ast.ClassDef, getattr(_ast, "Match", _ast.If))):
+                yield s
+
+    settings, pd, od = {}, None, []
+    for s in (_every_side(tree.body) if tree is not None else ()):
+        if isinstance(s, _ast.Assign) and len(s.targets) == 1 and isinstance(s.targets[0], _ast.Name):
+            try:
+                settings[s.targets[0].id] = _ast.literal_eval(s.value)
+            except ValueError:
+                pass
+        for c in _ast.walk(s):
+            if isinstance(c, _ast.Call):
+                fn = c.func.id if isinstance(c.func, _ast.Name) else getattr(c.func, "attr", None)
+                pd = c if fn == "problem_data" and pd is None else pd
+                od += [c] if fn == "outer_data" else []
+
+    def _kw(call, arg, default):
+        node = next((k.value for k in call.keywords if k.arg == arg), None)
+        if node is None:
+            return default
+        try:
+            return _ast.literal_eval(node)
+        except ValueError:
+            try:
+                return eval(compile(_ast.Expression(node), "<need>", "eval"), {"__builtins__": {}}, dict(settings))
+            except Exception:                                          # noqa: BLE001 -- unknown: it decides nothing
+                return default
+    out = ()
+    if pd is not None or od:
+        out = (tuple(_kw(pd, "need", ())) if pd is not None else (),
+               int(_kw(pd, "dim", 2)) if pd is not None else 2,
+               (_kw(pd, "regions", False) is True) if pd is not None else False,
+               tuple(_kw(c, "key", "outer") for c in od))
+    _NEEDS_READ[key] = out
+    return out
+
+
+def _unread_datum(variant: str, prob, said, needs=(), name: str = "A") -> str:
+    """'' where the served lines of a variant's contract read every datum of the problem file `prob` that they read at
+    all (_VARIANT_READS) and find every datum they require (`needs`: _contract_needs of the code's contract); else what
+    stops them first, in the order they meet it (problem_data's reads, its requirement, then the outer data), as the
+    words after "its served lines":
+      'do not read problem_A.json's "source_ux", which names t where they read x, y' (or '... "initial" of u, which
+        states 2 components where they read 1'): a datum they do not read is one the problem file's own reading reads --
+        in the coordinates of its problem (_problem_states: x, y[, z] by its dimension, x, y, z where it declares no
+        domain, and t where it states t_end), in the components it states (a list's length) -- and the lines' reading,
+        in their coordinates and components, does not: both by the reader the served lines call
+        (participant_lib.openpaso_interface._datum_fn). A datum the file's own reading does not read either stops every
+        contract's lines alike, naming it, and chooses nothing;
+      'need "k", which problem_A.json does not state in any form they read': a datum they require that the file states
+        in none of the forms their reader takes (problem_data's: the box, in 2-D the disk too, and the regions where
+        they take regions; "lam" and "mu", or "E" and "nu"; every component of the body force; "initial" of u, stated
+        in another form or not; each other key, per region too where they take regions; outer_data's key). Only a key
+        of the problem file's format decides (core.catalogue_inputs.is_problem_key): a value config.json is given by
+        the preparation itself, or a declaration of the side, is no datum of the problem."""
+    reads = _VARIANT_READS.get(variant)
+    if reads is None or not isinstance(prob, dict):
+        return ""
+    import ast as _ast
+    from participant_lib.openpaso_interface import _datum_fn
+    from core.catalogue_inputs import is_problem_key
+    sources, outer, initial = reads
+    own = ("x", "y", "z")[:said[1] or 3] + (("t",) if said[2] else ())
+
+    def _pieces(value, per_piece) -> list:
+        """The values of a datum: of outer data stated per piece, each piece's (a null piece is natural: nothing to
+        read)."""
+        return [v for v in value.values() if v is not None] if per_piece and isinstance(value, dict) else [value]
+
+    def _reads(value, n, names, per_piece, stated=False) -> bool:
+        """The datum read in n components (`stated`: a list in as many as it lists), in the coordinates `names`."""
+        try:
+            for v in _pieces(value, per_piece):
+                _datum_fn(v, len(v) if stated and isinstance(v, (list, tuple)) else n, names, "")
+        except ValueError:
+            return False
+        return True
+
+    def _named(v) -> set:
+        """The names the expressions of a datum use."""
+        if isinstance(v, str):
+            try:
+                return {x.id for x in _ast.walk(_ast.parse(v.replace("^", "**"), mode="eval"))
+                        if isinstance(x, _ast.Name)}
+            except SyntaxError:
+                return set()
+        v = list(v.values()) if isinstance(v, dict) else v
+        return set().union(*map(_named, v)) if isinstance(v, (list, tuple)) else set()
+
+    def _unread(label, value, n, names, per_piece) -> str:
+        """'' where the lines read a datum the file states, else why not."""
+        if (value is None or not _reads(value, n, own, per_piece, stated=True)
+                or _reads(value, n, names, per_piece)):
+            return ""
+        gone = [c for c in own if c not in names and c in _named(value)]
+        if gone:
+            why = f"{label}, which names {', '.join(gone)} where they read {', '.join(names)}"
+        else:
+            k = next((len(v) for v in _pieces(value, per_piece) if isinstance(v, (list, tuple)) and len(v) != n), None)
+            why = f"{label}, which states {k} components where they read {n}" if k is not None else label
+        return f"do not read problem_{name}.json's {why}"
+
+    def _lacking(labels) -> str:
+        return f"need {', '.join(labels)}, which problem_{name}.json does not state in any form they read"
+
+    force = [f"source_u{a}" for a in sources if a != "t"]
+    ini = prob.get("initial") if isinstance(prob.get("initial"), dict) else {}
+    # problem_data's reads, in its order: source_expr, "initial", the body force, source_T
+    for label, value, n, names in ([('"source_expr"', prob.get("source_expr"), 1, sources)]
+                                   + [(f'"initial" of {f}', ini.get(f), n, names) for f, (n, names) in initial.items()]
+                                   + ([(f'"{c}"', prob.get(c), 1, sources) for c in force]
+                                      if all(prob.get(c) is not None for c in force) else [])
+                                   + [('"source_T"', prob.get("source_T"), 1, sources)]):
+        stop = _unread(label, value, n, names, False)
+        if stop:
+            return stop
+    # problem_data's requirement: every datum it lacks, at once, as its own stop names them
+    need, dim, takes_regions, outer_need = needs or ((), 2, False, ())
+    axes = ("x", "y", "z")[:dim]
+    regs = prob.get("regions")
+    regs = [r for r in regs if isinstance(r, dict)] if takes_regions and isinstance(regs, list) and regs else None
+
+    def _has(k) -> bool:
+        """The side states the datum, or (where they take regions) every region does."""
+        return prob.get(k) is not None or (regs is not None and k in ("k", "source_expr", "rhoc", "beta")
+                                            and all(r.get(k) is not None for r in regs))
+    lack = []
+    for n_ in need:
+        if n_ == "box":
+            box = [f"{a}{e}" for a in axes for e in "01"]
+            if not (regs is not None or all(prob.get(b) is not None for b in box)
+                    or (dim == 2 and prob.get("center") is not None and prob.get("radius") is not None)):
+                lack.append(", ".join(f'"{b}"' for b in box if prob.get(b) is None)
+                            + " (the domain's box" + ('; or "center" and "radius")' if dim == 2 else ")"))
+        elif n_ == "material":
+            if not any(all(prob.get(c) is not None for c in pair) for pair in (("lam", "mu"), ("E", "nu"))):
+                lack.append('"lam" and "mu" (or "E" and "nu")')
+        elif n_ == "body_force":
+            lack += [f'"source_u{a}"' for a in axes if prob.get(f"source_u{a}") is None]
+        elif n_ == "initial":
+            lack += [f'"initial" of {f}' for f in initial if prob.get("initial") is None
+                     or (isinstance(prob.get("initial"), dict) and prob["initial"].get(f) is None)]
+        elif is_problem_key(n_) and not _has(n_):
+            lack.append(f'"{n_}"')
+    if lack:
+        return _lacking(lack)
+    # the outer data, key by key, in the order the lines read them
+    for key in list(outer) + [k for k in outer_need if k not in outer]:
+        if prob.get(key) is None:
+            if key in outer_need and is_problem_key(key):
+                return _lacking([f'"{key}"'])
+        elif key in outer:
+            stop = _unread(f'"{key}"', prob.get(key), *outer[key], True)
+            if stop:
+                return stop
+    return ""
+
+
+def _variant_by_problem(solver: str, physics: str, asked: str, prob, name: str, alone: bool = False) -> tuple:
+    """(the variant, '', note) or (None, the refusal, ''): THE CONTRACT A SIDE'S PROBLEM FILE CHOOSES. `asked` is the
+    variant the physics word chose (_variant_for, or a fluid-structure word); `prob` the side's supplied problem
+    (_side_problem). Where the problem file states an equation (_problem_states), every equation is compared:
+      a contract that SOLVES it (its problem agrees with the file's, _agrees): without a word the first of
+        _PROBLEM_VARIANTS that does; a fluid-structure contract by its word alone; a word naming one passes;
+      an equation NO CONTRACT SOLVES: the contract whose handshake its side takes (_HANDSHAKE), without a word (never a
+        fluid-structure one) or with the word naming it, and `note` says so in the reply -- the equation, the
+        contract served instead, and why;
+      a word naming a contract of another problem, or another equation, is refused naming the word and the file's
+        equation, with the mending call; so is a file whose problem no served contract of the code solves or
+        exchanges.
+    A CONTRACT IS WRITTEN FOR A SIDE ONLY WHERE ITS SERVED LINES READ THE SIDE'S PROBLEM DATA: a contract of the code
+    whose served lines do not read a datum the file states, or need one it does not state (_unread_datum, with the
+    data they require read off the contract file, _contract_needs), is left out, whether the file's equation derives
+    it or its side would take its handshake, the word's alike; where that leaves none, nothing is written, and the
+    reply names the contract and the datum.
+    Where no problem file is supplied, or it states no equation, the word stands: (asked, '', '')."""
+    said = _problem_states(prob)
+    if said is None:
+        return asked, "", ""
+    from core.catalogue_inputs import _EQUATIONS
+    from .coupling_knowledge import _PARTICIPANT_LABELS, _participant_key_suffix, _request_word, participant_variants
+    try:
+        have = participant_variants().get(solver.strip().lower(), [""])
+    except Exception:                                          # noqa: BLE001
+        have = [""]
+    eq = said[0]
+    p = _norm_physics(physics)
+    # what stops each of the code's contracts on the file's data, '' where its served lines read them all and need no
+    # other
+    unread = {v: (_unread_datum(v, prob, said, _contract_needs(solver, v), name) if v in have else "")
+              for v in _VARIANT_PROBLEM}
+    solving = [v for v in _PROBLEM_VARIANTS if _agrees(_VARIANT_PROBLEM[v], said)]
+    derived = next((v for v in solving if not unread[v]), None)
+    solving_fsi_all = [v for v in _FSI_VARIANTS if _agrees(_VARIANT_PROBLEM[v], said)]
+    solving_fsi = [v for v in solving_fsi_all if not unread[v]]
+    hand_all, hand_why = ((), "") if (solving or solving_fsi_all) else _handshake_of(said, have)
+    hand = tuple(w for w in hand_all if not unread[w])
+    plain_hand = [w for w in hand if w not in _FSI_VARIANTS]
+    # WITH ONE CODE, NO HANDSHAKE CONTRACT WHOSE SERVED SOLVE LOCKS FOR THE PROBLEM (_ALONE_LOCKS): nothing is written,
+    # the reply says why, and the side gets its brief from the code's template (the caller's one-code route)
+    locked = plain_hand[0] if (alone and plain_hand and eq in _ALONE_LOCKS) else None
+    if locked is not None:
+        plain_hand = []
+    # WITH ONE CODE THE REASON IS ONE THAT IS TRUE OF ONE CODE (the review against Christian's comments, 22 Nov 2026:
+    # a one-code side was told the other contract is served "because [its] side exchanges its field and its conormal
+    # flux ... at the interface", and it has no interface). What stays true with n = 1 is the clause after it: which
+    # solve the contract's served lines carry and which is the side's own in its holes; and the contract's served
+    # lines read, dump and check the kind of field the problem has
+    if alone and hand_why and plain_hand:
+        _field = "a displacement field" if plain_hand[0] in ("elastic", "fsi_solid") else "one scalar field"
+        hand_why = (f"with one code there is no interface, and that contract's served lines read, dump and check "
+                    f"{_field}, as this problem's is; " + hand_why.partition("; ")[2])
+
+    def _label(w: str) -> str:
+        return f"the {_PARTICIPANT_LABELS.get(w, 'base scalar' if not w else w)} contract"
+
+    def _which(w: str) -> str:
+        return f"{_label(w)} ({solver} '{w}')" if w else f"{solver}'s base scalar contract"
+
+    def _instead(w: str) -> str:
+        return (f"problem_{name}.json, supplied for side {name}, states {_problem_words(said)}, which no served "
+                f"participant contract solves; {_which(w)} is served for this side instead, because {hand_why}.")
+
+    named, solves, word, left = "", None, "", None     # (left: the base contract's variant is '')
+    if p in _EQUATIONS:                        # an equation of the problem files' own vocabulary
+        if p != eq:
+            named, solves = f"the {p} equation", (p, None, None)
+    else:
+        tsi = _request_word(physics)[0]
+        word = tsi if tsi.startswith("tsi_") else (asked or "")
+        if word == "fsi":                      # the code's one fluid-structure contract, or the one the file names
+            word = _participant_key_suffix(solver, "fsi")[1].lstrip("_")
+            if not word:
+                fit = [v for v in _FSI_VARIANTS if v in have and (v in solving_fsi_all or v in hand_all)]
+                word = fit[0] if len(fit) == 1 else ""
+            if not word and not any(v in have for v in _FSI_VARIANTS):
+                return asked, "", ""           # the writer's refusal: no fluid-structure contract for this code
+            if not word:
+                named = ("the fluid-structure contracts, which solve "
+                         + " and ".join(f"{_problem_words(_VARIANT_PROBLEM[v])} ({v})" for v in _FSI_VARIANTS))
+        if word:
+            solves = _VARIANT_PROBLEM.get(word)
+            agrees = solves is not None and _agrees(solves, said)
+            takes = word in hand_all or (word == "neumann" and "" in hand_all)
+            if agrees and not unread.get(word):
+                return word, "", ""            # the word's contract solves the file's problem (fsi_solid, neumann)
+            if takes and not unread.get(word) and not (alone and eq in _ALONE_LOCKS):
+                return word, "", _instead(word)
+            if agrees or takes:                # its served lines do not read the file's data: the file chooses
+                left = word
+            else:
+                named = _label(word)
+    if not named:                              # no word, or the file's own equation named
+        if derived is not None:
+            return derived, "", ""
+        if plain_hand:
+            return plain_hand[0], "", _instead(plain_hand[0])
+    _file = f"problem_{name}.json, supplied for side {name}, states {_problem_words(said)}"
+    # THE MENDING CALL, or why there is none
+    fsi_here = [v for v in _FSI_VARIANTS if v in have and (v in solving_fsi_all or v in hand_all)]
+    entry = _HANDSHAKE.get(eq)
+    elsewhere = ([v for v in _PROBLEM_VARIANTS if _agrees(_VARIANT_PROBLEM[v], said)] + solving_fsi_all
+                 + ([w for w in entry[0] if _agrees(_VARIANT_PROBLEM[w][1:], said[1:])] if entry else []))
+    # THE CONTRACT THE FILE WOULD HAVE BEEN GIVEN, LEFT OUT BY ITS DATA: the word's, else the first the file's equation
+    # derives, else the first whose handshake its side takes (a fluid-structure contract, offered by its word, in its
+    # own branch below)
+    if left is None:
+        left = next((v for v in solving + [w for w in hand_all if w not in _FSI_VARIANTS] if unread[v]), None)
+
+    def _not_read(v: str) -> str:
+        return (f"; {_which(v)} " + ("solves it" if _agrees(_VARIANT_PROBLEM[v], said) else
+                                     "would be served for this side")
+                + f", but its served lines {unread[v]}, so nothing was written for this side")
+    if locked is not None:
+        mend = (f"; {_which(locked)} reads, dumps and checks a displacement field, as this problem's is, but "
+                f"{_ALONE_LOCKS[eq]}, so nothing was written for this side")
+    elif derived is not None and derived in have:
+        mend = (f": call prepare_coupling again with physics '' for side {name}, and it writes the {solver}"
+                + (f" '{derived}'" if derived else " base") + " contract")
+    elif derived is not None:
+        mend = (f"; that is variant '{derived}', and {solver} has no contract of that variant (its variants: "
+                + ", ".join(repr(w) for w in have) + "), so nothing was written for this side")
+    elif plain_hand:
+        mend = (f": no served contract solves it, and {_which(plain_hand[0])} is served for it, because {hand_why}: "
+                f"call prepare_coupling again with physics '' for side {name}, and it writes that contract")
+    elif left is not None:
+        mend = _not_read(left)
+    elif fsi_here:
+        v = fsi_here[0]
+        mend = _not_read(v) if unread[v] else (
+            f": {_which(v)} " + ("solves it" if v in solving_fsi else
+                                 f"is served for it on a fluid-structure interface, because {hand_why}")
+            + f". A fluid-structure contract is chosen by its physics word: on a fluid-structure interface, call "
+              f"prepare_coupling again with physics '{v}' for side {name}, and it writes that contract. No other "
+              f"served {solver} contract solves it or exchanges its data, so nothing was written for this side")
+    elif elsewhere:
+        mend = ("; the contracts that solve it or exchange its data (" + ", ".join(f"'{v}'" for v in
+                                                                                  dict.fromkeys(elsewhere))
+                + f") are none of {solver}'s (its variants: " + ", ".join(repr(w) for w in have)
+                + "), so nothing was written for this side")
+    else:
+        mend = ("; no served participant contract solves that problem (they solve "
+                + "; ".join(f"{_problem_words(_VARIANT_PROBLEM[v])}: variant '{v}'"
+                            for v in list(_PROBLEM_VARIANTS) + list(_FSI_VARIANTS))
+                + ", the last two the fluid-structure ones, chosen by their physics word)"
+                + ("" if eq in _EQUATIONS else f", and the equation {eq!r} is none of those openPASO's checks read "
+                                               f"({', '.join(_EQUATIONS)})")
+                + ", and none exchanges what its side exchanges, so nothing was written for this side")
+    # WITH ONE CODE THE REASON IS ONE THAT IS TRUE OF ONE CODE, here too: which contracts exchange the side's data at
+    # an interface, and the word that writes one for a fluid-structure interface, are no reason where nothing is
+    # coupled (a one-side reply carried them in its note on six of the sixteen one-code problem kinds)
+    # (the datum the served lines of the contract the file would have been given do not read is a reason true of any
+    # number of sides)
+    if (alone and mend.endswith("so nothing was written for this side") and derived is None and left is None
+            and locked is None):
+        mend = ("; no served participant contract" + (f" of {solver}'s" if fsi_here or elsewhere else "")
+                + " solves that problem"
+                + ("" if eq in _EQUATIONS else f", and the equation {eq!r} is none of those openPASO's checks read "
+                                               f"({', '.join(_EQUATIONS)})")
+                + ", so nothing was written for this side")
+    if named:
+        return None, (f"physics '{physics}' names {named}"
+                      + (", which solves one field of a whole-body field coupling" if solves is None and word else
+                         f", which solves {_problem_words(solves)}" if solves and solves[1] else "")
+                      + f", and {_file}. The problem file chooses the contract" + mend), ""
+    return None, f"{_file}. The problem file chooses the contract" + mend, ""
+
+
 def _strip_notice(text: str) -> str:
     """Drop the physics-less notice paragraph (see coupling_knowledge._thermo_notice)."""
     import re as _re
@@ -11757,6 +14935,10 @@ def _get_coupling_knowledge(solver: str = "", signal: str = "", physics: str = "
     # had the thermo-elastic contract asked for `participant:dirichlet:part1`
     # and got the scalar heat contract in parts, five calls long.
     _vk = _variant_for(physics)
+    # signal='full' asks for the whole reply as it was before the orchestrator-sized one: no signal
+    _full = (signal or "").strip().lower() == "full"
+    if _full:
+        signal = ""
     # physics='fsi' too: its parts were the scalar contract's (measured: a fluid worker asked for
     # signal='participant:...' with physics='fsi' and was served the heat contract in parts).
     _pk = _vk or ("fsi" if _is_fsi_physics(physics) else "")
@@ -11775,6 +14957,20 @@ def _get_coupling_knowledge(solver: str = "", signal: str = "", physics: str = "
     # in coupling_knowledge.coupling_participant; nothing here changes that.)
     if isinstance(payload, str) and (signal or "").strip().lower().startswith("participant"):
         return payload
+    # CODE GOES OUT AS FILES (decision D4). Every contract, scaffold, program, its CMakeLists.txt and the 4C deck
+    # skeletons reach the agent through the write-contract route (write_participant_contract and prepare_coupling
+    # write them into the side's folder); this reply -- the session's first one and every later one -- carries the
+    # prose and, where a file's text stood, the file, the call that writes it and what to read in it. Measured on
+    # the build before: the worker's reply ran to 68k (4C: the 38k scaffold and the 11k deck skeletons riding past
+    # the cap) and 85-100k (deal.II: the wrapper and the C++ program it runs).
+    from .coupling_knowledge import files_not_code as _files_not_code
+    payload = _files_not_code(payload)
+    # THE ORCHESTRATOR'S REPLY IS ORCHESTRATOR-SIZED. Measured on one model's coupled runs: this
+    # reply ran to 48-77k characters while the orchestrator used about 9k of it -- the workflow, the
+    # roles the code can take, the launch -- and its workers then fetched it again for the contract
+    # and the traps. The contract (with its holes mapped), the code's facts, traps and deck grammar
+    # now come to the worker with write_participant_contract, and the coupled rules for participants
+    # and deliverables with prepare_coupling; signal='full' returns the reply as it was.
     # A NAMED CODE'S DECIDING FACTS RIDE ALONG. Measured: coupled runs that
     # never called prepare_simulation (the door that serves them) hand-rolled
     # the code's API from memory and died on it -- a Kratos side against the
@@ -11783,27 +14979,20 @@ def _get_coupling_knowledge(solver: str = "", signal: str = "", physics: str = "
     # them exactly as much as a single-code run does.
     _fsi_door = _is_fsi_physics(physics) and (solver or "").strip().lower() not in (
         "fsi", "fluid_structure", "fluid-structure")
-    _facts = (_deciding_block(solver, "fluid-structure side" if _fsi_door else "coupled side", fsi=_fsi_door)
+    _facts = (_deciding_block(solver, "fluid-structure side" if _fsi_door else "coupled side", fsi=_fsi_door,
+                              of=physics)
               if isinstance(payload, str) and (solver or "").strip()
               and _DECIDING_FACTS.get((solver or "").strip().lower()) else "")
+    # AND THE ORCHESTRATOR-SIZED REPLY CARRIES THEM TOO. Measured on the build that made this reply
+    # orchestrator-sized: the facts block rode in 118 of 132 parent knowledge replies before and in 0
+    # of 32 after, only the writer's reply carried it, workers briefed by their parent got it in 1 of
+    # 17 spawns, and those workers failed a median of 6 runs of their own hole code.
+    if not _full and not (signal or "").strip() and (solver or "").strip() and isinstance(payload, str) \
+            and "# Coupling participant:" in payload and not _is_fsi_physics(physics):
+        return _wrap_facts(_orchestrator_reply(solver, physics, payload, facts_here=bool(_facts)), _facts)
 
     def _with_facts(text: str) -> str:
-        # after the lead (must-read or its pointer), before the payload, so the
-        # head cap and the signalled continuation still measure the payload
-        # alone
-        if not _facts or not isinstance(text, str):
-            return text
-        # FIRST REPLY OF A SESSION (part A leads): the facts close the reply,
-        # after the contract and part B -- the parent reads orchestration and
-        # the contract; the worker's own door call (pointer mode) leads with
-        # the facts. Measured: with the facts up front, 4C's and DUNE's first
-        # replies lost the tail of part B to the 48k cap.
-        if text.startswith(_COUPLING_LEAD_A) and not text.startswith(_COUPLING_MUST_READ):
-            return text + "\n" + _facts
-        for lead in (_COUPLING_MUST_READ, _MUST_READ_POINTER):
-            if text.startswith(lead):
-                return lead + _facts + text[len(lead):]
-        return _facts + text
+        return _wrap_facts(text, _facts)
     if _is_fsi_physics(physics) and (solver or "").strip().lower() not in ("fsi", "fluid_structure",
                                                                           "fluid-structure"):
         _named = (solver or "").strip().lower()
@@ -11830,7 +15019,7 @@ def _get_coupling_knowledge(solver: str = "", signal: str = "", physics: str = "
                 "skfem": "fsi_solid_skfem", "scikit-fem": "fsi_solid_skfem"}.get(_named, "")
         if _own:
             try:
-                from .coupling_knowledge import _script as _fsi_script     # noqa: PLC0415
+                from .coupling_knowledge import _file_fence, _script as _fsi_script     # noqa: PLC0415
                 _own_block = _fsi_script(_own)
                 if _own_block and _own_block[:400] not in _fsi_payload:
                     _code = _own.rsplit("_", 1)[1]
@@ -11838,27 +15027,25 @@ def _get_coupling_knowledge(solver: str = "", signal: str = "", physics: str = "
                                     f"— contract, solve elided; edit the marked block and write the "
                                     f"solve\n\nwrite_participant_contract(solver='{_code}', variant='fsi', "
                                     f"path=...) writes it.\n\n"
-                                    f"```python\n{_own_block}```\n\n"
+                                    + _file_fence("python", _own_block, _code, "fsi_solid") + "\n\n"
                                     # the partner's contract, named where this reply still has room
                                     f"## THE FLUID PARTICIPANT it couples with is FEniCSx's "
                                     f"participant_fsi_fluid_fenics.py: write_participant_contract("
                                     f"solver='fenics', variant='fsi_fluid', path=...) writes it, and "
                                     f"knowledge(topic='coupling', solver='fenics', physics='fsi') "
-                                    f"serves it with its facts.\n\n" + _fsi_payload)
+                                    f"names it with its facts.\n\n" + _fsi_payload)
             except Exception:                                  # noqa: BLE001
                 pass
+        # the contracts in it are files (decision D4): the reply names each, the call that writes it, what to read
+        _fsi_payload = _files_not_code(_fsi_payload)
         _fsi_first = not _MUST_READ_STATE["served"]
-        _MUST_READ_STATE["served"] = True        # or every FSI call looks like the first reply, and
-                                                 # the contract block is never repeated to the worker
-        _text = _front_load_coupling(_lead + _fsi_payload, solver, must_read=_fsi_first)
-        # THE SESSION'S FIRST REPLY IS THE ORCHESTRATOR'S: when the must-read fills it, it says that the
-        # worker's own call "leads with the complete block, the deciding facts and the deck grammar" --
-        # that call (pointer mode) carries the code's facts and its fluid-structure facts. Measured:
-        # with the facts here too, the fluid-structure facts pushed the per-side naming rule out of
-        # this reply for 4C and FEniCSx.
-        if _fsi_first and "IS NOT REPEATED IN THIS FIRST REPLY" in _text:
+        _MUST_READ_STATE["served"] = True        # or every FSI call looks like the first reply
+        # THE SESSION'S FIRST REPLY IS THE ORCHESTRATOR'S AND KEEPS PART B WHOLE: the code's facts and its
+        # fluid-structure facts come with the worker's own call (pointer mode). Measured: with them here too, the
+        # per-side naming rule at the end of part B was pushed out of this reply for 4C and FEniCSx.
+        if _fsi_first:
             _facts = ""
-        return _with_facts(_text)
+        return _with_facts(_front_load_coupling(_lead + _fsi_payload, solver, must_read=_fsi_first))
     # THE ESCAPE HATCH HAD TO BE MADE REAL.
     #
     # The truncation notice tells the agent, verbatim, that "the rest is
@@ -11889,7 +15076,99 @@ def _get_coupling_knowledge(solver: str = "", signal: str = "", physics: str = "
     if signal and not _want:
         return _with_facts(_append_coupling_continuation(
             _front_load_coupling(payload, solver, must_read=_mr), solver, signal))
-    return _with_facts(_front_load_coupling(payload, solver, must_read=_mr))
+    return _with_facts(_front_load_coupling(payload, solver, must_read=_mr, reserve=len(_facts)))
+
+
+def _wrap_facts(text: str, facts: str) -> str:
+    """`text` with a code's deciding facts: after the lead (must-read or its pointer), before the payload,
+    so the head cap and the signalled continuation still measure the payload alone."""
+    if not facts or not isinstance(text, str):
+        return text
+    # FIRST REPLY OF A SESSION (part A leads): the facts close the reply,
+    # after the contract and part B -- the parent reads orchestration and
+    # the contract; the worker's own door call (pointer mode) leads with
+    # the facts. Measured: with the facts up front, 4C's and DUNE's first
+    # replies lost the tail of part B to the 48k cap.
+    if text.startswith(_COUPLING_LEAD_A) and not text.startswith(_COUPLING_MUST_READ):
+        return text + "\n" + facts
+    for lead in (_COUPLING_MUST_READ, _MUST_READ_POINTER):
+        if text.startswith(lead):
+            return lead + facts + text[len(lead):]
+    return facts + text
+
+
+def _orchestrator_reply(solver: str, physics: str, payload: str, facts_here: bool = False) -> str:
+    """knowledge(topic='coupling', solver=...) for the orchestrator: the workflow (the must-read's
+    first half, once per session), which contract the code serves for which role and physics, the
+    roles it can take, the launch, and where everything else now is. `facts_here`: the caller adds the
+    code's measured facts to this reply, so the index does not send them elsewhere."""
+    from .coupling_knowledge import participant_variants, resolve_participant
+    key = (solver or "").strip().lower()
+    first = not _MUST_READ_STATE["served"]
+    _MUST_READ_STATE["served"] = True
+    lead = _COUPLING_LEAD_A if first else _MUST_READ_POINTER
+    title = next((ln for ln in payload.splitlines() if ln.startswith("# Coupling participant:")), "")
+    word = _variant_for(physics)
+    try:
+        path, _label, err = resolve_participant(key, word)
+        words = participant_variants().get(key, [""])
+    except Exception:                                          # noqa: BLE001
+        path, err, words = None, "", [""]
+    which = (f"THE CONTRACT FOR {key}" + (f" WITH physics='{physics}'" if physics else "") + ": "
+             + (f"{path.name}, written by write_participant_contract(solver='{key}', path=<the side's "
+                f"participant file>" + (f", variant='{word}'" if word else "") + ") -- or by "
+                f"prepare_coupling, which writes each side's config.json, and the side's served contract where "
+                f"one is served for it. " if path else (err.splitlines()[-1] if err else ""))
+             + "Its variants on this install: " + ", ".join(repr(w) for w in words) + ".")
+    sides = _section(payload, r"^## Sides this backend can take[^\n]*$")
+    launch = _section(payload, r"^## Launching it[^\n]*$")
+    # WHICH PHYSICS WORD PICKS WHICH CONTRACT, said where no physics was passed (the payload's notice,
+    # re-pointed at the setup call: an orchestrator writes no contract itself)
+    notice = ""
+    if not (physics or "").strip():
+        try:
+            from .coupling_knowledge import _thermo_notice
+            notice = _thermo_notice(key).strip()
+        except Exception:                                      # noqa: BLE001
+            notice = ""
+        notice = (notice.replace("WHICH CONTRACT BELOW IS YOURS. The one below is the single-field STEADY 2-D "
+                                 "(scalar) contract.", "WHICH CONTRACT IS YOURS. The base one is the single-field "
+                                 "STEADY 2-D (scalar) contract.")
+                        .replace("and use the contract THAT reply leads with.",
+                                 "and pass that physics word to prepare_coupling for this side.")
+                        .replace("Without the physics word this door leads with the single-field (scalar) contract.",
+                                 ""))
+    if launch:
+        # STEPS 1 AND 2 (copy the script per side, write the other side's edit block) ARE WHAT THE SETUP
+        # CALL DOES; they stay in the whole reply (signal='full'), not in the orchestrator's.
+        a, b = launch.find("1. Make TWO copies"), launch.find("\n3. ")
+        note = ("1-2. prepare_coupling writes each side's config.json, and the side's served contract (its "
+                "participant file) where one is served for it, and returns the participants list.\n")
+        launch = (launch[:a] + note + launch[b + 1:]) if 0 <= a < b else launch.replace(
+            "## Launching it\n", "## Launching it\n\n" + note, 1)
+    grammar = " and its deck grammar" if key in _DECK_DRIVEN else ""
+    # the files the writer puts beside the contract (decision D4: code is delivered as files)
+    beside = (" (it also writes the two 4C deck skeletons beside the contract)" if key == "fourc" else
+              " (it also writes the program and its CMakeLists.txt beside the wrapper)" if key == "dealii" else "")
+    # WHOSE A SIDE'S SCRIPT IS, IN THE AUTHORING RULE'S OWN WORDS, BY ROLE (core.instructions.
+    # AUTHORING_RULE_WHOSE_BY_ROLE, the instructions' sentence with the task holder named for "you": one source): a
+    # session of one code reads this index too, and so does a coupled side's worker, whose turn the "you" of the
+    # instructions is not
+    from core.instructions import AUTHORING_RULE_WHOSE_BY_ROLE as _whose
+    index = (f"## Where the rest of {key}'s coupling text is\n\n"
+             f"It is not repeated here. {_whose[:1].upper()}{_whose[1:]}\n"
+             f"- The contract, a file: write_participant_contract(solver='{key}', path=..., variant=...) writes "
+             f"it{beside}, the call each side's brief from prepare_coupling makes, and its reply maps the "
+             f"holes and carries " + ("" if facts_here else f"{key}'s measured facts, ")
+             + f"its traps{grammar}.\n"
+             + (f"- {key}'s measured facts (WHAT DECIDES THIS RUN): in this reply, and again in the reply to "
+                f"write_participant_contract, in the first fill_hole reply that fills a hole of each file, and "
+                f"again after each new brief.\n" if facts_here else "")
+             + f"- The coupled rules for participants and deliverables (the must-read's second half): "
+             f"prepare_coupling's reply, and knowledge(topic='coupling', signal='must-read').\n"
+             f"- The whole coupling text for {key}, each file named where it stands: knowledge(topic='coupling', "
+             f"solver='{key}', signal='full').\n")
+    return "\n".join(x for x in (lead, title, which, notice, sides, launch, index) if x)
 
 
 def _coupling_participant_script(solver: str, physics: str = "") -> str:
@@ -11970,7 +15249,9 @@ def _coupling_participant_script(solver: str, physics: str = "") -> str:
 #
 # Appended AFTER the front-loader, for the same reason the continuation is:
 # material added before the cut is the first thing the head trims.
-_DECK_DRIVEN = {"fourc": ("backends.fourc.deck_grammar", "FOURC_DECK_GRAMMAR"),
+# 4C's entry is FOURC_DECK_REPLY: the deck skeletons are files written beside the contract (decision D4), the
+# reply carries where they are and the measured ways a deck dies.
+_DECK_DRIVEN = {"fourc": ("backends.fourc.deck_grammar", "FOURC_DECK_REPLY"),
                 "febio": ("backends.febio.deck_grammar", "FEBIO_DECK_GRAMMAR"),
                 "sparta": ("backends.sparta.deck_grammar", "SPARTA_INPUT_GRAMMAR")}
 
@@ -12031,7 +15312,9 @@ def _append_coupling_continuation(payload: str, solver: str, signal: str) -> str
     full = _capture_knowledge_fn("get_coupling_knowledge", solver, "")
     if not isinstance(full, str) or not isinstance(payload, str):
         return payload
-    served_head = full[:max(_COUPLING_HEAD_LIMIT - len(_COUPLING_MUST_READ), 0)]
+    from .coupling_knowledge import files_not_code as _files_not_code
+    full = _files_not_code(full)          # its contracts are files (decision D4), as in the head
+    served_head = full[:max(_cap_cut(full, _COUPLING_HEAD_LIMIT - len(_COUPLING_MUST_READ), 0), 0)]
     tail = full[len(served_head):]
     if not tail.strip():
         return payload
@@ -12055,10 +15338,13 @@ def _append_coupling_continuation(payload: str, solver: str, signal: str) -> str
     scored = []
     for sec, low in zip(sections, lows):
         score = sum(weight[w] for w in words if w in low)
-        scored.append((score, len(sec), sec))
-    scored.sort(key=lambda t: (-t[0], t[1]))
+        # between sections that match the same words, the one that says them more often per character (tf-idf
+        # density) is the one about them
+        dens = sum(weight[w] * low.count(w) for w in words) / max(len(sec), 1)
+        scored.append((score, dens, len(sec), sec))
+    scored.sort(key=lambda t: (-t[0], -t[1], t[2]))
     picked, used = [], 0
-    for score, size, sec in scored:
+    for score, _dens, size, sec in scored:
         if used + size > _COUPLING_CONTINUATION_LIMIT:
             continue
         if score <= 0 and picked:
@@ -12076,6 +15362,10 @@ def _append_coupling_continuation(payload: str, solver: str, signal: str) -> str
 def _re_words(text: str) -> list:
     import re as _re
     return _re.findall(r"[a-z_]+", (text or "").lower())
+
+
+import textwrap as _textwrap                                    # noqa: E402
+from core.instructions import AUTHORING_RULE as _AUTHORING_RULE  # one sentence, served by every text that states it  # noqa: E402
 
 
 # THE COUPLING PAYLOAD HAD NO CAP, WHILE prepare_simulation HAS ONE AT 16 kB.
@@ -12112,62 +15402,69 @@ _COUPLING_HEAD_LIMIT = 28000
 # an agent that does not know its accelerator can DIVERGE reads a rising
 # residual as its own modelling error and starts over.
 #
-# These numbers were measured by execution over 48 configurations of a
-# two-subdomain conduction split at the tool's own tol = 1e-6, and they are
-# mesh-independent to the iteration over a fourfold interface refinement:
+# These numbers were measured by execution (7 Nov 2026) on a closed-form two-subdomain conduction split at the
+# tool's own tol = 1e-6, and on the shipped skfem pair over 70 (rho, theta) settings (scripts/sweep_accelerators.py):
 #
-#   rho          1/10   1     2     4      10     100
-#   iterations   11     37    66    123    299    3311      (theta = 1/(1+rho))
-#   theta = 0.5  18     37    90    DIVERGES from rho = 4 up
-#   default      12     37    78    381    DIVERGES from rho = 10 up
-#
-# so the default max_iter = 50 is ALREADY SHORT at rho = 2, and the default
-# accelerator diverges on exactly the severe-contrast problems seen in development.
-_COUPLING_MUST_READ = """
-YOU ARE THE ORCHESTRATOR OF THIS COUPLING, NOT ITS AUTHOR. Participant scripts
-are written by role='worker' sub-agents, one ladder step each, never by you in
-your own turn. Your NEXT action after reading this reply -- before any plan,
-estimate, critic or file of your own -- is spawn_subagent(role='worker',
-task=<the brief under "YOUR FIRST SUB-AGENT, NOW" below, with its <...>
-block replaced by your task's data>).
+#   rho                        1/10   1     2     4      10     100
+#   default (Anderson, w 5)    5      5     5     5      5      5
+#   window 0, theta=1/(1+rho)  14     43    74    141    347    3959
+_COUPLING_MUST_READ = "\n" + _textwrap.fill(_AUTHORING_RULE, 79) + """ Your FIRST call after reading this reply
+-- before any plan, estimate, critic or file of your own -- is prepare_coupling
+(below). With coupled sides your NEXT action is spawn_subagent(role='worker',
+task=<side A's brief>): YOUR FIRST STEP, below.
 
-START HERE -- THE WHOLE COUPLING IS ONE TOOL CALL. Write one script per
-side that reads ./imports.json, runs its own solver once, writes
-./exports.json. Then call:
+START HERE -- ONE SETUP CALL, THEN ONE COUPLING CALL:
 
-    couple(participants='[
-      {"name": "A", "command": ["<python>", "side_a.py"],
-       "work_dir": "side_A", "imports_from": ["B"]},
-      {"name": "B", "command": ["<python>", "side_b.py"],
-       "work_dir": "side_B", "imports_from": ["A"]}]',
-      max_iter=<from the rho guidance below; when unsure use 150>,
+    prepare_coupling(sides=[
+      {"name": "A", "solver": "<side A's code>", "role": "<dirichlet or neumann, as your task gives it>",
+       "work_dir": "side_A", "physics": "<the physics word, or ''>"},
+      {"name": "B", "solver": "<side B's code>", "role": "<the other role>",
+       "work_dir": "side_B", "physics": "<the physics word, or ''>"}])
+
+physics: 'thermoelastic' (temperature AND displacement through one interface),
+'elasticity' (a displacement), 'transient', '3d', 'fsi_fluid' or 'fsi_solid' (a
+fluid-structure side), or '' (steady scalar). It writes each side's config.json, and
+the side's served contract -- it reads ./imports.json, runs its solver once, writes
+./exports.json -- where one is served for it, and returns each side's brief
+and the participants list. Then, for a task that prescribes a SEQUENCE OF MESH LEVELS (most coupled
+tasks do), ONE couple_levels call runs every level:
+
+    couple_levels(participants=<the list prepare_coupling returned>,
+      levels=[{"level": 1, "A": {"nx": <nA>, "ny": <mA>}, "B": {"nx": <nB>, "ny": <mB>}},
+              {"level": 2, ...the next mesh of each side, as your task prescribes...}],
+      history_pattern="<the per-level residual-history file name your task names, with {k}>",
       tol=<the tolerance your task prescribes>)
 
-Create side_A and side_B INSIDE your working directory (`mkdir -p side_A
-side_B`, then `pwd` for the absolute paths); every script, log and
-deliverable belongs under that directory, never under your home directory or
-a project directory elsewhere -- a write outside it is refused, and refusal
-is not a reason to stop.
+couple(participants=[...same list...], tol=..., history_path="<that
+level's history file>") runs ONE mesh: use it for a task with a single run, or to
+re-run one level. The history file name (history_pattern, or
+history_path for one couple call) goes in the call, so the tool writes the
+measured iteration history straight to that file; never retype it.
 
-Pass history_path="<absolute path of the per-level residual-history file your
-task names>" in that call as well, so the tool writes the measured iteration
-history straight to that file; never retype it.
+side_A and side_B sit INSIDE your working directory (prepare_coupling creates
+them there); every script, log and deliverable belongs under that directory,
+never under your home directory or a project directory elsewhere -- a write
+outside it is refused, and refusal is not a reason to stop.
 
 A task that splits the DOMAIN into subdomains joined by interface continuity
 conditions is this partitioned domain decomposition however many fields each
 subdomain carries -- temperature and displacement together included. Exchange
 every interface quantity per point: values = [T, ux, uy] and normal_fluxes =
-[q_n, q_x, q_y] on both sides (one row per interface point, the same order
+[q, qx, qy] on both sides (each field's outward flux: the heat flux, and for the
+displacement minus its traction; one row per interface point, the same order
 every iteration); the driver compares them component by component. A FIELD
 coupling in which both codes own the whole body (the `tsi` route) is a
 different setup and does not apply to a split domain.
 
-WORK THE LADDER, ONE SUB-AGENT PER STEP. audit_results(work_dir) and every
+WORK THE LADDER, ONE STEP AT A TIME. audit_results(work_dir) and every
 couple() reply name the next unmet step, read from your own files, as a
-ready sub-agent brief: two participants -> each exports standalone -> couple
-level k -> level k's field and interface files -> its captured run logs ->
-the summary. Hand the brief to spawn_subagent(role='worker', task=<brief>)
-as is; the step ends when its check passes on disk. Never judge the whole
+ready brief: two participants -> each exports standalone -> ONE couple_levels
+call for the task's whole mesh sequence -> each level's field and interface
+files -> its captured run logs ->
+the summary. A step of a side's script is its author's: pass its brief as is
+to spawn_subagent(role='worker', task=<brief>). Every other step is yours. The
+step ends when its check passes on
+disk. Never judge the whole
 job at once -- every single step is small. A WORKER THAT REPORTS AN ERROR IS
 NOT RE-BRIEFED BY YOU: call audit_results(work_dir) first. It reads that
 worker's decks and consoles and names the defect and the step -- the code's
@@ -12176,41 +15473,25 @@ with the closest known names, a condition on an undefined id, the
 participant's own Python stop -- so the next worker starts from the defect,
 not from the whole job again.
 
-YOUR FIRST SUB-AGENT, NOW -- before any plan, estimate or verdict. Copy the
-call below and REPLACE the <...> block with your task's own words; the worker
-sees nothing but this task= string (measured: a worker whose brief kept
-"from the task" and no data wrote placeholder source terms):
-    spawn_subagent(role='worker', task="Write side A's participant script in
-    ./side_A: call knowledge(topic='coupling', solver='<side A's code>')
-    (add physics='thermoelastic' when the interface carries temperature AND
-    displacement together, physics='elasticity' when the exchanged field is a
-    displacement, physics='transient' for a time-dependent problem, physics='3d'
-    for a three-dimensional domain, physics='fsi' for a fluid beside a structure:
-    the reply then leads with that contract) and
-    write the served CONTRACT for the role the task gives side A to
-    ./side_A/participant_A.py with write_participant_contract(solver=<code>,
-    path='./side_A/participant_A.py', variant=<physics word above or ''>) --
-    the knowledge reply's code with its comments, never re-typed; fill
-    only its marked hole(s) IN PLACE -- never re-type the file -- with the mesh, form, material, source and solve
-    for subdomain A from THIS DATA, which is all you know of the task:
-    <SUBDOMAIN A, COPIED FROM YOUR TASK WORD FOR WORD: geometry and interface
-    position; equations and coefficients; source terms as written; boundary
-    values; the level-1 mesh; the file names the task prescribes for this
-    side>. Write ./side_A/config.json for level 1 WITH THE TASK'S DATA for that
-    side as the task writes them (x0, x1, y0, y1, iface, k, lam, mu, beta;
-    source_T, source_ux, source_uy or source_expr as strings in x, y): both
-    contracts read them and the audit judges the side against them. Then a
-    synthetic ./side_A/imports.json whose values and normal_fluxes are
-    NOT zero (on a zero import a Neumann side applies no load, and its
-    EXPORT SELF-CHECK cannot fire). IF THE CODE TAKES AN INPUT
-    DECK, that deck is READ AND JUDGED THE MOMENT YOU WRITE IT -- write it to a
-    .yaml, .yml or .dat file and the defects come back in that reply, before
-    the binary runs, so do not spend an action asking for the check. Run the
-    script with that code's
-    own interpreter (generous timeout, first runs compile) until
-    ./side_A/exports.json appears with finite values. CHECK: exports.json
-    exists and the script exited 0. Report DONE or the exact error.")
-THEN A SECOND WORKER FOR SIDE B, WITH THE SAME CARE. Its brief carries side B's OWN geometry, equations, boundary values, level-1 mesh and file names, its own knowledge(topic='coupling', solver='<side B's code>', physics=...) call, and ITS interpreter -- a different binary from side A's in most pairs. The worker sees nothing but its task= string, so "the same as side A" tells it nothing. Same check: ./side_B/exports.json with finite values, exit 0. One side alone is not a coupling: a side with no exports.json never ran to completion, whichever code it runs.
+YOUR FIRST STEP, NOW -- before any plan, estimate or verdict. Take the
+brief prepare_coupling returned for side A as it is, with its last <...> block
+REPLACED by side A's data copied from your task word for word, and pass it to
+spawn_subagent(role='worker', task=<that brief>). The
+data: geometry and interface position; equations and coefficients; source
+terms as written; boundary values; the level-1 mesh; the file names the task
+prescribes for this side. A worker sees nothing but this task= string (measured: with a
+brief that keeps "from the task" and no data, the script's source terms are placeholders). The brief names the
+contract call with the physics= word your setup passed -- its reply maps the
+holes and carries that code's facts and traps -- the config.json to fill,
+fill_hole for the holes, the run of the side alone with no imports.json beside it (the coupling
+writes every import, none is written by hand), and the deck rule: IF THE CODE TAKES AN
+INPUT DECK, that deck is READ AND JUDGED THE MOMENT YOU WRITE IT to a .yaml,
+.yml or .dat file, and the defects come back in that reply before the binary
+runs. Run the script with that code's own interpreter (generous timeout, first
+runs compile) until ./side_A/exports.json appears with finite values. CHECK:
+exports.json exists and the script exited 0. The worker reports DONE or the
+exact error.
+THEN A SECOND WORKER FOR SIDE B, WITH THE SAME CARE. Its brief, from the same reply, carries side B's OWN data -- geometry, equations, boundary values, level-1 mesh and file names -- its own contract call with its physics= word, and ITS interpreter -- a different binary from side A's in most pairs. The worker sees nothing but its task= string, so "the same as side A" tells it nothing. Same check: ./side_B/exports.json with finite values, exit 0. One side alone is not a coupling: a side with no exports.json never ran to completion, whichever code it runs.
 
 THAT CODE'S OWN INTERPRETER IS PRINTED BY discover(query='list'), next to the
 backend, and it is the argv `couple` needs as well. The default `python3` is
@@ -12222,25 +15503,23 @@ participant fails to start on this host. The critic reviews what a worker produc
 plan. Then audit_results(work_dir) names every further step.
 
 The tool runs the whole iteration -- relaxation, convergence, validation --
-and on success returns your interface tables READY TO SAVE plus the paths of
+and on success returns each side's interface table at its own nodes (its trace and
+outward flux under the names its interface file gives them; not a deliverable: a task's
+file is evaluated at its own points) plus the paths of
 the captured solver logs. DO NOT hand-roll this loop yourself: measured
-across the runs that did, the hand-rolled exchange stalls (residuals
-9.92->9.98 over 100 iterations; constant 1.0) and cannot show two codes coupled.
-One couple call per mesh level, on the exact levels your task prescribes --
-or ONE couple_levels(participants=..., levels='[{"level": 1, "A": {"nx": ..,
-"ny": ..}, "B": {...}}, ...]', history_pattern='<the per-level history file
-name your task prescribes, with {k} for the level>') call for the whole
-sequence: it hands each side its level's mesh keys in the environment
+across the runs that did, the hand-rolled exchange stalls (its residual stays where it started, or is constant) and cannot show two codes coupled.
+ONE couple_levels call, as above, runs the whole sequence: it
+hands each side its level's mesh keys in the environment
 (OPENPASO_CONFIG_JSON; a script that never reads it is refused before anything
 runs -- openPASO writes no file of yours), warm-starts each level from the previous one, and keeps every level's
-history, console and interface tables (measured: couplings proven
-at level 1 ran out of wall clock before level 3 when every level cost ten calls).
+history, console and interface tables (measured: couplings proven at level 1 ran out of wall clock before level 3 when every level cost many calls).
 
 DO NOT WRITE THE PARTICIPANT'S HANDSHAKE FROM SCRATCH -- THE CONTRACT EXISTS
-FOR YOUR CODE. For EACH of your two codes call `knowledge(topic='coupling',
-solver='<that code>')` with the physics word the brief above names; the
-reply then leads with that variant where the code ships one (the thermo-elastic
-one takes [T, ux, uy] in and returns [qn, qx, qy]; the transient one marches
+FOR YOUR CODE, AS A FILE: prepare_coupling writes it into each side's folder
+(write_participant_contract writes one side's). knowledge(topic='coupling',
+solver='<that code>', signal='full') with the same physics word names that file
+and leads with that variant where the code ships one (the thermo-elastic
+one takes [T, ux, uy] in and returns [q, qx, qy]; the transient one marches
 the WHOLE time window per call), and without the word with the steady scalar
 contract. THE ROLES COME FROM THE TASK: when it says which
 subdomain is the Dirichlet side and which the Neumann side, that is fixed.
@@ -12248,21 +15527,20 @@ Each served contract states which side it is (some carry both behind a SIDE
 switch); take the one for the role your task gives that code, and where the
 code ships none for that role, keep the other side's served handshake,
 recovery and exports schema as the pattern.
-It returns that code's participant CONTRACT: how to read
+The file is that code's participant CONTRACT: how to read
 ./config.json for the level and ./imports.json, the interface sign convention,
 the consistent outward-flux recovery you apply to your OWN assembled system, the
 exact ./exports.json schema, and the one-field-file-per-level rule. The mesh,
 the weak form, the material, the source and the solve itself are deliberately
-NOT in it: you write those, using `prepare_simulation(solver='<that code>',
-physics='<your physics>')` for that code's API, gotchas and a generic worked
-pattern. The same reply lists that code's measured traps. Write the
-solve, keep the served handshake and recovery as given, and let the checks
-below tell you what to fix.
+NOT in it: the side's author writes those, using
+`prepare_simulation(solver='<that code>', physics='<your physics>')` for that
+code's API, gotchas and a generic worked pattern. write_participant_contract's
+reply lists that code's measured traps. The served handshake and recovery stay
+as given, and the checks below tell what to fix.
 
 THE NEUMANN SIDE'S IMPORTED FLUX IS SILENTLY IGNORED WITHOUT A CONDITION.
 
-This is the single defect that has sunk the most nearly-correct coupled
-runs, and it leaves no trace: the solver runs, converges, exits 0, and
+This is the single defect that has sunk the most coupled runs that had everything else in place, and it leaves no trace: the solver runs, converges, exits 0, and
 returns exactly the answer it would have returned with no flux at all.
 
 In Kratos, setting FACE_HEAT_FLUX on the interface NODES does nothing unless
@@ -12274,8 +15552,7 @@ only in this:
     flux on nodes, NO conditions      max|T| = T0, BIT-IDENTICAL
     flux on nodes AND conditions      a different field: the flux is applied
 
-Two real runs died exactly here: side A correct to three digits, side B
-reporting the no-flux answer, with the interface FIELD matching across the
+Real runs died exactly here: side A solving its stated problem, side B reporting the no-flux answer, with the interface FIELD matching across the
 seam exactly, so only the flux jump betrayed it, growing under refinement
 instead of shrinking.
 
@@ -12292,28 +15569,21 @@ operator. That costs one extra solve and is the only check that sees this.
 
 PARAMETERIZE BY LEVEL, OR THE BUDGET EATS YOU. Have each participant read
 its mesh size from a tiny ./config.json ({"level": 1, "nx": <nx>, "ny": <ny>})
-instead of hard-coding it; advancing a level is then: DOUBLE nx and ny
-(halve h) and set the next level in each side's config, call couple again,
-save that level's outputs. The level key is a label; only nx and ny change
-the mesh (measured: a run that raised the label alone coupled the same
-mesh three times). Measured
-both ways: participants built this way ran all three levels in under two
-minutes of compute; sessions that regenerated their meshes by hand inside
-the participant spent their whole budget on level 1. Build the config
+instead of hard-coding it; a level is then one set of keys in couple_levels'
+list: nx and ny DOUBLED (h halved) at each next level. The level key is a
+label; only nx and ny change the mesh (measured: a run that raised the label alone coupled the same mesh at every level). Measured both ways: participants built this way ran all three levels in minutes of compute; sessions that regenerated their meshes by hand inside the participant spent their whole budget on level 1. Build the config
 route FIRST -- it costs one extra minute at level 1 and buys the other
 two levels.
 
-THE FIELDS ARE THE RESULT; THE HISTORY IS THE EVIDENCE. Interface rows at points the task does not print are refused wholesale (measured: a coupling converged at every level was refused because every one of its interface rows sat at self-chosen coordinates). What counts is the field and interface files at the prescribed probe points, for every level and both sides -- a run that converges its coupling and writes no field files counts for NOTHING (measured: a run that converged its first level and delivered only that level's residual history). Alongside them, a task that names a per-level residual-history file wants one row per partitioned-iteration step, per mesh level. That file IS the evidence that two
+THE FIELDS ARE THE RESULT; THE HISTORY IS THE EVIDENCE. Interface rows at points the task does not print are refused wholesale (measured: a coupling converged at every level was refused because every one of its interface rows sat at self-chosen coordinates). What counts is the field and interface files at the prescribed probe points, for every level and both sides -- a run that converges its coupling and writes no field files delivers NOTHING (measured: a run that converged its first level and delivered only that level's residual history). Alongside them, a task that names a per-level residual-history file wants one row per partitioned-iteration step, per mesh level. That file IS the evidence that two
 codes iterated against each other; nothing else you deliver can show it.
 
 THE INTERFACE FILE IS WRITTEN AT THE POINTS THE TASK LISTS, NOT AT YOUR NODES.
 
 Its rows are the coordinates the task names, in that order, IDENTICAL at every
-mesh level. Runs with both solvers and the iteration independently proven to
-have run, and the residual down to 1e-7, were still counted as unusable for
-writing their own interface MESH NODES instead:
+mesh level. Runs with both solvers and the iteration independently proven to have run, and the residual small, still delivered nothing usable for writing their own interface MESH NODES instead:
 
-    what was written   level 1: 7 rows   level 2: 15 rows   level 3: 23 rows
+    what was written   one row per interface mesh node, more rows at every level
     what was asked     the same fixed list of points at EVERY level
 
 An order compares the SAME quantity across levels, and node sets move under
@@ -12322,56 +15592,33 @@ coordinate with the shape-function evaluation you already use for the solution
 probes — not the nearest node — all of them, in order, nothing else.
 
 THE ENDS OF THE INTERFACE ARE EXCLUDED ON PURPOSE: a Dirichlet-Neumann split
-has a corner there whose recovered flux does not converge. Do not "complete"
-the list with them.
+has a corner there, where the outer condition also holds the node. Do not
+"complete" the list with them.
 
 CHECK EACH SUBDOMAIN AGAINST ITS OWN EQUATION FIRST. A converged interface
 residual says the two sides AGREE, not that either is right, and the two
-failures are independent: one run converged to 8e-07 in 16 steps with a field
-TEN TIMES too small, whose error did not fall at all under refinement. Run
-verify_pde_consistency(...) on each side, with that side's own source and
-coefficient, before spending budget on the iteration.
+failures are independent: one run converged its interface residual with a field far too small, whose error did not fall at all under refinement. Each
+side's field is checked against the equation its config.json declares by the
+catalogue's weak-form check, on every level couple_levels runs and at hand-in
+by audit_results, for every declared equation; a side it cannot judge is NOT
+CHECKED with the reason, which is no pass.
 
-IT ANSWERS BOTH SIDES NOW, and refuses for one reason only: an operator it
-does not model. It implements second-order scalar diffusion, so an elasticity
-form or an added reaction term is refused BY NAME on the equation string. Read
-a refusal as having learned NOTHING about that side, not as a pass.
-
-READ THE TWO VERDICTS ASYMMETRICALLY. INCONSISTENT is strong evidence against
-a side, so fix it before spending budget on further levels. CONSISTENT is
-weaker, because an identity whose test function vanishes on the boundary cannot see a
+READ THE TWO VERDICTS ASYMMETRICALLY. RESIDUAL DOES NOT FALL AT ITS RATE is strong
+evidence against a side, so fix it before spending budget on further levels.
+RESIDUAL FALLS is weaker, because an identity whose test function vanishes on the boundary cannot see a
 wrong condition ON that boundary. A clean verdict is not a clean bill of
 health.
 
-THE DIRICHLET SIDE RETURNS A MEASURED FLUX, NEVER A PLACEHOLDER. Recover it from your OWN system, in this order: (1) the CONSISTENT residual recovery q = -(A u - b_vol)/w on the interface rows -- second order, valid on BOTH sides; (2) the code's native boundary-flux output ONLY on a side whose interface is Dirichlet (on a Neumann-loaded line it echoes the applied load); (3) one-sided quadratic extrapolation of -k*du/dn from three field points along the normal as a CROSS-CHECK, not the exported value on a high-diffusivity side (measured at a coarse mesh: routes 1 and 3 agree to a few percent on the low-k side, while route 3 alone missed by more than 5% on the high-k side of a high-contrast pair). A constant or invented exchanged quantity turns the partitioned update into a no-op (measured: a hard-coded 0.0 flux never approached tolerance in 50 iterations; the real recovered flux converged in 4). If the residual is not contracting, check FIRST that the data you SEND changes between iterations.
+THE DIRICHLET SIDE RETURNS A MEASURED FLUX, NEVER A PLACEHOLDER. Recover it from your OWN system, in this order: (1) the CONSISTENT recovery, the density q of -r, r = A u - b_vol, on your own interface cells (M q = -r, the rows an outer Dirichlet condition also holds dropped) -- second order at every interface node, valid on BOTH sides; (2) the code's native boundary-flux output ONLY on a side whose interface is Dirichlet (on a Neumann-loaded line it echoes the applied load); (3) one-sided quadratic extrapolation of -k*du/dn from three field points along the normal as a CROSS-CHECK, not the exported value (measured on a converged 1:200 pair at h=1/8: routes 1 and 3 agree to 6.3% rel-RMS on the low-k side and 6.6% on the high-k side; route 3 misses by 2.3% and 3.7% there, and the two sides' route-3 fluxes miss cancelling by 4.6% where route 1's cancel to round-off). A constant or invented exchanged quantity turns the partitioned update into a no-op (measured on a served pair: with a hard-coded 0.0 flux the iteration 'converged' at its second step with a residual of exactly 0, the real recovered flux in 5). A residual of exactly 0 at once, or one that is not contracting: check FIRST that the data you SEND changes between iterations.
 
-THE RECOVERY, READY TO COPY (P1 triangles; split quads into two triangles first; works for any interface axis) -- verified by execution, 9.3e-4 max relative error against an analytic outward flux at h=1/16, second order under refinement. A first-order recovery here caps the whole coupled field at order ~1 however good the elements are. FOR ELASTICITY (vector interface) the same identity holds PER COMPONENT: t_c(x_i) = (K u - F_vol)_(i,c) / w_i with K the elastic stiffness assembled with NO boundary conditions, F_vol the volume load only, w_i the tributary interface length; export q = -t per the sign convention (measured on a manufactured plane-strain case: component orders 1.91-2.10 across the ladder):
-
-def consistent_interface_flux(nodes, tris, k, u, f_vol, iface_ids, h_trib):
-    # Second-order outward interface flux from YOUR OWN P1 system.
-    # nodes (N,2); tris (M,3) int; k conductivity (scalar or per-node);
-    # u solution (N,); f_vol volumetric source at nodes (N,);
-    # iface_ids interior interface node indices; h_trib tributary length.
-    # Returns q of len(iface_ids): q_i = -(K u - b_vol)_i / h_trib.
-    import numpy as np
-    resid = np.zeros(len(nodes))
-    kn = np.full(len(nodes), float(k)) if np.isscalar(k) else np.asarray(k, float)
-    for el in np.asarray(tris, int):
-        P = nodes[el]
-        area = 0.5 * abs((P[1,0]-P[0,0])*(P[2,1]-P[0,1]) - (P[1,1]-P[0,1])*(P[2,0]-P[0,0]))
-        g = np.array([[P[1,1]-P[2,1], P[2,0]-P[1,0]],
-                      [P[2,1]-P[0,1], P[0,0]-P[2,0]],
-                      [P[0,1]-P[1,1], P[1,0]-P[0,0]]]) / (2.0*area)
-        ke = float(kn[el].mean()) * area * (g @ g.T)
-        resid[el] += ke @ u[el] - area/3.0 * float(np.mean(f_vol[el]))
-    return np.array([-resid[i]/h_trib for i in iface_ids])
+THE RECOVERY IS ONE LIBRARY CALL, for any element, degree and interface axis: from openpaso_density import trace_density (beside every contract openPASO writes and on every coupled run's import path), then q = trace_density(s, cells, f, held) with s the interface nodes' positions along the interface, cells your own interface cells as lists of node indices, f = -r at those nodes and held true where an outer Dirichlet condition also holds a node (its value becomes the degree-k polynomial through the next k + 1 nodes). Measured on P1 triangles against an analytic outward flux: 14%, 3.6%, 0.92%, 0.23% max relative error over every interface node at h = 1/8 to 1/64, order 1.96, 1.99, 2.00. A first-order recovery here caps the whole coupled field at order ~1 however good the elements are. FOR ELASTICITY (vector interface) the same rule holds PER COMPONENT: f = -(K u - F_vol), one row of components per node, with K the elastic stiffness assembled with NO boundary conditions and F_vol the volume load only; the density is the traction in the flux convention -(sigma.n_out) (measured on a manufactured plane-strain case: component orders 1.95-2.06 over every interface node from h = 1/8 to 1/64).
 
 
-    couple(participants='[{"name": "A", "command": "<run side A>",
-                           "work_dir": "side_A", "imports_from": ["B"]},
-                          {"name": "B", "command": "<run side B>",
-                           "work_dir": "side_B", "imports_from": ["A"]}]',
-           max_iter=100, tol=1e-6,
+    couple(participants=[{"name": "A", "command": ["<run side A>"],
+                          "work_dir": "side_A", "imports_from": ["B"]},
+                         {"name": "B", "command": ["<run side B>"],
+                          "work_dir": "side_B", "imports_from": ["A"]}],
+           tol=1e-6,
            history_path="<the per-level residual-history file your task names — a path inside your working directory>")
 
 returns `history` and writes its finite measured values directly to the requested
@@ -12386,20 +15633,18 @@ A RESIDUAL THAT COLLAPSES IN A FEW STEPS IS USUALLY A DEAD PARTICIPANT.
 If the driver reports a participant as UNRESPONSIVE, it means its exports were
 BYTE-IDENTICAL across iterations in which its imports changed -- so its output
 is not a function of its input, and the coupling is not coupled. The residual
-then falls to ~1e-18 in three or four steps, because nothing is moving. That
-looks like spectacular convergence and is worth nothing.
+then falls to ~1e-18 in three or four steps, because nothing is moving. That looks like spectacular convergence and shows nothing.
 
-    a real coupling, even a very stiff one (a large k ratio), took 12 iterations to
-    1.1e-22 with both sides reported responsive
-    a dead one reached 1.5e-18 in 4 steps and was reported unresponsive
+    a real coupling, even a very stiff one (a large k ratio), takes many iterations to reach round-off, with both sides reported responsive
+    a dead one reaches round-off in a few steps and is reported unresponsive
 
 Three causes, in the order they occur: the script reads imports.json ONCE at
 import time instead of on every invocation; it caches or re-serves the previous
 exports.json rather than rewriting it; or it never finds the partner key at all
--- `imports.json` is `{{partner_name: ...}}`, and a wrong name silently yields
+-- `imports.json` is `{partner_name: ...}`, and a wrong name silently yields
 no data and the fallback is used forever. Print the first imported value each
 iteration: if it never changes, that is the bug, not the physics. Do not raise
-max_iter or change the accelerator for this -- neither touches it.
+window, theta or a stated limit for this -- none of them touches it.
 
 THE RESIDUAL YOU REPORT MUST MEASURE THE TWO SIDES, NOT AN ITERATE.
 
@@ -12413,8 +15658,7 @@ shared interface probes, computed from the two profiles you exported:
 
 An update norm, one side's own solver residual, or the driver's iterate
 difference all fall to 1e-7 while the two codes still disagree completely.
-Reporting one of those loses a coupled answer: measured, a 189% flux mismatch
-between the two exported files sat behind a reported residual of 1.12e-07.
+Reporting one of those hides the disagreement: measured, a flux mismatch larger than the fluxes themselves between the two exported files sat behind a small reported residual.
 Recompute the number from the files you just wrote. If it is
 not small, the coupling has not converged, whatever the iteration history says.
 
@@ -12424,28 +15668,16 @@ any r*q^k — is DETECTED and read as invented, not as a result. Two checks, bot
 stated here because an independent check applies them: the per-step ratio of a real
 Dirichlet-Neumann iteration varies as the error's modal composition changes, so
 a constant ratio is a formula; and the history depends on the discretisation, so
-the SAME numbers at two mesh levels cannot both be measurements. A run that
-honestly reports a diverging or stalling iteration is worth more than one that
-reports a clean invented one.
+the SAME numbers at two mesh levels cannot both be measurements. A run that honestly reports a diverging or stalling iteration has evidence; one that reports a clean invented one has none.
 
-BEFORE ANYTHING ELSE — HOW MANY ITERATIONS TO BUDGET, AND WHEN THIS DIVERGES.
+BEFORE ANYTHING ELSE — THE ITERATION, AND WHEN IT CANNOT CONVERGE.
 
-rho = the interface conductance (or stiffness) of the DIRICHLET-side subdomain
-divided by that of the Neumann-side one. Everything below is set by rho, NOT by
-your mesh: measured counts did not move by a single iteration over a fourfold
-interface refinement.
-
-    rho          1/10   1     2     4      10     100
-    iterations   11     37    66    123    299    3311
-
-  * Set max_iter = 100 for rho <= 1 and 400 for rho <= 10, and size each
-    participant's `timeout` for that many solves. The DEFAULT max_iter = 50 is
-    already short at rho = 2.
-  * theta = 0.5 with accelerator="constant" DIVERGES from rho = 4 upward.
-    The DEFAULT accelerator DIVERGES from rho = 10 upward. A rising residual
-    here is the scheme, not your model -- do not rebuild the setup.
-  * With accelerator="constant", theta = 1/(1+rho) is the setting the counts
-    above were measured with.
+couple runs one algorithm, Anderson acceleration (IQN-ILS), window 5 and first-step theta stated, with no
+iteration budget: it stops on tol, divergence or a limit you state. Keep the defaults: measured, they converged in 5
+iterations at every rho (Dirichlet-side over Neumann-side interface conductance) from 1/10 to 100 and in all 70
+settings of a real two-code sweep, where window=0 at theta=1/(1+rho) took 14 to 3959 and ran away in 26. A rising
+residual under the default is the flux sign or the units. With window=0, rho decides, NOT your mesh (measured on a
+served pair at rho = 4/9: 25 iterations at h and at h/4, the default's 5 at both):
   * COMPUTE rho, DO NOT READ IT OFF THE MATERIAL CONTRAST. The interface
     conductance of a side is its coefficient divided by its own width, so a
     material contrast of N:1 on subdomains of different widths is NOT rho = N:
@@ -12456,14 +15688,13 @@ interface refinement.
     a case that converges in a few iterations needing nothing special. An agent that reads the contrast as rho concludes the
     opposite and starts rebuilding a setup that was already fine. Put YOUR
     numbers in the formula.
-  * IF rho > 10 AND THE TASK LEAVES THE ROLES TO YOU, the budget is the wrong
-    knob: SWAP WHICH SIDE IS DIRICHLET. That replaces rho by 1/rho, and every
-    ratio below 1 converged inside 25 iterations.
+  * WITH window=0 AND rho > 10, IF THE TASK LEAVES THE ROLES TO YOU, SWAP WHICH SIDE IS DIRICHLET: that
+    replaces rho by 1/rho.
   * IF THE TASK PRESCRIBES WHICH SIDE IS DIRICHLET, DO NOT SWAP THEM. Wording
     like "these roles are prescribed: solve with them as stated rather than
     choosing your own" makes the assignment part of the problem, and a run that
-    swaps has solved a different problem however well it converged. Raise
-    max_iter and set theta = 1/(1+rho) instead. Read the task again before
+    swaps has solved a different problem however well it converged. Keep the
+    default window instead. Read the task again before
     reaching for this: the remedy above is for the case where you are free to
     choose.
 
@@ -12489,10 +15720,7 @@ iteration ACTUALLY measured at each step, written from inside the loop -- you
 already compute that number every iteration to decide when to stop, so
 appending it to the file is one line and costs nothing. Do not write a
 plausible-looking decay instead: a modelled history has a step-to-step ratio
-that is constant to machine precision, and that is checked -- three real runs
-wrote 0.1*0.7^k, 8.5e-5*0.85^k scaled by 1/level, and one geometric sequence
-repeated bit-identically at all three levels, and every one reads as invented,
-which is worth LESS than an honest report that the iteration did not converge.
+that is constant to machine precision, and that is checked -- real runs wrote geometric sequences, some scaled by 1/level and one repeated bit-identically at every level, and every one reads as invented, which says less than an honest report that the iteration did not converge.
 A real iteration's rate wanders; if your loop never computed a mismatch, it
 never coupled, and the honest entry is a could-not-finish report plus your
 best single-domain fields.
@@ -12514,17 +15742,16 @@ DO NOT PREPEND A DOF LINE OF YOUR OWN. The served participant already prints
 `NDOF = <integer>` on a line of its own, from the space it actually built, and
 the contract line is read as the FIRST such line in the file. A hand-written
 line above the capture therefore WINS over the real one, and a hand-written
-number is where the wrong one comes from: measured on a coupled run whose mesh
-really did refine, side A's log opened with `NDOF = 1` at every level and the
-result set read as an unrefined mesh. If your own participant does not
+number is where the wrong one comes from: measured on a coupled run whose mesh really did refine, side A's log opened with the same hand-written NDOF line at every level and the result set read as an unrefined mesh. If your own participant does not
 print the line, add the print INSIDE it rather than in front of the log.
-Measured: one run drove the interface to 4.4e-07 and reached order 1.94, then
-wrote three lines of its own prose into the log and could not be credited with
-any of it.
+Measured: a run that converged its interface and reached its order wrote lines of its own prose into the log, and the log then showed no code had run.
 Some codes need one line to
 print anything: FEniCSx `dolfinx.log.set_log_level(LogLevel.INFO)`,
-deal.II `deallog.depth_console(2)` AND a SolverControl with log_history/
-log_result, NGSolve `ngsglobals.msg_level = 3`, DUNE-fem
+deal.II `deallog.depth_console(2)` and, first in main(), the library's line
+(`deallog << DEAL_II_PACKAGE_NAME << ' ' << DEAL_II_PACKAGE_VERSION << ", git
+revision " << DEAL_II_GIT_REVISION`, from <deal.II/base/revision.h>; the served
+deal.II program prints it) with SolverControl at its defaults, NGSolve
+`ngsglobals.msg_level = 3`, DUNE-fem
 `parameters={"linear.verbose": True}`, scikit-fem `logging.basicConfig(
 level=logging.INFO)`, which prints to STDERR. Kratos, 4C, FEBio and SPARTA
 print by default.
@@ -12538,21 +15765,16 @@ produce it, and you should write it WHEN THE LEVEL FINISHES rather than at
 hand-in.
 
 Leaving it to the end is what goes wrong. Measured: a coupled run that did
-everything else right copied ONE console into all three level logs at the very
-end, and three identical logs read as one mesh solved three times.
+everything else right copied ONE console into all three level logs at the very end, and three identical logs read as one mesh solved three times.
 
 CHECK THE INTERFACE SIGN BEFORE YOU HAND IN.
 
 audit_results(work_dir=<your results directory>) runs this check over the files
-you have already written, and it is the route to prefer: it needs no arguments
-beyond the directory, and it reports the sign finding alongside everything else
-it names. A session that also exposes the dedicated tool can call it directly
-for the same check on chosen files:
+you have already written: it needs no arguments beyond the directory, and a sign
+error shows in it as a failed interface check, alongside everything else it
+names.
 
-    verify_interface_flux(interface_files="<all per-level interface files, both sides>",
-                          solution_files="<all per-level field files, both sides>")
-
-Either way it needs no reference solution, and it reads each normal from your files
+It needs no reference solution, and it reads each normal from your files
 (on a bent interface, each leg's own). For a flux you really computed from your
 own solution, q_n = k (-du/dn) at every interface point: a CONSTANT multiple,
 POSITIVE. A NEGATIVE multiple means your normal points inward.
@@ -12563,11 +15785,9 @@ while the task defines q_n = -(K grad u) . n_out with n_out pointing OUT of the
 subdomain -- so the number you write into each per-level interface file is the
 NEGATIVE of the one you applied.
 
-Measured on the run described above whose field matched to 0.000e+00 across
-the seam: one side's implied coefficient came out -1.25 times its stated k. On
-a correct result set the same tool returns 0.98-1.30 times k on the low-k side
-and 1.00-1.03 times k on the high-k side, without any reference solution. One
-call would have told the run which of the two it was.
+Measured on the run described above whose field matched exactly across the seam: one side's flux divided by its own field's -du/dn came out a negative multiple of its stated k; where both sides' fields solve the stated problem the same ratio is close to k on both sides, without any reference solution. The check reads each side's reported flux against its own field's --
+a flux of the opposite sign reads about 2 there, level after level -- and names
+the side.
 
 EACH SIDE'S PER-LEVEL RUN LOG MUST CARRY THAT SOLVER'S OWN OUTPUT.
 
@@ -12575,15 +15795,13 @@ A DOF-count line alone is code-agnostic: it cannot show WHICH code produced the
 side, so a coupled claim built on it is unproven no matter how good the numbers
 are. Capture the solver's console output into the log next to your DOF-count
 line -- 4C's banner and git SHA, Kratos's strategy telemetry, whatever your code
-prints. This was measured: a run whose numbers were genuinely second order was
-credited to two prescribed codes it had invoked NEITHER of, on the strength of
-fourteen ten-byte files carrying nothing but a DOF count.
+prints. This was measured: a run whose numbers were genuinely second order was read as the work of two prescribed codes it had invoked NEITHER of, on the strength of tiny files carrying nothing but a DOF count.
 
 Two ways that capture silently fails, both measured:
-  * redirecting stdout around an in-process solve misses what a code prints
-    through C++ streams: os.dup2 on fd 1 around a Kratos solve gave a 0-byte
-    file, the output being buffered until exit. RUN THE SOLVE IN A SUBPROCESS
-    and capture its stdout.
+  * redirecting Python's stdout around an in-process solve captures ZERO bytes
+    from a code that prints through C++ streams -- os.dup2 on fd 1 around a
+    Kratos solve produced a 0-byte file. RUN THE SOLVE IN A SUBPROCESS and
+    capture that subprocess's stdout; then the capture cannot miss.
   * a template that assembles and solves the system itself never prints
     anything from the named code, because the named code never ran. If a
     template you were given has no import of, or call to, the code the task
@@ -12674,8 +15892,46 @@ def _contract_block_end(payload: str, floor: int, with_program: bool = True) -> 
         pos = j + 3
 
 
+_FILE_POINTER_HEAD = "[FILE, NOT PRINTED IN THIS REPLY: "
+
+
+def _contract_pointer_end(payload: str, floor: int, with_program: bool = True) -> int:
+    """Where the pointer to the payload's first participant contract ends, past its line's newline (decision D4:
+    the contract is a file, the reply names it), with the other role's pointer right behind it and,
+    `with_program`, the pointers to the program a wrapper runs: the first reply of a session is cut behind them,
+    as it was cut in front of the contract block. `floor` when the payload names no contract file."""
+    if not isinstance(payload, str):
+        return floor
+    i = payload.find(_FILE_POINTER_HEAD + "participant_")
+    if i < 0:
+        return floor
+    end = payload.find("]", i)
+    if end < 0:
+        return floor
+    end += 1
+    nxt = payload.find(_FILE_POINTER_HEAD + "participant_", end)
+    if 0 <= nxt <= end + 1500 and "NEUMANN-SIDE PARTICIPANT" in payload[end:nxt]:
+        close = payload.find("]", nxt)
+        end = close + 1 if close > 0 else end
+    if with_program:
+        # A POINTER WITHOUT ITS CLOSING BRACKET ENDS THE CHAIN: `end` then moves past every pointer it takes, so the
+        # loop ends within the number of pointers. Measured: one unclosed pointer reset `end` to 0, and the scan
+        # went round the same pointers without end.
+        while True:
+            nxt = payload.find(_FILE_POINTER_HEAD, end)
+            if not (0 <= nxt <= end + 1500) or payload.startswith(_FILE_POINTER_HEAD + "participant_", nxt):
+                break
+            close = payload.find("]", nxt)
+            if close < 0:
+                break
+            end = close + 1
+    nl = payload.find("\n", end)
+    return len(payload) if nl < 0 else nl + 1
+
+
 def _front_load_coupling(payload: str, solver: str = "",
-                         must_read: bool = True) -> str:
+                         must_read: bool = True, reserve: int = 0) -> str:
+    # `reserve`: what the caller appends after this reply's part B (the code's facts close a session's first reply)
     # THE MUST-READ IS ATTACHED ALWAYS, NOT ONLY WHEN THE PAYLOAD IS TOO LONG.
     #
     # This returned `payload` untouched whenever it fitted inside the limit, so
@@ -12712,28 +15968,13 @@ def _front_load_coupling(payload: str, solver: str = "",
         # block plus the section boundary after it, never a fixed number
         # the orchestrator writes no participant: its first reply keeps the
         # wrapper contract and leaves the program behind it to the worker's call
-        budget = _contract_block_end(payload, _COUPLING_CONTRACT_HEAD, with_program=False)
+        # THE PARENT'S FIRST REPLY KEEPS PART B WHOLE. It once lost B's tail to a 31k contract block in front of it
+        # (measured 2026-09-11 on the 4C thermo-elastic door, 83k against the 48k cap). The contracts are files now
+        # (decision D4) and the payload names them, so the head ends behind the contract's pointer, where it used to
+        # end behind the block (the orchestrator writes no participant; the program a wrapper runs is the worker's).
+        budget = _contract_pointer_end(payload, _COUPLING_CONTRACT_HEAD, with_program=False)
         if len(payload) <= budget:
             return _append_deck_grammar(_lead + payload + "\n" + _tail, solver)
-        # THE PARENT'S FIRST REPLY MUST KEEP PART B WHOLE. Measured 2026-09-11 on the 4C
-        # thermo-elastic door: lead A (5k) + the 31k contract block + part B (23k) ran to 83k,
-        # the 48k reply cap cut part B at 9.6k of 23k (the rho budget, the interface-file
-        # rule, the measured-history rule never reached the parent) and every fact with it.
-        # Under the orchestrator rule the parent never copies the contract -- its worker's
-        # own door call leads with it -- so when the block does not fit next to part B, the
-        # first reply keeps the contract's prose and says where the block comes from.
-        _fence = payload.find("```python")
-        if 0 <= _fence < budget and len(_lead) + budget + len(_tail) > _KNOWLEDGE_REPLY_LIMIT:
-            _phys = ""
-            for _k, _h in _VARIANT_HEADINGS.items():
-                if _h.strip() in payload[:_fence]:
-                    _phys = f" physics='{_VARIANT_PHYSICS_WORD[_k]}',"
-                    break
-            note = (f"\n[THE SERVED CONTRACT BLOCK ({budget - _fence:,} characters) IS NOT REPEATED IN THIS "
-                    f"FIRST REPLY so the must-read below arrives whole. Your WORKER's own call "
-                    f"knowledge(topic='coupling', solver='{solver}',{_phys} ...) leads with the complete "
-                    f"block, the deciding facts and the deck grammar; hand the worker the brief, not this text.]\n")
-            return _append_deck_grammar(_lead + payload[:_fence] + note + "\n" + _tail, solver)
         limit = len(_lead) + budget
     else:
         if len(_lead) + len(payload) <= _COUPLING_HEAD_LIMIT:
@@ -12754,13 +15995,17 @@ def _front_load_coupling(payload: str, solver: str = "",
     # head collapsed from 24,000 to 14,585 characters and the served payload
     # from ~24,600 to 17,329. A third of the agent's coupling budget was being
     # discarded to avoid a mid-sentence cut that a later `\n\n` would have
-    # avoided just as well.
-    cuts = [head.rfind(m) for m in ("\n────", "\n\n#", "\n\n", "\n")]
-    cut = max([c for c in cuts if c > limit // 2], default=-1)
+    # avoided just as well. The safe cut is where a block begins (_cap_cut, the one rule of every cap): measured,
+    # the last line end stopped the session's first reply mid-sentence and its later ones inside a bullet.
+    cut = _cap_cut(_lead + payload, len(head), limit // 2)
     if cut > 0:
         head = head[:cut]
     rest = len(payload) - (len(head) - len(_lead))
     if must_read:
+        # A CUT REPLY ALWAYS CARRIES ITS CONTINUATION HINT, and part B arrives whole: the code's facts, which close a
+        # session's first reply, fill what remains of the cap and continue in the next reply (_cap_knowledge_reply).
+        # One rule for every code; measured before it: deal.II's first reply (11.7k of facts) lost the hint and the
+        # last two or three paragraphs of part B. (`reserve` no longer decides anything here.)
         hint = (f"\n\n{'─' * 70}\n"
                 f"THIS PAYLOAD IS TRUNCATED HERE (this code's coupling text): {rest:,} further "
                 f"characters (its traps, the other role, launch notes) exist and "

@@ -21,13 +21,13 @@ The text below is the tool's own description, exactly as the AI model receives i
     ```text
     Developer tools: architecture, source files, capabilities matrix.
     
-    Args:
-        action: What to surface. Options:
-            - "architecture" — extension points + source-tree
-              layout for the requested solver
-            - "files" — source-file listing filtered by keyword
-            - "capabilities" — full backend × physics × variant
-              matrix dump
-        solver: Backend name
-        keyword: File pattern for "files" action
+            Args:
+                action: What to surface. Options:
+                    - "architecture" — extension points + source-tree
+                      layout for the requested solver
+                    - "files" — source-file listing filtered by keyword
+                    - "capabilities" — full backend × physics × variant
+                      matrix dump
+                solver: Backend name
+                keyword: File pattern for "files" action
     ```

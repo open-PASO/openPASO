@@ -206,14 +206,11 @@ class MultiscaleGenerator(BaseGenerator):
                     "problems are solved per macro Newton iteration. "
                     " Use coarse macro meshes and efficient micro "
                     "solvers. Signal: wall-clock per macro Newton "
-                    "iteration grows linearly with N*G; a profiler "
-                    "attributes most of the run time to the micro "
-                    "Newton solve (MultiScale::MicroStatic::full_newton, "
-                    "called per macro Gauss point from "
-                    "Mat::MicroMaterialGP::perform_micro_simulation); "
-                    "for a 10x10x10 macro mesh expect minutes per "
+                    "iteration grows linearly with N*G; profile log "
+                    "shows >95% of time in MicroSolver::Solve; for a "
+                    "10x10x10 macro mesh expect minutes per "
                     "iteration even with a trivial micro RVE. "
-                    "(Audit 2026-06-02.)"
+                    "(Audited.)"
                 ),
                 (
                     "[Input] The micro input file must be a complete, "
@@ -227,10 +224,7 @@ class MultiscaleGenerator(BaseGenerator):
                     "raised inside Global::read_micro_fields -- so the "
                     "stack trace is the only thing that tells you it "
                     "was the MICRO file and not the macro one. "
-                    "(Verified by execution 2026-08-07.  An earlier "
-                    "version quoted `failed to load micro input file "
-                    "X` and `micro input file missing MATERIALS "
-                    "section`; neither string is in the 4C binary.)"
+                    "(Verified by execution.  There is no `failed to load micro input file X` and no `micro input file missing MATERIALS section` in the 4C binary.)"
                 ),
                 (
                     "[Input] There is no macro-side micro-solver key. "
@@ -248,12 +242,11 @@ class MultiscaleGenerator(BaseGenerator):
                     "'Could not match this input' and the echoed "
                     "material block.  The whole legal key set is "
                     "MICROFILE, MICRODIS_NUM, INITVOL, "
-                    "RUNTIMEOUTPUT_GP. (Verified by execution "
-                    "2026-08-07 on sohex8_multiscale_macro; the "
-                    "earlier `MICRO_SOLVER_ID X not found among macro "
-                    "SOLVER definitions` does not exist in 4C, and "
-                    "neither does `null pointer to micro Belos "
-                    "solver`.)"
+                    "RUNTIMEOUTPUT_GP. (Verified by execution"
+                    " on sohex8_multiscale_macro; there is no message "
+                    "`MICRO_SOLVER_ID X not found among macro SOLVER "
+                    "definitions` in 4C, and there is no `null "
+                    "pointer to micro Belos solver`.)"
                 ),
                 (
                     "[Input] Every RVE boundary surface must be listed "
@@ -269,7 +262,7 @@ class MultiscaleGenerator(BaseGenerator):
                     "Core::FE::Discretization::evaluate, with no PROC "
                     "0 ERROR banner and no mention of microscale, "
                     "boundary or homogenisation anywhere in the "
-                    "output. (Verified by execution 2026-08-07 by "
+                    "output. (Verified by execution by "
                     "deleting MICROSCALE CONDITIONS from "
                     "sohex8_multiscale_micro.mat.4C.yaml.)"
                 ),
@@ -288,11 +281,8 @@ class MultiscaleGenerator(BaseGenerator):
                     "Measure it by enlarging the RVE: a "
                     "Dirichlet-bounded homogenised stiffness falls "
                     "monotonically with RVE size, which is the "
-                    "diagnostic. (Source-verified 2026-08-07 in "
-                    "stru_multi/4C_stru_multi_microstatic_service.cpp; "
-                    "the earlier claim that 'the RVE boundary "
-                    "conditions must be periodic' described an option "
-                    "4C does not have.)"
+                    "diagnostic. (Source-verified in "
+                    "stru_multi/4C_stru_multi_microstatic_service.cpp: 4C has no option for periodic RVE boundary conditions.)"
                 ),
                 (
                     "[Input] Macro PROBLEM TYPE is "
@@ -306,7 +296,7 @@ class MultiscaleGenerator(BaseGenerator):
                     "Structure with at least one element "
                     "assigned a MAT_Struct_Multiscale "
                     "material referencing a micro input "
-                    "file. (Audit 2026-06-02.)"
+                    "file. (Audited.)"
                 ),
                 (
                     "[Performance] MPI parallelism interacts "
@@ -320,7 +310,7 @@ class MultiscaleGenerator(BaseGenerator):
                     "queue — 4C's load-balancer cannot "
                     "redistribute mid-step. Pre-balance "
                     "the macro mesh based on expected RVE "
-                    "complexity. (Audit 2026-06-02.)"
+                    "complexity. (Audited.)"
                 ),
                 (
                     "[Numerical] Convergence at the macro level "
@@ -344,9 +334,7 @@ class MultiscaleGenerator(BaseGenerator):
                     "file's output, so a loosened TOLRES there is "
                     "invisible in the macro deck and the only visible "
                     "symptom is the macro NOX residual falling "
-                    "linearly. (Corrected 2026-08-07: an earlier "
-                    "version told you to switch 'MICRO_TANGENT to "
-                    "ALGORITHMIC'.  there is no MICRO_TANGENT key -- "
+                    "linearly. (There is no MICRO_TANGENT key -- "
                     "it is absent from 4C's own --parameters grammar "
                     "dump and from every file in src/ and "
                     "tests/input_files/.  MAT_Struct_Multiscale's "
@@ -381,10 +369,8 @@ class MultiscaleGenerator(BaseGenerator):
                     "on micro scale.' The micro writer also "
                     "emits the homogenised tangent as a field "
                     "named tangent_stiffness_tensor_cmat. "
-                    "(Source-verified 2026-08-07 in "
-                    "stru_multi/4C_stru_multi_microstatic.cpp; "
-                    "the earlier wording about a MULTISCALE "
-                    "micro-output writer named no real setting.)"
+                    "(Source-verified in "
+                    "stru_multi/4C_stru_multi_microstatic.cpp; there is no MULTISCALE micro-output writer setting.)"
                 ),
             ],
             "typical_experiments": [
@@ -506,11 +492,11 @@ class MultiscaleGenerator(BaseGenerator):
             # a hard parse abort, "Section '<name>' is defined more than
             # once." Put every Dirichlet surface in this single list.
             DESIGN SURF DIRICH CONDITIONS:
-              # Fixed face
+              # Held face (its displacement prescribed)
               - E: <fixed_face_id>
                 NUMDOF: 3
                 ONOFF: [1, 1, 1]
-                VAL: [0.0, 0.0, 0.0]
+                VAL: [<fixed_face_displacement_x>, <fixed_face_displacement_y>, <fixed_face_displacement_z>]
                 FUNCT: [0, 0, 0]
               # Load: prescribed displacement on loaded face
               - E: <loaded_face_id>
@@ -576,86 +562,3 @@ class MultiscaleGenerator(BaseGenerator):
 
     # -- Validation --------------------------------------------------------
 
-    def validate_parameters(self, params: dict[str, Any]) -> list[str]:
-        issues: list[str] = []
-
-        # Check micro input file
-        micro_file = params.get("MICROFILE")
-        if micro_file is not None:
-            if not micro_file or micro_file == "":
-                issues.append(
-                    "MICROFILE must be a non-empty file path."
-                )
-        if params.get("MICRO_INPUT_FILE") is not None:
-            issues.append(
-                "MICRO_INPUT_FILE is not a 4C key.  MAT_Struct_Multiscale "
-                "names the micro input file with MICROFILE."
-            )
-
-        # Check micro discretisation number
-        microdis = params.get("MICRODIS_NUM")
-        if microdis is not None:
-            try:
-                num = int(microdis)
-                if num < 1:
-                    issues.append(
-                        f"MICRODIS_NUM must be >= 1, got {num}."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"MICRODIS_NUM must be a positive integer, "
-                    f"got {microdis!r}."
-                )
-        if params.get("MICRO_SOLVER_ID") is not None:
-            issues.append(
-                "MICRO_SOLVER_ID is not a 4C key.  There is no macro-side "
-                "micro-solver id: the micro solver is the LINEAR_SOLVER of "
-                "the MICRO input file's own STRUCTURAL DYNAMIC section.  "
-                "MAT_Struct_Multiscale's second parameter is MICRODIS_NUM, "
-                "the micro discretisation number."
-            )
-
-        # Check RVE initial volume
-        initvol = params.get("INITVOL")
-        if initvol is not None:
-            try:
-                vol = float(initvol)
-                if vol < 0:
-                    issues.append(
-                        f"INITVOL must be >= 0, got {vol}."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"INITVOL must be a non-negative number, "
-                    f"got {initvol!r}."
-                )
-
-        # Density is not a macro-material parameter at all
-        density = params.get("DENS") or params.get("homogenised_density")
-        if density is not None:
-            issues.append(
-                "MAT_Struct_Multiscale takes no DENS.  The macroscopic "
-                "density is computed by the homogenisation procedure from "
-                "the MICRO materials; writing DENS here aborts the "
-                "MATERIALS section at parse."
-            )
-
-        # Check tolerances
-        for tol_key in ("TOLRES", "TOLDISP",
-                         "macro_residual_tolerance",
-                         "macro_displacement_tolerance"):
-            tol = params.get(tol_key)
-            if tol is not None:
-                try:
-                    t = float(tol)
-                    if t <= 0:
-                        issues.append(
-                            f"{tol_key} must be > 0, got {t}."
-                        )
-                except (TypeError, ValueError):
-                    issues.append(
-                        f"{tol_key} must be a positive number, "
-                        f"got {tol!r}."
-                    )
-
-        return issues

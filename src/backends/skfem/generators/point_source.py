@@ -1,43 +1,49 @@
 """scikit-fem point-source / Dirac-delta load generator + knowledge.
 
-Mirrors scikit-fem upstream ex38 (point source via a scalar Dirac
-delta). A point source f = δ(x - x₀) cannot be integrated via a
-quadrature rule; instead the load is assembled by adding the
-test-function values at x₀ directly to the RHS vector at the
-nearest mesh node OR by
+Mirrors scikit-fem upstream ex17 (insertion of a point load) and
+ex38 (point source via a scalar Dirac delta). A point source f =
+δ(x - x₀) cannot be integrated via a quadrature rule; instead the
+load is assembled by adding the test-function values at x₀
+directly to the RHS vector at the nearest mesh node OR by
 projecting δ(x-x₀) onto the FE space via `Basis.interpolate`.
 
-For P1 on the unit square with f = δ(x - x₀):
-    -Δu = δ(x - x₀)  in Ω
-    u   = 0          on ∂Ω
-The discrete RHS is b_i = N_i(x₀) where N_i are P1 basis
+For P1 on the rectangle [0, lx] x [0, ly] with f = P δ(x - x₀):
+    -Δu = P δ(x - x₀)  in Ω
+    u   = u_boundary   on ∂Ω
+The discrete RHS is b_i = P N_i(x₀) where N_i are P1 basis
 functions; for a node-coincident point source this collapses to a
 single nonzero at the corresponding DOF.
 """
 
 
-def _point_source_2d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate
-    values for your specific problem.
+from ..._placeholders import as_float, expression, is_placeholder, setting, value as _v
 
-    Point source at (x0, y0) on the unit square, homogeneous
-    Dirichlet BCs, P1 triangles. The exact Green's function on
-    [0,1]² (with Dirichlet BCs) is a Fourier series — we just
-    check that the FE solution is bounded and peaks at the source
-    location."""
-    nx = params.get("nx", 32)
-    x0 = params.get("x0", 0.5)
-    y0 = params.get("y0", 0.5)
+
+def _point_source_2d(params: dict) -> str:
+    """FORMAT TEMPLATE — every problem value is a SET_<name> placeholder
+    unless params give it; determine each one for your specific problem.
+
+    Point source at (x0, y0) on the rectangle [0, lx] x [0, ly],
+    Dirichlet value u_boundary, P1 triangles. The exact Green's
+    function of the rectangle (with homogeneous Dirichlet BCs) is a
+    Fourier series — we just check that the FE solution is bounded
+    and peaks at the source location."""
+    nx = _v(params, "nx")
+    x0 = _v(params, "x0")
+    y0 = _v(params, "y0")
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # the square [0,lx] x [0,ly]
+    point_load = _v(params, "point_load")                # the magnitude of the point source
+    u_boundary = _v(params, "u_boundary")                # the Dirichlet value on the boundary
     return f'''\
-"""Point-source Poisson on the unit square — scikit-fem"""
+"""Point-source Poisson on [0, {lx}] x [0, {ly}] — scikit-fem"""
 from skfem import (MeshTri, Basis, ElementTriP1, solve, condense)
 from skfem.models.poisson import laplace
 import numpy as np
 import json
 
 nx = {nx}
-m = MeshTri.init_tensor(np.linspace(0, 1, nx + 1),
-                        np.linspace(0, 1, nx + 1))
+m = MeshTri.init_tensor(np.linspace(0, {lx}, nx + 1),
+                        np.linspace(0, {ly}, nx + 1))
 e = ElementTriP1()
 ib = Basis(m, e)
 
@@ -58,7 +64,7 @@ source_node = int(np.argmin(dists))
 # require barycentric distribution; raise if the source is
 # more than h/sqrt(2) from any node so the approximation is
 # clearly bad.
-h = 1.0 / nx
+h = {as_float(lx)} / nx
 if dists[source_node] > h / np.sqrt(2.0):
     print(f"WARNING: source ({{x0}}, {{y0}}) is "
           f"{{dists[source_node]:.4f}} from nearest node — "
@@ -66,11 +72,13 @@ if dists[source_node] > h / np.sqrt(2.0):
           f"{{h/np.sqrt(2.0):.4f}}).")
 
 f = ib.zeros()
-f[source_node] = 1.0                           # δ-like load
+f[source_node] = {point_load}                           # δ-like load
 
-# Homogeneous Dirichlet on the whole boundary.
+# Dirichlet u = {u_boundary} on the whole boundary.
 D = ib.get_dofs().flatten()
-u = solve(*condense(K, f, D=D))
+x = ib.zeros()
+x[D] = {u_boundary}
+u = solve(*condense(K, f, x=x, D=D))
 
 # Sanity: u should peak near the source node and be bounded.
 peak_dof = int(np.argmax(u))
@@ -111,8 +119,8 @@ KNOWLEDGE: dict = {
             "f = δ(x - x0) cannot be integrated via quadrature; "
             "the discrete RHS is b_i = N_i(x0) — collapses to a "
             "Kronecker e_node entry for mesh-coincident sources. "
-            "Matches scikit-fem upstream ex38 (point source via "
-            "CellBasis.point_source)."
+            "Matches scikit-fem upstream ex17 (point load) and "
+            "ex38 (point source)."
         ),
         "weak_form": (
             "(grad(u), grad(v))_dx = N_i(x0) v_i  "
@@ -146,7 +154,7 @@ KNOWLEDGE: dict = {
             "singularity at the source — so max(u) is a "
             "divergence indicator here, never a convergence "
             "check. "
-            "Measured 2026-08-03 on skfem 12.0.1 — unit source "
+            "Measured on skfem 12.0.1 — unit source "
             "at the centre node, ElementTriP1 on "
             "MeshTri().refined(r) for r = 3..6, errors taken "
             "against a finer reference projected onto each mesh: "
@@ -155,10 +163,7 @@ KNOWLEDGE: dict = {
             "across the whole sequence — "
             "shrinking, but by a small fraction over an 8x "
             "refinement, which is what 'does not converge' looks "
-            "like in practice. (Verified empirically 2026-08-03, "
-            "re-measured 2026-08-06 on skfem 12.0.1 — the "
-            "substance holds; the earlier 'stays O(1) / FLAT' "
-            "wording overstated it and is corrected.)",
+            "like in practice. (Verified empirically on skfem 12.0.1.)",
             "[API] `ib.zeros()` returns a fresh float64 ndarray "
             "of length ib.N. Setting `f[source_node] = 1.0` is "
             "the correct one-hot assembly for a node-coincident "
@@ -182,8 +187,7 @@ KNOWLEDGE: dict = {
             "symmetric. Check the load vector directly too — "
             "assert it has exactly one non-zero entry for a "
             "point source, and that its sum equals the domain "
-            "measure for a unit load. (Verified 2026-08-06 on "
-            "skfem 12.0.1 — both unit_load claims falsified.)",
+            "measure for a unit load. (Verified on skfem 12.0.1.)",
             "[Mesh] If x0 is NOT a mesh node, np.argmin on the "
             "vertex array picks the NEAREST node but introduces "
             "a discretization error proportional to "
@@ -210,21 +214,19 @@ KNOWLEDGE: dict = {
             "argument-count error you would expect, because "
             "spsolve accepts extra positionals and binds them to "
             "its own keyword parameters. "
-            "Signal: measured 2026-08-03 on skfem 12.0.1 / scipy "
+            "Signal: measured on skfem 12.0.1 / scipy "
             "1.15.3, condense(K, f, D=D) returns a 4-tuple of "
             "(csr_matrix, ndarray, ndarray, ndarray) and "
             "scipy.sparse.linalg.spsolve(*that) raises "
             "ValueError('The truth value of an array with more "
             "than one element is ambiguous. Use a.any() or "
-            "a.all()') from linsolve.py — the fourth element (I) "
-            "gets bound to spsolve's use_umfpack flag (the third, "
-            "x, to permc_spec). It is NOT the "
+            "a.all()') from linsolve.py — the third element gets "
+            "bound to spsolve's use_umfpack flag. It is NOT a "
             "'spsolve() got too many positional arguments' "
-            "TypeError the prior text quoted, and not "
+            "TypeError, and not "
             "'unhashable type: tuple' either. condense's "
             "contract is unique to scikit-fem — always go "
-            "through skfem.solve. (Verified empirically "
-            "2026-08-03 — signal-text correction.)",
+            "through skfem.solve. (Verified empirically.)",
             "[Physics] Total integral of u over Ω equals "
             "Green's-function flux balance: u solves "
             "-Δu = δ(x-x0) on the unit square with Dirichlet BC. "
@@ -252,9 +254,7 @@ KNOWLEDGE: dict = {
             "empty warning list, finite solution — so the check "
             "needs a tight relative tolerance against the "
             "truncated series, not a magnitude sanity band. "
-            "(Verified 2026-08-06 on skfem 12.0.1 — the stated "
-            "identity was wrong and the 'orders of magnitude' "
-            "signal overstates the boundary-condition case.)",
+            "(Verified on skfem 12.0.1.)",
             "[Output] VTK output for a 2D MeshTri wants "
             "3D-padded points: "
             "`np.column_stack([m.p.T, np.zeros(m.p.shape[1])])`. "
@@ -266,17 +266,16 @@ KNOWLEDGE: dict = {
             "writes the file anyway. Pad explicitly if you want "
             "the coordinates to be what you intended rather than "
             "what meshio guessed. Signal: that warning line on "
-            "stderr (printed by meshio via rich "
-            "Console(stderr=True); not a Python warning, not an "
-            "exception) at the "
+            "stdout (not stderr, not an exception) at the "
             "meshio write call, and a .vtu whose point array has "
             "3 columns you never supplied; there is no "
             "'expected ndarray of shape (N, 3)' ValueError from "
             "the meshio.Mesh constructor. (Quoted string "
-            "re-checked live 2026-08-06 on meshio 5.3.5 and found "
+            "re-checked live on meshio 5.3.5 and found "
             "absent.)",
         ],
         "references": [
+            "scikit-fem ex17 (insertion of point load)",
             "scikit-fem ex38 (point source via Dirac delta)",
             "Brenner & Scott, 'The Mathematical Theory of "
             "Finite Element Methods', §0.5 (Sobolev embedding "

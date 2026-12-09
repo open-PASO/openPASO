@@ -3,18 +3,27 @@
 Based on deal.II tutorial step-29 (complex-valued Helmholtz).
 """
 
+from ..._placeholders import value as _v
+
 
 def _helmholtz_2d(params: dict) -> str:
-    """FORMAT TEMPLATE: generates a runnable script. All parameter defaults are placeholders. The user/agent must set values appropriate to the specific problem being solved."""
-    refinements = params.get("refinements", 5)
-    omega = params.get("omega", 10.0)
-    c = params.get("wave_speed", 1.0)
+    """FORMAT TEMPLATE: generates a runnable script. Every problem value is a SET_<name> placeholder unless params give it; determine each one for your specific problem."""
+    refinements = _v(params, "refinements")
+    omega = _v(params, "omega")
+    c = _v(params, "wave_speed")
+    x_min, x_max = _v(params, "x_min"), _v(params, "x_max")   # domain [x_min, x_max]^2
+    degree = _v(params, "degree")                         # FE_Q degree of both components
+    # source: real part exp(-f_a * |p|^2), imaginary part f_im
+    f_a, f_im = _v(params, "f_a"), _v(params, "f_im")
+    u_boundary_re, u_boundary_im = _v(params, "u_boundary_re"), _v(params, "u_boundary_im")   # Dirichlet value
     return f'''\
-/* Helmholtz equation on unit square — deal.II (step-29 inspired)
+/* Helmholtz equation on [{x_min},{x_max}]^2 — deal.II (step-29 inspired)
  * -laplacian(u) - k^2 * u = f  where k = omega / c
  * Complex-valued: split into real and imaginary parts.
  * Uses FESystem with 2 components: (u_re, u_im).
  */
+#include <deal.II/base/logstream.h>
+#include <deal.II/base/revision.h>
 #include <deal.II/grid/tria.h>
 #include <deal.II/grid/grid_generator.h>
 #include <deal.II/dofs/dof_handler.h>
@@ -51,21 +60,26 @@ public:
     values = 0;
     // Localized source in real part
     const double r2 = p.square();
-    values[0] = std::exp(-50.0 * r2);  // real part source
-    values[1] = 0.0;                    // imaginary part source
+    values[0] = std::exp(-{f_a} * r2);  // real part source
+    values[1] = {f_im};                    // imaginary part source
   }}
 }};
 
 int main()
 {{
+  deallog.depth_console(2);   // and SolverControl at its defaults: a log flag adds a line per iteration
+  // the library's own line, its version and git revision from its headers, so the console shows
+  // which code ran whatever the solve (a direct one prints none)
+  deallog << DEAL_II_PACKAGE_NAME << ' ' << DEAL_II_PACKAGE_VERSION << ", git revision " << DEAL_II_GIT_REVISION
+          << std::endl;
   const int dim = 2;
 
   Triangulation<dim> triangulation;
-  GridGenerator::hyper_cube(triangulation, -1, 1);
+  GridGenerator::hyper_cube(triangulation, {x_min}, {x_max});
   triangulation.refine_global({refinements});
 
   // System with 2 components: (u_real, u_imag)
-  FESystem<dim> fe(FE_Q<dim>(1), 2);
+  FESystem<dim> fe(FE_Q<dim>({degree}), 2);
   DoFHandler<dim> dof_handler(triangulation);
   dof_handler.distribute_dofs(fe);
 
@@ -137,10 +151,10 @@ int main()
         }}
     }}
 
-  // Boundary conditions: u = 0 on all boundaries (both components)
+  // Boundary conditions: u = ({u_boundary_re}, {u_boundary_im}) (real, imaginary) on all boundaries
   std::map<types::global_dof_index, double> boundary_values;
   VectorTools::interpolate_boundary_values(dof_handler, 0,
-    Functions::ZeroFunction<dim>(2), boundary_values);
+    Functions::ConstantFunction<dim>(std::vector<double>{{{u_boundary_re}, {u_boundary_im}}}), boundary_values);
   MatrixTools::apply_boundary_values(boundary_values, system_matrix, solution, system_rhs);
 
   // Solve — indefinite system, use GMRES
@@ -223,9 +237,7 @@ KNOWLEDGE = {
         "INDEFINITE — and SolverCG with PreconditionSSOR still "
         "CONVERGED in 126 iterations to residual 7.0e-11, while "
         "SolverGMRES on the same system took 1718. There was no "
-        "breakdown of any kind. (This entry used to quote "
-        "\"SolverCG reports 'breakdown' immediately\"; it does "
-        "not.) Test definiteness explicitly if it matters; do not "
+        "breakdown of any kind. (SolverCG does not report 'breakdown' immediately.) Test definiteness explicitly if it matters; do not "
         "use CG's silence as evidence the system is SPD.",
         "[Syntax] Complex splitting: 2-component FESystem<dim>(FE_Q, 2) "
         "with (u_re, u_im) doubles the DOF count and requires the "

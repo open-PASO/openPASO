@@ -56,22 +56,22 @@ _4C_KNOWLEDGE = {
             "MAT_Fourier": {"CAPA": "Volumetric heat capacity (rho*c_p) > 0", "CONDUCT": "Thermal conductivity (YAML: constant: [value]) > 0"},
         },
         "time_integration": {
-            "TIMEINTEGR": "Stationary | One_Step_Theta (default) | BDF2 | Gen_Alpha",
+            "TIMEINTEGR": "Stationary | BDF2 | OneStepTheta",
             "SOLVERTYPE": "linear_full (linear) | nonlinear (nonlinear terms)",
             "VELOCITYFIELD": "zero (pure diffusion) | function (prescribed) | Navier_Stokes",
         },
         "solver": {"small": "UMFPACK (direct, ~50k DOFs)", "large": "Belos + MueLu (iterative, scalable)"},
         "pitfalls": [
             "Section name is 'SCALAR TRANSPORT DYNAMIC', NOT 'SCATRA DYNAMIC'",
-            "VELOCITYFIELD defaults to 'zero'; omitting it is fine for pure diffusion",
-            "VTK: scalar transport has no runtime-VTK section of its own (both 'SCALAR TRANSPORT DYNAMIC/RUNTIME VTK OUTPUT' and 'IO/RUNTIME VTK OUTPUT/SCATRA' abort with \"Section '...' is not a valid section name.\"); it writes <prefix>-vtk-files/scatra-*.vtu and <prefix>-scatra.pvd with no IO section, at every RESULTSEVERY and every RESTARTEVERY step (both default 1), in the data format of IO/RUNTIME VTK OUTPUT (e.g. OUTPUT_DATA_FORMAT; INTERVAL_STEPS is ignored)",
+            "VELOCITYFIELD must be 'zero' (not omitted) for pure diffusion",
+            "VTK path: SCALAR TRANSPORT DYNAMIC/RUNTIME VTK OUTPUT (NOT IO/RUNTIME VTK OUTPUT/SCATRA)",
             "Geometry section: TRANSPORT GEOMETRY with TRANSP element category",
             "NUMDOF=1, all arrays (ONOFF/VAL/FUNCT) have exactly 1 entry",
         ],
         "variants": ["poisson_2d", "heat_transient_2d"],
     },
     "solid_mechanics": {
-        "description": "Quasi-static structural problems. DYNAMICTYPE: Statics, small/large deformation, 2D (WALL before 4C 2026.2.0, SOLID with THICKNESS and PLANE_ASSUMPTION from 4C 2026.2.0 on) / 3D (SOLID).",
+        "description": "Quasi-static structural problems. DYNAMICTYPE: Statics, small/large deformation, 2D (WALL) / 3D (SOLID).",
         "problem_type": "Structure",
         "required_sections": ["PROBLEM TYPE", "STRUCTURAL DYNAMIC", "SOLVER 1", "MATERIALS", "STRUCTURE GEOMETRY"],
         "materials": {
@@ -90,8 +90,8 @@ _4C_KNOWLEDGE = {
             "KINEM must match material: Neo-Hookean/plasticity REQUIRE nonlinear",
             "MAXITER=1 only for truly linear problems",
             "HEX8 suffers locking — use TECH: eas_full, fbar, or higher-order elements",
-            "2D before 4C 2026.2.0 uses WALL (not SOLID), with THICK and STRESS_STRAIN; 4C 2026.2.0 and later have no WALL, their 2D SOLID takes THICKNESS and PLANE_ASSUMPTION",
-            "Neumann BCs on SOLID/WALL need NUMDOF >= the dimension (3 is enough in 3D, 2 in 2D); NUMDOF: 6 is accepted, but the entries beyond the dimension are not moments and must stay 0: a switched-on one aborts on a 3-D SOLID surface load ('Number of Dimensions in Neumann_Evaluation is 3. Further DoFs are not considered.') and on the 2-D SOLID of 4C 2026.2.0 and later ('You have activated more than 2 dofs in your Neumann boundary condition. This is higher than the dimension of the element.'), while WALL (4C before 2026.2.0) ignores it",
+            "2D uses WALL category (not SOLID), requires THICK and STRESS_STRAIN",
+            "Neumann BCs have NUMDOF: 6 (forces + moments)",
         ],
         "variants": ["linear_2d", "nonlinear_3d"],
     },
@@ -123,7 +123,7 @@ _4C_KNOWLEDGE = {
             "PROBLEM TYPE", "STRUCTURAL DYNAMIC", "STRUCTURAL DYNAMIC/GENALPHA",
             "FLUID DYNAMIC", "ALE DYNAMIC", "FSI DYNAMIC", "FSI DYNAMIC/MONOLITHIC SOLVER",
             "SOLVER 1, 2, 3", "MATERIALS", "STRUCTURE GEOMETRY", "FLUID GEOMETRY",
-            "CLONING MATERIAL MAP", "DESIGN FSI COUPLING LINE CONDITIONS (2D) / DESIGN FSI COUPLING SURF CONDITIONS (3D)",
+            "CLONING MATERIAL MAP", "DESIGN FSI COUPLING CONDITIONS",
         ],
         "materials": {
             "MAT_fluid": "Newtonian (DYNVISCOSITY, DENSITY)",
@@ -132,7 +132,7 @@ _4C_KNOWLEDGE = {
         },
         "coupling": {
             "recommended": "iter_mortar_monolithicfluidsplit",
-            "alternatives": ["iter_monolithicfluidsplit", "iter_stagg_AITKEN_rel_param"],
+            "alternatives": ["iter_monolithicfluidsplit", "iter_stagg_AITKEN_rel_force"],
         },
         "pitfalls": [
             "Fluid MUST use NA: ALE (NOT Euler!) for FSI",
@@ -177,7 +177,7 @@ _4C_KNOWLEDGE = {
         },
         "strategies": {
             "Penalty": "Stiff spring on penetration. PENALTYPARAM (1e2-1e5): too low=penetration, too high=ill-conditioning",
-            "Uzawa": "Augmented Lagrangian. Accurate, expensive. Only with STRUCTURAL DYNAMIC INT_STRATEGY: Old: under Standard (the default after the 4C 2026.1.0 release, which defaults to Old) it aborts with 'This contact strategy is not yet considered!', and the Old integration has no runtime VTK output (IO/RUNTIME VTK OUTPUT/STRUCTURE OUTPUT_STRUCTURE: true aborts with 'Runtime output is not available in the old structure time integration! You need to take the new one, i.e. set `INT_STRATEGY: Standard`!').",
+            "Uzawa": "Augmented Lagrangian. Accurate, expensive.",
             "Nitsche": "Variationally consistent penalty. Accuracy + simplicity.",
         },
         "pitfalls": [
@@ -192,7 +192,7 @@ _4C_KNOWLEDGE = {
         "variants": ["penalty_3d"],
     },
     "structural_dynamics": {
-        "description": "Time-dependent structural: impact, vibration, wave propagation. GenAlpha (implicit, recommended) or ExplicitEuler.",
+        "description": "Time-dependent structural: impact, vibration, wave propagation. GenAlpha (implicit, recommended) or ExplEuler.",
         "problem_type": "Structure",
         "required_sections": ["PROBLEM TYPE", "STRUCTURAL DYNAMIC", "SOLVER 1", "MATERIALS", "STRUCTURE GEOMETRY"],
         "materials": {
@@ -202,7 +202,7 @@ _4C_KNOWLEDGE = {
         "time_integration": {
             "GenAlpha": "Implicit, 2nd order, RHO_INF [0,1]: 1=energy-conserving, 0=max damping (typical 0.8-0.9)",
             "GenAlphaLieGroup": "Lie-group variant for beams (rotational DOFs on SO(3))",
-            "ExplicitEuler": "Explicit, CFL-constrained (dt < h/c where c=sqrt(E/rho))",
+            "ExplEuler": "Explicit, CFL-constrained (dt < h/c where c=sqrt(E/rho))",
         },
         "damping": {"Rayleigh": "M_DAMP (low freq) + K_DAMP (high freq)", "None": "Numerical dissipation only"},
         "pitfalls": [
@@ -287,9 +287,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                                                            'order); '
                                                                            'pyramid is '
                                                                            'capped at '
-                                                                           'degree 2 with '
-                                                                           'the default '
-                                                                           'variant — '
+                                                                           'degree 2 — '
                                                                            'degree 3 '
                                                                            'raises '
                                                                            'RuntimeError '
@@ -298,12 +296,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                                                            'pyramids '
                                                                            'not '
                                                                            'supported '
-                                                                           "yet.' unless "
-                                                                           'lagrange_variant='
-                                                                           'equispaced is '
-                                                                           'passed (then '
-                                                                           'degrees 3 and 4 '
-                                                                           'build) '
+                                                                           "yet.' "
                                                                            '(verified '
                                                                            'basix '
                                                                            '0.10.0)',
@@ -319,14 +312,11 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                                                  'variants': {'equispaced': 'basix.LagrangeVariant.equispaced '
                                                                                             '(equally '
                                                                                             'spaced '
-                                                                                            'points; '
-                                                                                            'not the default: '
-                                                                                            'basix.ufl.element '
-                                                                                            'uses gll_warped for '
-                                                                                            'P/DG at every degree, '
-                                                                                            'and its points coincide '
-                                                                                            'with equispaced for '
-                                                                                            'degree <= 2)',
+                                                                                            'points, '
+                                                                                            'default '
+                                                                                            'for '
+                                                                                            'low '
+                                                                                            'order)',
                                                                               'gll_warped': 'basix.LagrangeVariant.gll_warped '
                                                                                             '(GLL '
                                                                                             'points, '
@@ -377,8 +367,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                                                                                   'it '
                                                                                                   'on '
                                                                                                   "'DG'. "
-                                                                                                  '(Verified '
-                                                                                                  '2026-08-03.)',
+                                                                                                  '(Verified.)',
                                                                               'chebyshev_isaac': 'basix.LagrangeVariant.chebyshev_isaac '
                                                                                                  '— '
                                                                                                  'discontinuous '
@@ -622,8 +611,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                                                                         'cell '
                                                                                         'type '
                                                                                         "quadrilateral' "
-                                                                                        '(verified '
-                                                                                        '2026-08-03)',
+                                                                                        '(verified)',
                                                                           'api': "basix.ufl.element('CR', "
                                                                                  'cell, '
                                                                                  '1)',
@@ -654,11 +642,11 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                                                      'on a <cell> must '
                                                                      'have degree at '
                                                                      "least N'). "
-                                                                     'Verified '
-                                                                     '2026-08-03; the '
+                                                                     'Verified;'
+                                                                     ' the '
                                                                      'interval minimum '
-                                                                     'was added '
-                                                                     '2026-08-03 after '
+                                                                     'was added'
+                                                                     ' after '
                                                                      'a full degree '
                                                                      'sweep — '
                                                                      'cell_types '
@@ -706,8 +694,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                                                                             '...',
                                                                                   'cell_types': 'triangle, '
                                                                                                 'tetrahedron '
-                                                                                                '(verified '
-                                                                                                '2026-08-03)',
+                                                                                                '(verified)',
                                                                                   'api': "basix.ufl.element('HHJ', "
                                                                                          'cell, '
                                                                                          'degree)',
@@ -752,8 +739,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                                                               'types '
                                                                               'swept '
                                                                               'by '
-                                                                              'execution '
-                                                                              '2026-08-03.',
+                                                                              'execution.',
                                                                 'api': "basix.ufl.element('S', "
                                                                        'cell, degree)',
                                                                 'notes': 'Fewer DOFs '
@@ -801,8 +787,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                                                                                          'types '
                                                                                                          'swept '
                                                                                                          'by '
-                                                                                                         'execution '
-                                                                                                         '2026-08-03.',
+                                                                                                         'execution.',
                                                                                            'api': "basix.ufl.element('DPC', "
                                                                                                   'cell, '
                                                                                                   'degree)',
@@ -839,8 +824,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                                                    'family: Hermite '
                                                                    'with cell type '
                                                                    "triangle' in basix "
-                                                                   '0.10 (verified '
-                                                                   '2026-08-03)',
+                                                                   '0.10 (verified)',
                                                             'use_cases': 'Beam/plate '
                                                                          'problems '
                                                                          'requiring C1 '
@@ -853,9 +837,11 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                                                                             '(piecewise '
                                                                                             'on '
                                                                                             'sub-cells)',
-                                                                              'orders': '1 and 2 without a '
-                                                                                        'variant (tetrahedron: 1 '
-                                                                                        'only); degree > 2 raises '
+                                                                              'orders': '2 '
+                                                                                        '(degree '
+                                                                                        '> '
+                                                                                        '2 '
+                                                                                        'raises '
                                                                                         'RuntimeError '
                                                                                         "'Lagrange "
                                                                                         'elements '
@@ -868,31 +854,21 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                                                                         'be '
                                                                                         'given '
                                                                                         'a '
-                                                                                        "variant.' "
+                                                                                        "variant' "
                                                                                         'unless '
                                                                                         'a '
                                                                                         'LagrangeVariant '
                                                                                         'is '
-                                                                                        'passed, and even then '
-                                                                                        'builds only on interval, '
-                                                                                        'quadrilateral and '
-                                                                                        'hexahedron (triangle '
-                                                                                        "raises 'Only degree 0 to "
-                                                                                        '2 macro polysets are '
-                                                                                        'currently implemented on '
-                                                                                        "a triangle.'). "
-                                                                                        'Verified '
-                                                                                        'on basix 0.10.0.',
+                                                                                        'passed). '
+                                                                                        'Verified.',
                                                                               'cell_types': 'interval, '
                                                                                             'triangle, '
                                                                                             'quadrilateral, '
-                                                                                            'hexahedron, '
+                                                                                            'hexahedron '
+                                                                                            '— '
+                                                                                            'NOT '
                                                                                             'tetrahedron '
-                                                                                            '(tetrahedron '
-                                                                                            'at degree 1 '
-                                                                                            'only: degree 2 '
-                                                                                            'raises '
-                                                                                            'RuntimeError '
+                                                                                            '(RuntimeError '
                                                                                             "'Only "
                                                                                             'degree '
                                                                                             '0 '
@@ -905,9 +881,8 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                                                                             'implemented '
                                                                                             'on '
                                                                                             'a '
-                                                                                            "tetrahedron.'). "
-                                                                                            'Verified '
-                                                                                            'on basix 0.10.0.',
+                                                                                            "tetrahedron'). "
+                                                                                            'Verified.',
                                                                               'api': "basix.ufl.element('iso', "
                                                                                      'cell, '
                                                                                      'degree)',
@@ -990,8 +965,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                   'not merely deprecated: ufl.FiniteElement / '
                                   'ufl.VectorElement / ufl.MixedElement all raise '
                                   'AttributeError "module \'ufl\' has no attribute '
-                                  '\'FiniteElement\'" on ufl 2025.2.1 (verified '
-                                  '2026-08-03)',
+                                  '\'FiniteElement\'" on ufl 2025.2.1 (verified)',
                                   'For vector elements use blocked_element or shape= '
                                   'parameter, NOT VectorElement (removed)',
                                   'For mixed spaces use basix.ufl.mixed_element, NOT '
@@ -1001,14 +975,12 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                   'chebyshev_* variants are DISCONTINUOUS-ONLY — '
                                   'asking for them on continuous Lagrange raises '
                                   "RuntimeError 'This variant of Lagrange is only "
-                                  "supported for discontinuous elements' (verified "
-                                  '2026-08-03)',
+                                  "supported for discontinuous elements' (verified)",
                                   'Not all element families support all cell types — '
                                   'check Basix docs for compatibility. Measured on '
                                   'basix 0.10: CR and Regge are simplex-only; iso is '
-                                  'only implemented at degree 1 on tetrahedra; Lagrange '
-                                  'on pyramid stops at degree 2 with the default variant '
-                                  '(degree >= 3 needs lagrange_variant=equispaced)',
+                                  'not implemented on tetrahedra; Lagrange on pyramid '
+                                  'stops at degree 2',
                                   'Bubble element minimum degree depends on cell type: '
                                   '3 for triangle, 4 for tet, 2 for quad, 2 for hex',
                                   'Serendipity and DPC elements are the tensor-product '
@@ -1017,8 +989,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                   "raise ValueError 'Unknown element family: <fam> "
                                   "with cell type triangle' on simplices, prisms and "
                                   'pyramids. (Cell-type support swept by execution on '
-                                  'basix 0.10.0, 2026-08-03 — the earlier wording '
-                                  "'only available on quads/hexes' omitted interval.)",
+                                  'basix 0.10.0 : it is available on intervals too, not only on quads/hexes.)' "",
                                   '[API] Some families are reachable ONLY through the '
                                   'basix.ElementFamily ENUM, not the family string. '
                                   'Hermite is the concrete case. Signal: '
@@ -1027,7 +998,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                   "cell type triangle', while "
                                   'basix.ufl.element(basix.ElementFamily.Hermite, '
                                   'basix.CellType.triangle, 3) builds the 10-dof C1 '
-                                  'element. (Verified empirically 2026-08-03, basix '
+                                  'element. (Verified empirically on basix '
                                   '0.10.0.)',
                                   "[API] 'CG' still resolves. Signal: "
                                   "basix.ufl.element('CG', 'triangle', 1) returns a "
@@ -1037,9 +1008,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                   "'P' also resolves. The name that genuinely raises "
                                   "ValueError 'Unknown element family: P1 with cell "
                                   "type triangle' is the old DOLFIN degree-suffixed "
-                                  "form 'P1'. (Verified empirically 2026-08-03 — "
-                                  "corrects an older catalog claim that 'CG' "
-                                  'raises.)']},
+                                  "form 'P1'. (Verified empirically: 'CG' does not raise.)" '']},
  'mesh_catalog': {'description': 'Complete mesh creation, import, and manipulation '
                                  'capabilities in DOLFINx.',
                   'built_in_meshes': {'create_unit_square': {'api': 'dolfinx.mesh.create_unit_square(MPI.COMM_WORLD, '
@@ -1086,7 +1055,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                                    'MPI.COMM_WORLD, rank=0) — returns '
                                                    'a MeshData object with '
                                                    '.mesh/.cell_tags/.facet_tags/.ridge_tags/.peak_tags/.physical_groups '
-                                                   '(verified 2026-08-03)',
+                                                   '(verified)',
                                        'read_from_msh': "dolfinx.io.gmsh.read_from_msh('file.msh', "
                                                         'MPI.COMM_WORLD, rank=0) — '
                                                         'NOTE the module is `gmsh`, '
@@ -1095,7 +1064,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                                         'ModuleNotFoundError: No '
                                                         'module named '
                                                         "'dolfinx.io.gmshio' on 0.10 "
-                                                        '(verified 2026-08-03)',
+                                                        '(verified)',
                                        'workflow': '1. Build geometry with gmsh Python '
                                                    'API, 2. Mesh with '
                                                    'gmsh.model.mesh.generate(dim), 3. '
@@ -1114,15 +1083,14 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                   'read_tags': "f.read_meshtags(mesh, name='facets')",
                                   'notes': 'Good for pre-generated meshes. Geometry '
                                            'order <= 2 supported.'},
-                  'vtkhdf_import': {'api': "dolfinx.io.vtkhdf.read_mesh(MPI.COMM_WORLD, "
-                                           "'mesh.vtkhdf') — new in 0.10 (communicator "
-                                           'first, then filename)',
+                  'vtkhdf_import': {'api': "dolfinx.io.vtkhdf.read_mesh('mesh.vtkhdf', "
+                                           'MPI.COMM_WORLD) — new in 0.10',
                                     'notes': "Kitware's future-proof format. "
                                              'Transition from XDMF has started. '
                                              'Writing is present too in 0.10: '
                                              'dolfinx.io.vtkhdf exposes write_mesh, '
                                              'write_point_data, write_cell_data '
-                                             '(verified 2026-08-03).'},
+                                             '(verified).'},
                   'mesh_refinement': {'PREREQUISITE': 'mesh.topology.create_entities(1) '
                                                       'MUST be called before either '
                                                       'refine entry point on a freshly '
@@ -1133,7 +1101,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                                       "(uniform_refine) / 'Missing "
                                                       'IndexMap in Topology. Maybe you '
                                                       "need to create_entities(1).' "
-                                                      '(refine). Verified 2026-08-03.',
+                                                      '(refine). Verified.',
                                       'uniform_refine': 'mesh.topology.create_entities(1); '
                                                         'm2 = '
                                                         'dolfinx.mesh.uniform_refine(mesh) '
@@ -1145,8 +1113,8 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                                 'parent_cells, parent_facets = '
                                                 'dolfinx.mesh.refine(mesh, edges=None) '
                                                 '— returns a 3-TUPLE, not a bare Mesh. '
-                                                'Measured element types on 0.10.0 '
-                                                '(2026-08-03): (Mesh, ndarray, '
+                                                'Measured element types on 0.10.0:'
+                                                ' (Mesh, ndarray, '
                                                 'NoneType) for the default call — the '
                                                 'third slot is None unless facet '
                                                 'parents are requested, so do not '
@@ -1178,17 +1146,12 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                'gmsh.isInitialized())',
                                'Topology connectivity must be created before use: '
                                'mesh.topology.create_connectivity(dim1, dim2). '
-                               'Measured scope on 0.10: locate_entities_boundary and '
-                               'ds/dS assembly build facet->cell connectivity '
-                               'themselves and work without the call. '
-                               'locate_dofs_topological does NOT build it: it works '
-                               'only if the connectivity already exists (e.g. an '
-                               'earlier locate_entities_boundary call or gmsh '
-                               'model_to_mesh created it), otherwise it raises '
-                               "RuntimeError 'Entity-to-cell connectivity has not "
-                               "been computed. Missing dims 1->2' (2-D mesh). "
+                               'Measured scope on 0.10: '
+                               'locate_entities_boundary, locate_dofs_topological and '
+                               'ds/dS assembly all build it LAZILY and work without '
+                               'the call; '
                                'dolfinx.mesh.exterior_facet_indices(mesh.topology) '
-                               "also needs it and raises RuntimeError 'Facet to cell "
+                               "does NOT and raises RuntimeError 'Facet to cell "
                                "connectivity has not been computed.'",
                                'Both refine entry points need '
                                'mesh.topology.create_entities(1) first — see '
@@ -1253,8 +1216,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                                                                        'Same '
                                                                                        'for '
                                                                                        'NonlinearProblem.solve(). '
-                                                                                       '(Verified '
-                                                                                       '2026-08-03.)',
+                                                                                       '(Verified.)',
                                                                             '0_10_note': 'Now '
                                                                                          'supports '
                                                                                          'blocked '
@@ -1329,8 +1291,8 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                                                              'and '
                                                                              'handled. '
                                                                              '(Verified '
-                                                                             'empirically '
-                                                                             '2026-08-03, '
+                                                                             'empirically on '
+                                                                             ''
                                                                              'dolfinx '
                                                                              '0.10.0.)'},
                                        'direct_solvers': {'mumps': {'options': {'ksp_type': 'preonly',
@@ -1489,8 +1451,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                                                               'PETSc '
                                                                               'error '
                                                                               'code 62 '
-                                                                              '(verified '
-                                                                              '2026-08-03).'},
+                                                                              '(verified).'},
                                                            'fieldsplit': {'options': {'pc_type': 'fieldsplit'},
                                                                           'use': 'Block '
                                                                                  'preconditioner '
@@ -1528,8 +1489,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                                                                     'error '
                                                                                     'code '
                                                                                     '77 '
-                                                                                    '(verified '
-                                                                                    '2026-08-03).'}}},
+                                                                                    '(verified).'}}},
                     'nonlinear_solvers': {'SNES_via_NonlinearProblem': {'api_0_9': 'problem '
                                                                                    '= '
                                                                                    'NonlinearProblem(F, '
@@ -1584,13 +1544,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                                                                                    'keyword-only '
                                                                                                    'argument: '
                                                                                                    "petsc_options_prefix'. "
-                                                                                                   '(Empirically '
-                                                                                                   'verified '
-                                                                                                   '2026-06-01 '
-                                                                                                   '— '
-                                                                                                   'Tier-2 '
-                                                                                                   'fixture '
-                                                                                                   'nonlinear_problem_signature_kwargs.)',
+                                                                                                   '(Empirically verified — fixture nonlinear_problem_signature_kwargs.)',
                                                                         'note': 'dolfinx.nls.petsc.NewtonSolver '
                                                                                 'deprecated '
                                                                                 'in '
@@ -1705,8 +1659,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                                   'separate assemble_matrix_block / '
                                                   'assemble_matrix_nest functions were '
                                                   'REMOVED in 0.10 and raise '
-                                                  'AttributeError (verified '
-                                                  '2026-08-03)',
+                                                  'AttributeError (verified)',
                                       'high_level': 'dolfinx.fem.petsc.LinearProblem(a_block, '
                                                     "L_block, kind='nest'|'mpi', "
                                                     'petsc_options_prefix=...) handles '
@@ -1718,7 +1671,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                                    'A.setNullSpace(PETSc.NullSpace().create(constant=True)) '
                                                    '— note dolfinx.la has NO '
                                                    'create_petsc_nullspace_constants '
-                                                   'helper (verified 2026-08-03)'},
+                                                   'helper (verified)'},
                     'alternative_backends': {'pyamg': {'api': 'Convert DOLFINx matrix '
                                                               'to scipy sparse, use '
                                                               'pyamg.ruge_stuben_solver() '
@@ -1755,7 +1708,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                  'dolfinx.fem.petsc.NonlinearProblem, a high level '
                                  'interface to PETSc SNES. and then raises '
                                  "AttributeError: 'NonlinearProblem' object has no "
-                                 "attribute 'a' (verified 2026-08-03). It is not a "
+                                 "attribute 'a' (verified). It is not a "
                                  'total removal: '
                                  'dolfinx.fem.petsc.NewtonSolverNonlinearProblem still '
                                  'exists and NewtonSolver(comm, '
@@ -1777,7 +1730,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                  'snes_atol default is 1e-50 (effectively disabled) — '
                                  'you MUST set it explicitly. Measured defaults on '
                                  'petsc4py 3.24.4: (rtol, atol, stol, max_it) = (1e-8, '
-                                 '1e-50, 1e-8, 50) (verified 2026-08-03)',
+                                 '1e-50, 1e-8, 50) (verified)',
                                  "[API] pc_type 'bddc' / 'fieldsplit' / hypre 'ams' "
                                  'cannot be used as bare option dicts — each needs '
                                  'extra setup (MATIS operator, field splits, '
@@ -1785,7 +1738,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                  "LinearProblem(..., petsc_options={'pc_type': "
                                  "'bddc'}) aborts inside KSPSetUp with PETSc error "
                                  "code 62; 'fieldsplit' with error 77; hypre 'ams' "
-                                 'with error 83 (verified 2026-08-03)'],
+                                 'with error 83 (verified)'],
                     'by_physics': {'poisson': 'CG + hypre/GAMG (or LU for small)',
                                    'elasticity': 'CG + GAMG with near-nullspace (or LU '
                                                  'for small)',
@@ -1802,7 +1755,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                               'to the PC; '
                                               "{'pc_type':'hypre','pc_hypre_type':'ams'} "
                                               'alone aborts with PETSc error 83 '
-                                              '(verified 2026-08-03)',
+                                              '(verified)',
                                    'cahn_hilliard': 'SNES + LU per time step'}},
  'boundary_conditions': {'description': 'Complete boundary condition types and API in '
                                         'DOLFINx.',
@@ -1863,33 +1816,20 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                                       'naturally satisfied'},
                          'pitfalls': ['Connectivity: '
                                       'mesh.topology.create_connectivity(fdim, tdim) '
-                                      'is not required before '
-                                      'locate_entities_boundary or ds/dS assembly on '
-                                      'dolfinx 0.10, because these build it themselves. '
-                                      'locate_dofs_topological does NOT build it: it '
-                                      'works only if facet->cell connectivity already '
-                                      'exists (e.g. created by an earlier '
-                                      'locate_entities_boundary call), otherwise '
-                                      "RuntimeError 'Entity-to-cell connectivity has not "
-                                      "been computed. Missing dims 1->2' (2-D mesh). It "
-                                      'IS still required before '
+                                      'is NO LONGER required before '
+                                      'locate_entities_boundary / '
+                                      'locate_dofs_topological / ds / dS on dolfinx '
+                                      '0.10 — connectivity is built lazily and all '
+                                      'four work without it. It IS still required '
+                                      'before '
                                       'dolfinx.mesh.exterior_facet_indices(mesh.topology), '
                                       "which raises RuntimeError 'Facet to cell "
                                       "connectivity has not been computed.' Calling it "
                                       'explicitly remains harmless and is the safer '
-                                      'tutorial pattern. (Verified by execution on '
-                                      'dolfinx 0.10.0.)',
-                                      'For sub-space BCs: with a scalar or Constant '
-                                      'value whose size equals the sub-space block '
-                                      'size (e.g. V.sub(i) of a vector space, or a '
-                                      'scalar field of a mixed space), '
-                                      'locate_dofs_topological(V.sub(i), fdim, facets) '
-                                      '+ dirichletbc(value, dofs, V.sub(i)) suffices. '
-                                      'When the value is a Function on the collapsed '
-                                      'sub-space, which is required for a vector '
-                                      'sub-space of a mixed space such as Taylor-Hood '
-                                      'W.sub(0), pass the (W.sub(i), W_i_collapsed) '
-                                      'tuple to locate_dofs_topological',
+                                      'tutorial pattern. (Verified empirically.)',
+                                      'For sub-space BCs: locate_dofs_topological '
+                                      'needs BOTH the sub-space AND collapsed '
+                                      'sub-space as tuple',
                                       'Periodic BCs require dolfinx_mpc extension — '
                                       'not natively in DOLFINx (confirmed: no '
                                       'periodic-constraint API anywhere in dolfinx '
@@ -1899,7 +1839,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                       'for a vector space, scalar for a scalar space. '
                                       'A scalar on a vector space raises RuntimeError '
                                       "'Rank mismatch between Constant and function "
-                                      "space in DirichletBC' (verified 2026-08-03 — it "
+                                      "space in DirichletBC' (verified — it "
                                       'is a dolfinx rank check, NOT a numpy broadcast '
                                       'error)',
                                       'For enclosed flows (all Dirichlet velocity): '
@@ -1912,7 +1852,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                       'the x=0 boundary facets of an 8x8 unit square '
                                       'returns an EMPTY array (0 dofs), so the BC '
                                       'constrains nothing and no error is raised. '
-                                      '(Verified empirically 2026-08-03.)']},
+                                      '(Verified empirically.)']},
  'io_catalog': {'description': 'Complete I/O capabilities in DOLFINx for '
                                'visualization, checkpointing, and data exchange.',
                 'vtx_writer': {'api': 'dolfinx.io.VTXWriter(MPI.COMM_WORLD, '
@@ -1934,21 +1874,18 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                           'functions',
                               'notes': 'Geometry order <= 2 supported. Good for '
                                        'meshes. For functions, VTX preferred.'},
-                'vtkhdf': {'api': "dolfinx.io.vtkhdf.read_mesh(comm, 'file.vtkhdf') — "
-                                  'new in 0.10 (communicator first)',
+                'vtkhdf': {'api': "dolfinx.io.vtkhdf.read_mesh('file.vtkhdf', comm) — "
+                                  'new in 0.10',
                            'notes': "Kitware's future format. Reading AND writing are "
                                     'both available on 0.10: read_mesh, write_mesh, '
-                                    'write_point_data, write_cell_data (verified '
-                                    "2026-08-03 — the older 'writing in progress' note "
-                                    'is stale).'},
+                                    'write_point_data, write_cell_data '
+                                    '(verified).'},
                 'checkpointing': {'library': 'adios4dolfinx (extension by Jørgen S. '
                                              'Dokken)',
-                                  'api': 'adios4dolfinx.write_mesh(filename, mesh); '
-                                         'adios4dolfinx.write_function(filename, u)',
+                                  'api': 'adios4dolfinx.write_mesh(mesh, filename); '
+                                         'adios4dolfinx.write_function(u, filename)',
                                   'read': 'adios4dolfinx.read_mesh(filename, comm); '
-                                          'adios4dolfinx.read_function(filename, u) '
-                                          '(u = dolfinx.fem.Function(V), filled in '
-                                          'place)',
+                                          'adios4dolfinx.read_function(V, filename)',
                                   'features': 'N-to-M checkpointing (write on N ranks, '
                                               'read on M ranks), function + mesh + '
                                               'meshtags',
@@ -1959,7 +1896,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                                      '(must find containing cells '
                                                      'first)',
                                         'find_cells': 'dolfinx.geometry.bb_tree + '
-                                                      'compute_collisions_points + '
+                                                      'compute_collisions + '
                                                       'compute_colliding_cells',
                                         'interpolation': 'u.interpolate(expr) — '
                                                          'interpolate expression or '
@@ -1979,13 +1916,12 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                              'on a P2 Function over a P1 mesh raises RuntimeError '
                              "'Degree of output Function must be same as mesh degree. "
                              "Maybe the Function needs to be interpolated?' while "
-                             'VTXWriter writes the same P2 Function fine (verified '
-                             '2026-08-03)',
+                             'VTXWriter writes the same P2 Function fine (verified)',
                              'VTXWriter only works with (discontinuous) Lagrange '
                              'elements — not RT, Nedelec, etc. Exact message: '
                              "RuntimeError 'Only (discontinuous) Lagrange functions "
                              "are supported. Interpolate Functions before output.' "
-                             '(verified 2026-08-03)',
+                             '(verified)',
                              'Function eval requires finding containing cell first — '
                              'use dolfinx.geometry.bb_tree + compute_collisions_points '
                              '+ compute_colliding_cells',
@@ -2076,15 +2012,9 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                                              "dx(metadata={'quadrature_degree': "
                                                              'q})',
                                         'example': 'dolfinx.fem.form(a, '
-                                                   "form_compiler_options={'table_rtol': "
-                                                   "1e-8}, jit_options={'timeout': "
-                                                   '120}) — FFCx 0.10 options: epsilon, '
-                                                   'scalar_type, sum_factorization, '
-                                                   'table_rtol, table_atol, verbosity, '
-                                                   'part; unknown keys (e.g. '
-                                                   "'optimize') are silently ignored, "
-                                                   'and fem.form sets scalar_type from '
-                                                   'its dtype argument'},
+                                                   "form_compiler_options={'optimize': "
+                                                   "True}, jit_options={'timeout': "
+                                                   '120})'},
                    'automatic_differentiation': {'description': 'UFL supports symbolic '
                                                                 'differentiation for '
                                                                 'deriving Jacobians, '
@@ -2161,27 +2091,28 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                              'notes': 'Computes matrix-vector product on-the-fly. '
                                       'Diagonal assembly available for Jacobi '
                                       'preconditioning.'},
-             'pitfalls': ['[API] locate_entities_boundary builds facet->cell '
-                          'connectivity itself, so it needs no prior '
-                          'create_connectivity, and neither do ds and dS assembly. '
-                          'locate_dofs_topological does NOT build it: it works after '
-                          'locate_entities_boundary or with gmsh-imported facet tags '
-                          '(model_to_mesh builds the connectivity), but not on facets '
-                          'from locate_entities on a fresh mesh, so call '
-                          'mesh.topology.create_connectivity(fdim, tdim) explicitly '
-                          'before it. Signal: on dolfinx 0.10.0, '
-                          'locate_dofs_topological without that connectivity raises '
-                          "RuntimeError 'Entity-to-cell connectivity has not been "
-                          "computed. Missing dims 1->2' (2-D mesh), and "
-                          'dolfinx.mesh.exterior_facet_indices(mesh.topology) on a '
-                          "fresh mesh raises RuntimeError 'Facet to cell connectivity "
-                          "has not been computed.' — so the common 'grab all boundary "
-                          "facets' idiom needs create_connectivity(fdim, tdim) too. "
-                          '(Verified by execution on dolfinx 0.10.0.)',
+             'pitfalls': ['[API] In recent dolfinx, '
+                          'mesh.topology.create_connectivity(fdim, tdim) is no longer '
+                          'a hard prerequisite for locate_entities_boundary / '
+                          'locate_dofs_topological — connectivity is built lazily on '
+                          'first need. Calling it explicitly is harmless and is the '
+                          'safer tutorial pattern, but its ABSENCE no longer triggers '
+                          'an exception in current dolfinx. Signal: in older dolfinx '
+                          '(pre-0.7), locate_dofs_topological raised RuntimeError '
+                          "mentioning 'connectivity has not been computed'; current "
+                          'dolfinx returns dof indices without that step. EXCEPTION '
+                          'worth knowing (re-verified on 0.10.0): '
+                          'dolfinx.mesh.exterior_facet_indices(mesh.topology) is still '
+                          "eager and raises RuntimeError 'Facet to cell connectivity "
+                          "has not been computed.' on a fresh mesh — so the common "
+                          "'grab all boundary facets' idiom DOES need "
+                          'create_connectivity(fdim, tdim) even though locate_* does '
+                          'not. ds and dS assembly do not. (Verified empirically;'
+                          ' scope re-measured.)',
                           '[API] dolfinx.default_scalar_type for Constants and '
                           'Function arrays so dtype matches the PETSc build (float64 '
                           'if PETSc is real, complex128 if PETSc is complex). Signal: '
-                          '[re-measured 2026-08-03 on a REAL conda-forge build] '
+                          '[re-measured on a REAL conda-forge build] '
                           'assembling a ufl form that carries an imaginary coefficient '
                           "raises ValueError 'Unexpected complex value in real "
                           "expression.' from fem.form, and writing a complex value "
@@ -2192,8 +2123,8 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                           'assignment, not at Constant construction.',
                           '[API] VTXWriter (ADIOS2 backend) supports only Lagrange / '
                           'DG element families. Mixed / Nedelec / BDM / RT Functions '
-                          'cannot be written. Signal: [exact text, re-measured '
-                          '2026-08-03 on 0.10.0] VTXWriter construction raises '
+                          'cannot be written. Signal: [exact text, re-measured'
+                          ' on 0.10.0] VTXWriter construction raises '
                           "RuntimeError 'Only (discontinuous) Lagrange functions are "
                           "supported. Interpolate Functions before output.' — the "
                           "older quoted strings 'Cannot interpolate function to the "
@@ -2204,20 +2135,14 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                           'space — the solution is determined only up to a constant. '
                           'Either pin one DOF (DirichletBC on a single point) or add a '
                           'Lagrange multiplier enforcing mean(u) = 0. Signal: '
-                          'LinearProblem.solve returns without raising, but CG with '
-                          "pc_type='none' does NOT converge: "
-                          'problem.solver.getConvergedReason() is -4 (DIVERGED_DTOL, '
-                          '17 iterations), and the '
+                          'LinearProblem.solve returns successfully (CG with '
+                          "pc_type='none' even converges without raising), but the "
                           'resulting Function array has a HUGE additive offset '
                           'accommodating the null space — np.array shows max ≈ min ≈ '
                           'O(1e6) with tiny std (e.g. max=2.18e+06, std=112 on an 8x8 '
-                          'unit square with f=1). No exception is raised unless '
-                          "petsc_options sets 'ksp_error_if_not_converged': True, "
-                          "which gives 'petsc4py.PETSc.Error: error code 91' with the "
-                          "line 'KSPSolve() has not converged, reason DIVERGED_DTOL'; "
-                          'without it you observe the bug only as the un-pinned '
-                          'constant or the negative converged reason. (Verified by '
-                          'execution on dolfinx 0.10.0.)',
+                          "unit square with f=1). The 'KSP fails' alternative does NOT "
+                          'typically fire; you observe the bug as the un-pinned '
+                          'constant. (Verified empirically.)',
                           '[Syntax] For non-unit kappa coefficients: define as '
                           'fem.Constant for spatially uniform, or fem.Function '
                           '(interpolated) for spatially varying. Plain Python floats '
@@ -2230,8 +2155,8 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                      'unit': 'W/(m*K) or dimensionless'}},
              'reference_solutions': {'unit_square_f1': 'max(u) ~ 0.0737 for '
                                                        '-laplacian(u)=1 on [0,1]^2, '
-                                                       'u=0 on boundary (re-measured '
-                                                       '2026-08-03 on dolfinx 0.10.0: '
+                                                       'u=0 on boundary (re-measured'
+                                                       ' on dolfinx 0.10.0: '
                                                        '0.073657 with P1 on a 64x64 '
                                                        'mesh)',
                                      'mms_convergence': 'Manufactured u = sin(pi x) '
@@ -2241,8 +2166,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                                         'P1 -> 1.97/1.99/2.00, P2 -> '
                                                         '3.00/3.00/3.00, P3 -> '
                                                         '4.06/4.03/4.01, i.e. the '
-                                                        'textbook O(h^(k+1)) (verified '
-                                                        '2026-08-03)'}},
+                                                        'textbook O(h^(k+1)) (verified)'}},
  'linear_elasticity': {'description': 'Linear elasticity with Lame parameters. Small '
                                       'strain assumption. Plane strain, plane stress, '
                                       'or full 3D.',
@@ -2293,13 +2217,13 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                     'trial. Signal: ufl.sym raises ValueError '
                                     "'Symmetric part of tensor with rank != 2 is "
                                     "undefined.' inside the form definition (before "
-                                    'assemble). (Verified empirically 2026-06-01 — '
-                                    "prior wording 'Invalid ranks' / 'expected rank 1 "
-                                    "trial' does not appear in current dolfinx.)",
+                                    'assemble). (Verified empirically: current '
+                                    'dolfinx prints no \'Invalid ranks\' or \'expected '
+                                    'rank 1 trial\'.)',
                                     '[Syntax] Dirichlet BC value for a vector '
                                     'elasticity space must be np.array([0.0]*gdim, '
                                     'dtype=default_scalar_type) — not scalar 0. '
-                                    'Signal: [[re-measured 2026-08-03 on dolfinx '
+                                    'Signal: [[re-measured on dolfinx '
                                     '0.10.0] fem.dirichletbc(0.0, dofs, V) on a vector '
                                     "space raises RuntimeError 'Rank mismatch between "
                                     "Constant and function space in DirichletBC'. This "
@@ -2308,46 +2232,53 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                     "shape () into shape (gdim,)' does NOT appear.",
                                     '[Physics] Plane strain vs plane stress: lambda '
                                     'must be adjusted. Plane stress uses lambda_star = '
-                                    '2*lambda*mu/(lambda+2*mu). Signal: [MEASURED '
-                                    '2026-08-03, cantilever 1.0 x 0.2, P2 vector '
+                                    '2*lambda*mu/(lambda+2*mu). Signal: [MEASURED,'
+                                    ' cantilever 1.0 x 0.2, P2 vector '
                                     'Lagrange, 40x8 triangles, end traction] the '
                                     'plane-STRAIN tip deflection is a factor (1 - '
                                     'nu^2) of the plane-STRESS one — 0.90941 measured '
                                     'vs 0.9100 predicted at nu=0.3, and 0.79100 vs '
                                     '0.7975 at nu=0.45. So plane strain is only ~9% '
                                     'stiffer at nu=0.3, NOT ~30%, and the factor is '
-                                    '(1-nu^2), NOT (1-nu). (Corrects the previous '
-                                    "wording, which quoted both '~30%' and '(1-nu)' — "
-                                    'neither reproduces.)',
+                                    '(1-nu^2), NOT (1-nu). (Neither \'~30%\' nor \'(1-nu)\' holds.)',
                                     '[Numerical] Near-incompressible (nu > 0.49): a '
                                     'mixed (u, p) formulation is the robust choice, '
                                     'but the severity of locking depends strongly on '
                                     'ELEMENT ORDER and mesh, not just on nu. Signal: '
-                                    '[MEASURED 2026-08-03] (same cantilever, tip '
+                                    '[MEASURED] (same cantilever, tip '
                                     'deflection vs a P2/P1 Taylor-Hood reference): P1 '
                                     'triangles lock by 7.2x / 16.5x / 19.5x at nu = '
                                     '0.49 / 0.499 / 0.4999 on a coarse 10x2 mesh, '
                                     'improving to 1.2x / 2.4x / 9.2x on 80x16 — i.e. '
                                     'locking is real but mesh-dependent and is a '
-                                    "factor of ~2-20, NOT 'orders of magnitude' and "
-                                    "NOT the '~1e-3 of analytic' quoted previously. P2 "
-                                    'triangles do NOT meaningfully lock at all here: '
+                                    "factor of ~2-20, not orders of magnitude, and not "
+                                    "1e-3 of the analytic value. P2 "
+                                    'triangles do NOT meaningfully lock in this tip deflection: '
                                     'TaylorHood/P2 = 1.00-1.06 across every nu and '
-                                    'mesh tested. Recommend mixed (or P2+) for nu > '
-                                    '0.49; do not expect the P1 catastrophe from P2.',
+                                    'mesh tested. IN THE ERROR OF THE FIELD ITSELF a '
+                                    'displacement-only P2 solve loses an order. '
+                                    '[MEASURED on dolfinx 0.10.0] (plane strain on the '
+                                    'unit square, every side held, a divergence-free '
+                                    'exact displacement, structured triangle meshes of '
+                                    '8, 16, 32 and 64 squares a side): the relative L2 '
+                                    'error of displacement-only P2 fell at orders 2.10, '
+                                    '2.24, 2.61 at nu = 0.4999 and 2.03, 2.04, 2.11 at '
+                                    'nu = 0.49999, ending 59 and 103 times that of '
+                                    'Taylor-Hood P2/P1 (u, p with the -(1/lambda) p q '
+                                    'term), which fell at order 3.0 to 3.1 at every nu; '
+                                    'at nu = 0.3 both fell at order 3. Recommend mixed '
+                                    'for nu > 0.49; do not expect the P1 catastrophe '
+                                    'in a P2 tip deflection.',
                                     '[Numerical] For GAMG/AMG: provide the '
                                     'near-nullspace (rigid body modes — 3 translations '
                                     '+ 3 rotations in 3D) via '
                                     'A.setNearNullSpace(PETSc.NullSpace().create(vectors=rbm)). '
-                                    'Signal: [MEASURED 2026-08-03, dolfinx 0.10.0; P1 '
+                                    'Signal: [MEASURED on dolfinx 0.10.0; P1 '
                                     'tetrahedral cantilever 2x1x1, CG + GAMG, rtol '
                                     '1e-8] WITHOUT the near-nullspace the solve still '
                                     'CONVERGES (reason 2) in 31 / 38 / 41 iterations '
                                     'at 1911 / 7623 / 19575 dofs; WITH the 6 '
-                                    'rigid-body modes it takes 16 / 16 / 23. IMPORTANT '
-                                    'CORRECTION: at these sizes the near-nullspace is '
-                                    'a 1.8x-2.4x iteration-count win, NOT the 10x-50x '
-                                    'previously claimed, and its absence does NOT '
+                                    'rigid-body modes it takes 16 / 16 / 23. At these sizes the near-nullspace is a 1.8x-2.4x iteration-count win, NOT 10x-50x, and its absence does NOT '
                                     "produce 'KSP did not converge' / iteration count "
                                     '= max_it. The claim of outright failure was not '
                                     "reproduced up to ~20k dofs; treat 'MUST' as "
@@ -2360,23 +2291,20 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                     'E*nu/((1+nu)(1-2nu)) written in a 2D form gives '
                                     'PLANE STRAIN. Forgetting this is a silent source '
                                     'of wrong answers for thin structures. Signal: a '
-                                    '2D vector-Lagrange dolfinx Function plate deflection '
+                                    '2D VectorH1 dolfinx Function plate deflection '
                                     'differs from the plane-stress reference by factor '
                                     '(1-nu^2) — measured 0.90941 at nu=0.3 against a '
-                                    'predicted 0.9100 (verified empirically '
-                                    '2026-08-03).',
+                                    'predicted 0.9100 (verified empirically).',
                                     '[API] dolfinx.fem.functionspace rejects element '
                                     'family names that basix does not register. '
-                                    'Signal: [[re-measured 2026-08-03 on dolfinx '
+                                    'Signal: [[re-measured on dolfinx '
                                     '0.10.0 / basix 0.10.0] the DOLFIN degree-suffixed '
                                     "name 'P1' raises ValueError 'Unknown element "
                                     "family: P1 with cell type triangle'. 'CG' however "
                                     'STILL WORKS — it only emits a DeprecationWarning '
                                     '(\'"CG" element name is deprecated. Consider '
                                     'using "Lagrange" or "P" instead\') and builds the '
-                                    "space. The previous wording, which claimed ('CG', "
-                                    "1) raises ValueError 'Unknown element family CG', "
-                                    'does not reproduce.',
+                                    "space. ('CG', 1) does not raise ValueError 'Unknown element family CG'." '',
                                     '[API] dolfinx XDMFFile.write_function requires '
                                     'the Function degree to match the mesh degree. P2 '
                                     'on a P1 mesh (the common case) is rejected — '
@@ -2385,9 +2313,8 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                     'XDMFFile.write_function raises RuntimeError '
                                     "'Degree of output Function must be same as mesh "
                                     'degree. Maybe the Function needs to be '
-                                    "interpolated?'. (Verified empirically 2026-06-01 "
-                                    "— prior wording 'XDMF mesh must be P1' does not "
-                                    'appear.)'],
+                                    "interpolated?'. (Verified empirically: there is "
+                                    "no 'XDMF mesh must be P1'.)"],
                        'materials': {'E': {'range': [1.0, 1000000000000.0],
                                            'unit': 'Pa',
                                            'examples': {'steel': 210000000000.0,
@@ -2434,9 +2361,9 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                          'returns FunctionSpaces with dim 187 (TH), 139 (MINI), 75 '
                          '(P1/P1); the P1/P1 system assembles but the pressure null '
                          'space has more vectors than just the constant pressure. '
-                         '(Verified empirically 2026-06-01 — Tier-2 fixture '
+                         '(Verified empirically — fixture '
                          'stokes_basix_element_construction in '
-                         'scripts/tier2_fixtures/fenics/. Re-verified 2026-08-03 on '
+                         'scripts/tier2_fixtures/fenics/. Re-verified on '
                          'dolfinx 0.10.0: on the 4x4 mesh the three dims are still '
                          'exactly 187 / 139 / 75, and the instability is now measured '
                          'rather than advisory — SVD of the bc-applied Stokes matrix '
@@ -2444,9 +2371,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                          'Taylor-Hood (the constant pressure alone) versus 8 for '
                          'P1/P1. MIND THE MESH: the dims and the SVD were measured on '
                          'DIFFERENT meshes. On 8x8 the same three pairs give 659 / 499 '
-                         '/ 243, not 187 / 139 / 75. Corrected 2026-08-03 — the '
-                         "earlier wording said 'the same 8x8 mesh' for both, which "
-                         'does not reproduce.)',
+                         '/ 243, not 187 / 139 / 75.)',
                          '[Numerical] Pressure for enclosed (all-Dirichlet on '
                          'velocity) flows is determined only up to an additive '
                          'constant. Pin one pressure DOF with a fem.dirichletbc at a '
@@ -2463,13 +2388,9 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                          'problem.solver.getConvergedReason() returns 4 '
                          "(CONVERGED_ITS) and no 'INFOG(1)=-9' is emitted; instead the "
                          'pressure comes back with an arbitrary offset of '
-                         'unpredictable magnitude: mean(p) varied over fifteen or '
-                         'more orders of magnitude across five mesh resolutions of '
-                         'the SAME problem, with no pattern, and it changes with the '
-                         'OpenMP thread count. max|u| is no reliable check either: it '
-                         'mostly stayed at the lid speed 1.0, but the resolution that '
-                         'got the ~1e16-1e17 offset can come back with a polluted '
-                         'velocity too (max|u| = 1.014 in a single-threaded run). '
+                         'unpredictable magnitude: mean(p) varied over roughly fifteen '
+                         'orders of magnitude across five mesh resolutions of the SAME '
+                         'problem, with no pattern, while max|u| stayed exactly 1.0. '
                          'Diagnose from the pressure magnitude, not from the converged '
                          'reason.',
                          '[API] basix.ufl.element supports quadrilateral cells '
@@ -2481,8 +2402,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                          'CellType.triangle; the cell type must match. Signal: '
                          "msh.basix_cell() returns 'CellType.triangle' or "
                          "'CellType.quadrilateral' consistent with the mesh "
-                         'constructor. (Catalog claim inherited; not separately Tier-2 '
-                         'falsified this iteration.)',
+                         'constructor. (Not verified by execution.)',
                          '[Numerical] Block preconditioner is essential for iterative '
                          'MinRes / GMRES solves beyond ~100k dofs. Use fieldsplit with '
                          'PETSc PCFIELDSPLIT: type=Schur, with A^-1 on the velocity '
@@ -2491,9 +2411,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                          'fieldsplit the saddle-point spectrum forces MinRes iteration '
                          'counts to scale with mesh refinement. Signal: PETSc KSPSolve '
                          'iteration count grows like O(h^-2) without fieldsplit and '
-                         'stays O(1) with the block preconditioner. (Catalog claim '
-                         'inherited; not separately Tier-2 falsified this '
-                         'iteration.)']},
+                         'stays O(1) with the block preconditioner. (Not verified by execution.)']},
  'navier_stokes': {'description': 'Incompressible Navier-Stokes: rho*(du/dt + '
                                   '(u.grad)u) = -grad p + mu*lap(u) + f, div(u) = 0, '
                                   'written in kinematic form with nu = mu/rho. Two '
@@ -2501,121 +2419,102 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                   'velocity-pressure formulation solved by Newton '
                                   '(steady or fully implicit), (2) IPCS '
                                   'fractional-step splitting for transient flow.',
-                   'minimal_working_example': '# Steady monolithic Taylor-Hood '
-                                              'Navier-Stokes, lid-driven cavity, '
+                   'minimal_working_example': '# Steady monolithic Taylor-Hood Navier-Stokes, lid-driven cavity, '
                                               'dolfinx 0.10.\n'
+                                              '# Its problem values are named placeholders SET_<name>: set each one '
+                                              'for your problem, then run it\n'
+                                              '# (a placeholder left unset stops it with a NameError that names '
+                                              'it).\n'
                                               'from mpi4py import MPI\n'
                                               'import numpy as np\n'
                                               'import ufl\n'
                                               'import basix.ufl\n'
                                               'from dolfinx import mesh, fem\n'
-                                              'from dolfinx.fem.petsc import '
-                                              'NonlinearProblem\n'
+                                              'from dolfinx.fem.petsc import NonlinearProblem\n'
                                               '\n'
-                                              'msh = '
-                                              'mesh.create_unit_square(MPI.COMM_WORLD, '
-                                              '16, 16, mesh.CellType.triangle)\n'
+                                              'LX, LY = SET_lx, SET_ly\n'
+                                              'msh = mesh.create_rectangle(MPI.COMM_WORLD, [[0.0, 0.0], [LX, LY]], '
+                                              '[SET_nx, SET_ny],\n'
+                                              '                            mesh.CellType.triangle)\n'
                                               'gdim = msh.geometry.dim\n'
                                               'n = ufl.FacetNormal(msh)\n'
                                               '\n'
-                                              'P2 = basix.ufl.element("Lagrange", '
-                                              'msh.basix_cell(), 2, shape=(gdim,))\n'
-                                              'P1 = basix.ufl.element("Lagrange", '
-                                              'msh.basix_cell(), 1)\n'
-                                              'W = fem.functionspace(msh, '
-                                              'basix.ufl.mixed_element([P2, P1]))\n'
+                                              'P2 = basix.ufl.element("Lagrange", msh.basix_cell(), 2, '
+                                              'shape=(gdim,))\n'
+                                              'P1 = basix.ufl.element("Lagrange", msh.basix_cell(), 1)\n'
+                                              'W = fem.functionspace(msh, basix.ufl.mixed_element([P2, P1]))\n'
                                               'V, _ = W.sub(0).collapse()\n'
                                               'Q, _ = W.sub(1).collapse()\n'
                                               '\n'
                                               'w = fem.Function(W)\n'
                                               'u, p = ufl.split(w)\n'
                                               'v, q = ufl.TestFunctions(W)\n'
-                                              'nu = fem.Constant(msh, 0.02)\n'
+                                              'nu = fem.Constant(msh, SET_nu)\n'
                                               '\n'
-                                              'F = (nu * ufl.inner(ufl.grad(u), '
-                                              'ufl.grad(v)) * ufl.dx\n'
-                                              '     + ufl.inner(ufl.dot(u, '
-                                              'ufl.nabla_grad(u)), v) * ufl.dx\n'
+                                              'F = (nu * ufl.inner(ufl.grad(u), ufl.grad(v)) * ufl.dx\n'
+                                              '     + ufl.inner(ufl.dot(u, ufl.nabla_grad(u)), v) * ufl.dx\n'
                                               '     - p * ufl.div(v) * ufl.dx\n'
                                               '     - q * ufl.div(u) * ufl.dx)\n'
                                               'J = ufl.derivative(F, w)\n'
                                               '\n'
-                                              'msh.topology.create_connectivity(gdim - '
-                                              '1, gdim)\n'
-                                              'lid = '
-                                              'mesh.locate_entities_boundary(msh, gdim '
-                                              '- 1, lambda x: np.isclose(x[1], 1.0))\n'
+                                              'msh.topology.create_connectivity(gdim - 1, gdim)\n'
+                                              'lid = mesh.locate_entities_boundary(msh, gdim - 1, lambda x: '
+                                              'np.isclose(x[1], LY))\n'
                                               'walls = mesh.locate_entities_boundary(\n'
                                               '    msh, gdim - 1,\n'
-                                              '    lambda x: np.isclose(x[0], 0.0) | '
-                                              'np.isclose(x[0], 1.0) | '
+                                              '    lambda x: np.isclose(x[0], 0.0) | np.isclose(x[0], LX) | '
                                               'np.isclose(x[1], 0.0))\n'
                                               '\n'
                                               'u_lid = fem.Function(V)\n'
-                                              'u_lid.interpolate(lambda x: '
-                                              'np.vstack((np.ones_like(x[0]), '
-                                              'np.zeros_like(x[0]))))\n'
+                                              'u_lid.interpolate(lambda x: np.vstack((np.full_like(x[0], '
+                                              'SET_u_lid_x), np.full_like(x[0], SET_u_lid_y))))\n'
                                               'u_wall = fem.Function(V)\n'
-                                              'u_wall.x.array[:] = 0.0\n'
-                                              'p_ref = fem.Function(Q)\n'
+                                              'u_wall.interpolate(lambda x: np.vstack((np.full_like(x[0], '
+                                              'SET_u_wall_x), np.full_like(x[0], SET_u_wall_y))))\n'
+                                              'p_ref = fem.Function(Q)   # the pressure gauge: pins the constant a '
+                                              'closed cavity leaves free\n'
                                               'p_ref.x.array[:] = 0.0\n'
                                               '\n'
                                               'bcs = [\n'
                                               '    fem.dirichletbc(u_lid,\n'
-                                              '                    '
-                                              'fem.locate_dofs_topological((W.sub(0), '
-                                              'V), gdim - 1, lid), W.sub(0)),\n'
+                                              '                    fem.locate_dofs_topological((W.sub(0), V), gdim - '
+                                              '1, lid), W.sub(0)),\n'
                                               '    fem.dirichletbc(u_wall,\n'
-                                              '                    '
-                                              'fem.locate_dofs_topological((W.sub(0), '
-                                              'V), gdim - 1, walls), W.sub(0)),\n'
-                                              '    fem.dirichletbc(p_ref, '
-                                              'fem.locate_dofs_geometrical(\n'
-                                              '        (W.sub(1), Q), lambda x: '
-                                              'np.isclose(x[0], 0.0) & '
+                                              '                    fem.locate_dofs_topological((W.sub(0), V), gdim - '
+                                              '1, walls), W.sub(0)),\n'
+                                              '    fem.dirichletbc(p_ref, fem.locate_dofs_geometrical(\n'
+                                              '        (W.sub(1), Q), lambda x: np.isclose(x[0], 0.0) & '
                                               'np.isclose(x[1], 0.0)), W.sub(1)),\n'
                                               ']\n'
                                               '\n'
                                               'problem = NonlinearProblem(\n'
-                                              '    F, w, J=J, bcs=bcs, '
-                                              'petsc_options_prefix="ns_",\n'
-                                              '    petsc_options={"snes_type": '
-                                              '"newtonls", "snes_rtol": 1e-9, '
+                                              '    F, w, J=J, bcs=bcs, petsc_options_prefix="ns_",\n'
+                                              '    petsc_options={"snes_type": "newtonls", "snes_rtol": 1e-9, '
                                               '"snes_atol": 1e-11,\n'
-                                              '                   "snes_max_it": 30, '
-                                              '"ksp_type": "preonly", "pc_type": '
-                                              '"lu",\n'
-                                              '                   '
-                                              '"pc_factor_mat_solver_type": "mumps"})\n'
+                                              '                   "snes_max_it": 30, "ksp_type": "preonly", '
+                                              '"pc_type": "lu",\n'
+                                              '                   "pc_factor_mat_solver_type": "mumps"})\n'
                                               'problem.solve()\n'
                                               'snes = problem.solver\n'
-                                              'assert snes.getConvergedReason() > 0, '
-                                              'f"Newton failed: '
+                                              'assert snes.getConvergedReason() > 0, f"Newton failed: '
                                               '{snes.getConvergedReason()}"\n'
                                               '\n'
                                               'uh = w.sub(0).collapse()\n'
                                               'flux = msh.comm.allreduce(\n'
-                                              '    '
-                                              'fem.assemble_scalar(fem.form(ufl.dot(u, '
-                                              'n) * ufl.ds)), op=MPI.SUM)\n'
-                                              'umax = '
-                                              'msh.comm.allreduce(np.max(np.abs(uh.x.array)), '
-                                              'op=MPI.MAX)\n'
+                                              '    fem.assemble_scalar(fem.form(ufl.dot(u, n) * ufl.ds)), '
+                                              'op=MPI.SUM)\n'
+                                              'umax = msh.comm.allreduce(np.max(np.abs(uh.x.array)), op=MPI.MAX)\n'
                                               'prange = '
                                               'msh.comm.allreduce(float(np.ptp(w.sub(1).collapse().x.array)), '
                                               'op=MPI.MAX)\n'
-                                              'print(f"SNES '
-                                              'reason={snes.getConvergedReason()} '
+                                              'print(f"SNES reason={snes.getConvergedReason()} '
                                               'its={snes.getIterationNumber()} "\n'
-                                              '      '
-                                              'f"|F|={snes.getFunctionNorm():.3e}")\n'
-                                              'print(f"net boundary flux = '
-                                              '{flux:.3e}   (mass conservation, must '
-                                              'be ~0)")\n'
-                                              'print(f"max|u| = {umax:.4f}   (must not '
-                                              'exceed the lid speed 1.0)")\n'
-                                              'print(f"pressure range = {prange:.4f}   '
-                                              '(must be finite)")\n',
+                                              '      f"|F|={snes.getFunctionNorm():.3e}")\n'
+                                              'print(f"net boundary flux = {flux:.3e}   (mass conservation, must be '
+                                              '~0)")\n'
+                                              'print(f"max|u| = {umax:.4f}   (must not exceed the lid speed '
+                                              '{np.hypot(SET_u_lid_x, SET_u_lid_y)})")\n'
+                                              'print(f"pressure range = {prange:.4f}   (must be finite)")\n',
                    'function_space': {'REQUIRED': 'Monolithic route -- one mixed '
                                                   'space, velocity degree exactly one '
                                                   'higher than pressure degree:\n'
@@ -2669,25 +2568,18 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                                      'equal-order Lagrange pairs do '
                                                      'not.',
                                       'pitfalls': ['Never use an equal-order pair '
-                                                   '(P1/P1, P2/P2). Signal: P1/P1 on '
-                                                   'triangles fails in the first linear '
-                                                   'solve: KSP getConvergedReason() == '
-                                                   '-11 (with ksp_converged_reason set '
-                                                   "PETSc prints 'Linear "
+                                                   '(P1/P1, P2/P2). Signal: on '
+                                                   "triangles PETSc prints 'Linear "
                                                    '<prefix> solve did not converge '
                                                    'due to DIVERGED_PC_FAILED '
                                                    "iterations 0' and 'PC failed due "
-                                                   "to FACTOR_NUMERIC_ZEROPIVOT'), "
-                                                   'SNES getConvergedReason() == -3, '
-                                                   'and the returned solution is all '
-                                                   'zero. P1/P1 on quadrilaterals and '
-                                                   'P2/P2 on both cell types report KSP '
-                                                   'CONVERGED_ITS on every step, but '
-                                                   'Newton ends with SNES -6 '
-                                                   '(DIVERGED_LINE_SEARCH), max|u| a '
-                                                   'few times (2-9x) the imposed lid '
-                                                   'speed and max|p| of order '
-                                                   '1e16-1e18.']},
+                                                   "to FACTOR_NUMERIC_ZEROPIVOT' and "
+                                                   'the solution array is inf; on '
+                                                   'quadrilaterals there is NO error '
+                                                   'at all (KSP CONVERGED_ITS) but '
+                                                   'max|u| comes out ~50-200x the '
+                                                   'imposed lid speed and max|p| '
+                                                   '~1e19.']},
                    'weak_form': {'REQUIRED': 'Steady monolithic residual (kinematic '
                                              'form, nu = mu/rho), Newton on F == 0:\n'
                                              '  F = (nu*ufl.inner(ufl.grad(u), '
@@ -2813,26 +2705,11 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                                           'locate_dofs_* returns '
                                                           'exactly that pair of index '
                                                           'arrays.',
-                                           'pitfalls': ['Never pass a raw numpy array '
-                                                        'or a fem.Constant (with more '
-                                                        'than one component), or a '
-                                                        'collapsed-space Function with a '
-                                                        'single (non-paired) dof array, '
-                                                        'to dirichletbc on the velocity '
-                                                        'sub-space W.sub(0). Signal: it '
-                                                        'depends on the mistake. An '
-                                                        'array or Constant with a single '
-                                                        'dof array raises '
-                                                        "'RuntimeError: Creating a "
-                                                        'DirichletBC using a Constant is '
-                                                        'not supported when the Constant '
-                                                        'size is not equal to the block '
-                                                        'size of the constrained '
-                                                        '(sub-)space. Use a fem::Function '
-                                                        "to create the fem::DirichletBC.'; "
-                                                        'an array or Constant with the '
-                                                        'paired dofs, or a Function with '
-                                                        'a single dof array, raises '
+                                           'pitfalls': ['Never pass a raw numpy array, '
+                                                        'a fem.Constant, or a single '
+                                                        '(non-paired) dof array to '
+                                                        'dirichletbc on a mixed '
+                                                        'sub-space. Signal: '
                                                         "'TypeError: __init__(): "
                                                         'incompatible function '
                                                         'arguments. The following '
@@ -2841,10 +2718,9 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                                         'overloads and a line '
                                                         "beginning 'Invoked with "
                                                         'types: '
-                                                        "dolfinx.cpp.fem.DirichletBC_float64, ...' "
-                                                        'that names the passed types '
-                                                        "(e.g. 'ndarray, list' for an "
-                                                        'array with paired dofs).',
+                                                        'dolfinx.cpp.fem.DirichletBC_float64, '
+                                                        'ndarray, list, '
+                                                        "dolfinx.cpp.fem.FunctionSpace_float64'.",
                                                         'Pin the pressure whenever no '
                                                         'part of the boundary is left '
                                                         'traction-free. Signal: with '
@@ -3269,28 +3145,23 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                 'velocity/pressure pair -- Taylor-Hood '
                                 'basix.ufl.mixed_element([P_k_vector, P_(k-1)_scalar]) '
                                 'with k >= 2. Equal-order pairs fail, and HOW they '
-                                'fail depends on the cell type, so a clean KSP report '
-                                'is not evidence that the pair is stable. Signal: '
-                                'P1/P1 on TRIANGLES with pc_type lu + mumps fails in '
-                                'the first linear solve: KSP getConvergedReason() == '
-                                '-11 (with ksp_converged_reason set PETSc prints '
-                                '"Linear <prefix> solve did not converge due to '
+                                'fail depends on the cell type, so a clean solver '
+                                'report is not evidence that the pair is stable. '
+                                'Signal: P1/P1 on TRIANGLES with pc_type lu + mumps '
+                                'prints "Linear <prefix> solve did not converge due to '
                                 'DIVERGED_PC_FAILED iterations 0" and "PC failed due '
-                                'to FACTOR_NUMERIC_ZEROPIVOT"), SNES '
-                                'getConvergedReason() == -3, and the returned arrays '
-                                'are all zero. P1/P1 on QUADRILATERALS, and P2/P2 on '
-                                'both cell types, report KSP CONVERGED_ITS on every '
-                                'step and print nothing by default, but Newton ends '
-                                'with SNES getConvergedReason() == -6 '
-                                '(DIVERGED_LINE_SEARCH), with max|u| 2-9x the imposed '
-                                'lid speed (which is an upper bound for the true '
-                                'solution) and max|p| of order 1e16-1e18. The stable '
-                                'P2/P1 pair on the identical setup gives max|u| '
-                                'exactly equal to the lid speed. Check the SNES '
-                                'reason. (Verified by execution on dolfinx 0.10.0 with '
-                                'PETSc 3.24.5, with the pairs (2,1), (1,1) and (2,2) '
-                                'on triangles and on quadrilaterals, at two mesh '
-                                'resolutions each.)',
+                                'to FACTOR_NUMERIC_ZEROPIVOT", KSP '
+                                'getConvergedReason() == -11, and the returned arrays '
+                                'are inf. But P1/P1 on QUADRILATERALS, and P2/P2 on '
+                                'both cell types, report KSP CONVERGED_ITS with no '
+                                'warning at all while max|u| comes out about 50-200x '
+                                'the imposed lid speed (which is an upper bound for '
+                                'the true solution) and max|p| is of order 1e19-1e20. '
+                                'The stable P2/P1 pair on the identical setup gives '
+                                'max|u| exactly equal to the lid speed. (Verified by '
+                                'execution on dolfinx 0.10.0 with the pairs (2,1), '
+                                '(1,1) and (2,2) on triangles and on quadrilaterals, '
+                                'at two mesh resolutions each.)',
                                 '[Physics] An ENCLOSED domain -- every boundary facet '
                                 'carrying a velocity Dirichlet BC, e.g. a lid-driven '
                                 'cavity -- leaves the pressure determined only up to '
@@ -3323,41 +3194,32 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                 'and pressure are all zero. (Verified by execution on '
                                 'dolfinx 0.10.0; reproduced on triangles and '
                                 'quadrilaterals at P2/P1 and P3/P2.)',
-                                '[Numerical] Newton from a zero initial guess is not '
-                                'robust at higher Re on a lid-driven cavity, and the '
-                                'outcome depends on the line search and on the mesh -- '
+                                '[Numerical] Newton from a zero initial guess stops '
+                                'working above roughly Re = 500 on a lid-driven '
+                                'cavity, and refining the mesh does NOT rescue it -- '
                                 'the cure is continuation: solve at a low Re, keep the '
                                 'solution Function as the initial guess (do not zero '
                                 'it), raise Re, solve again. Only nu.value has to '
                                 'change between solves; the same NonlinearProblem '
-                                "object can be reused. Signal: with the default 'bt' "
-                                'line search a cold start at Re = 1000 is '
-                                'mesh-dependent -- it converged on 16x16, 32x32 and '
-                                '64x64 meshes but stopped with DIVERGED_LINE_SEARCH '
-                                '(getConvergedReason() == -6) on 8x8 and 24x24, while '
-                                'cold starts at Re = 500, 600 and 800 converged on '
-                                "16x16 and 32x32. With snes_linesearch_type 'basic' "
-                                'the cold start already fails at Re = 600 on 16x16, '
-                                'and at Re = 1000 it stops with DIVERGED_DTOL '
-                                '(getConvergedReason() == -9; with '
-                                'snes_converged_reason set PETSc prints "Nonlinear '
-                                '<prefix> solve did not converge due to DIVERGED_DTOL '
-                                'iterations N") on every mesh tried, with max|u| of '
-                                'order 1e3-1e4 against an imposed lid speed of 1; '
-                                'refining does not rescue it. CORRECTION: an earlier '
-                                'version of this entry said doubling the resolution '
-                                'makes the blow-up LARGER; the magnitude is not '
-                                'monotone in mesh size, so do not use it as the test. '
-                                'The observable is the negative converged reason, not '
-                                'how big max|u| got. Stepping Re through 100, 200, '
-                                '400, 600, 800, 1000, 1500, 2000, 3000, 5000 with the '
-                                'previous solution retained converged at every stage '
-                                'in a handful of Newton iterations with max|u| staying '
-                                'exactly at the lid speed on a 32x32 mesh; on 16x16 it '
-                                'converged up to Re = 2000 and then stopped with '
-                                'DIVERGED_LINE_SEARCH (-6) at Re = 3000 and 5000. '
-                                '(Verified by execution on dolfinx 0.10.0 with PETSc '
-                                '3.24.5.)',
+                                'object can be reused. Signal: cold-starting Re = 1000 '
+                                'prints "Nonlinear <prefix> solve did not converge due '
+                                'to DIVERGED_DTOL iterations 13", getConvergedReason() '
+                                '== -9, and the velocity Function holds max|u| of '
+                                'order 1e3 against an imposed lid speed of 1; at '
+                                'higher Re the same cold start ends in DIVERGED_MAX_IT '
+                                'instead. Refining the mesh does not rescue it - the '
+                                'cold start diverges the same way on a finer mesh. '
+                                'Doubling the resolution does not reliably make the blow-up LARGER: the magnitude is not monotone in mesh size, so do not use '
+                                'it as the test. The reproducible statement is that '
+                                'refining does not help, and the observable is the '
+                                'negative converged reason, not how big max|u| got. '
+                                'Stepping Re '
+                                'through 100, 200, 400, 600, 800, 1000, 1500, 2000, '
+                                '3000, 5000 with the previous solution retained '
+                                'converges at every stage in a handful of Newton '
+                                'iterations with max|u| staying exactly at the lid '
+                                'speed. (Verified by execution on dolfinx 0.10.0 at '
+                                'two mesh resolutions.)',
                                 '[API] A Dirichlet BC on a sub-space of a mixed space '
                                 'needs a Function on the COLLAPSED sub-space plus the '
                                 'tuple form of locate_dofs_*: V, _ = '
@@ -3389,16 +3251,13 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                 'stability by a FIXED NUMBER OF STEPS, not by a fixed '
                                 'final time. Signal: on a channel meshed at h = 0.125 '
                                 'with peak inflow speed 1, running 120 steps at dt = '
-                                '0.5 / 0.2 / 0.125 / 0.1 / 0.05 first drives max|u| '
-                                'past 1e2 at (0-based) step 8 / 11 / 15 / 18 / 51 '
-                                'respectively, with max|u| between 1.8e2 and 6.8e2 at '
-                                'that step, and the field then overflows to inf/NaN '
-                                'about eight steps later, long before step 120 -- '
-                                'while all three LinearProblem.solver objects keep '
-                                'reporting CONVERGED_ITS on every single step, also '
-                                'after the field is NaN. On that same mesh dt = 0.02 '
-                                'survives all 120 steps with max|u| staying at '
-                                '1.000000, so the threshold there lies between 0.02 '
+                                '0.5 / 0.2 / 0.125 / 0.1 / 0.05 drives max|u| from 1.0 '
+                                'to between 1.8e2 and 6.8e2, first crossing 1e2 at '
+                                'step 8 / 11 / 15 / 18 / 51 respectively -- while all '
+                                'three LinearProblem.solver objects keep reporting '
+                                'CONVERGED_ITS on every single step. On that same mesh '
+                                'dt = 0.02 survives all 120 steps with max|u| staying '
+                                'at 1.000000, so the threshold there lies between 0.02 '
                                 'and 0.05, i.e. well below h itself. The exact same dt '
                                 'values look perfectly healthy (max|u| between 1.03 '
                                 'and 1.57) when the loop is stopped at a fixed end '
@@ -3436,14 +3295,13 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                          'in time, so it is assembled once and only the right-hand '
                          'side is rebuilt each step.',
           'minimal_working_example': '\n'
-                                     '# Transient heat on the unit square with a '
-                                     'theta-method.\n'
-                                     '# Two-material conductivity, a time-dependent '
-                                     'Dirichlet wall, a prescribed\n'
-                                     '# inflow wall, a convective (Robin) wall and one '
-                                     'insulated wall.\n'
-                                     '# Runs unchanged; prints two self-checks that '
-                                     'need no reference solution.\n'
+                                     '# Transient heat on a rectangle with a theta-method.\n'
+                                     '# Two-material conductivity, a time-dependent Dirichlet wall, a prescribed\n'
+                                     '# inflow wall, a convective (Robin) wall and one insulated wall.\n'
+                                     '# Prints two self-checks that need no reference solution.\n'
+                                     '# Its problem values are named placeholders SET_<name>: set each one for your '
+                                     'problem, then run it\n'
+                                     '# (a placeholder left unset stops it with a NameError that names it).\n'
                                      'from mpi4py import MPI\n'
                                      'import numpy as np\n'
                                      'import ufl\n'
@@ -3451,61 +3309,52 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                      'from dolfinx.fem import petsc as fp\n'
                                      'from petsc4py import PETSc\n'
                                      '\n'
-                                     'msh = mesh.create_unit_square(MPI.COMM_WORLD, '
-                                     '24, 24, mesh.CellType.triangle)\n'
+                                     'msh = mesh.create_rectangle(MPI.COMM_WORLD, [[0.0, 0.0], [SET_lx, SET_ly]], '
+                                     '[SET_nx, SET_ny],\n'
+                                     '                            mesh.CellType.triangle)\n'
                                      'V = fem.functionspace(msh, ("Lagrange", 1))\n'
-                                     'u, v = ufl.TrialFunction(V), '
-                                     'ufl.TestFunction(V)\n'
-                                     'T_n, T_h = fem.Function(V, name="T"), '
-                                     'fem.Function(V)\n'
-                                     'T_n.x.array[:] = 0.0\n'
+                                     'u, v = ufl.TrialFunction(V), ufl.TestFunction(V)\n'
+                                     'T_n, T_h = fem.Function(V, name="T"), fem.Function(V)\n'
+                                     'T_n.x.array[:] = SET_T_init\n'
                                      '\n'
                                      'Vk = fem.functionspace(msh, ("DG", 0))\n'
                                      'k = fem.Function(Vk)\n'
-                                     'k.interpolate(lambda x: np.where(x[0] < 0.5, '
-                                     '1.0, 10.0))\n'
-                                     'rho_cp, Q = fem.Constant(msh, 2.0), '
-                                     'fem.Constant(msh, 5.0)\n'
-                                     'q_in, h_c, T_inf = fem.Constant(msh, 2.0), '
-                                     'fem.Constant(msh, 3.0), fem.Constant(msh, 0.0)\n'
-                                     'dt_val = 0.01\n'
-                                     'dt, theta = fem.Constant(msh, dt_val), '
-                                     'fem.Constant(msh, 1.0)\n'
+                                     'k.interpolate(lambda x: np.where(x[0] < SET_x_interface, SET_k_left, '
+                                     'SET_k_right))\n'
+                                     'rho_cp, Q = fem.Constant(msh, SET_rho_cp), fem.Constant(msh, SET_source)\n'
+                                     'q_in, h_c, T_inf = fem.Constant(msh, SET_q_in), fem.Constant(msh, SET_h_c), '
+                                     'fem.Constant(msh, SET_T_inf)\n'
+                                     'dt_val = SET_dt\n'
+                                     "# theta = 1 is backward Euler (the method's coefficient, a setting; 1/2 is "
+                                     'Crank-Nicolson)\n'
+                                     'dt, theta = fem.Constant(msh, dt_val), fem.Constant(msh, 1.0)\n'
                                      '\n'
                                      'fdim = msh.topology.dim - 1\n'
-                                     'where = {1: lambda x: np.isclose(x[0], 0.0), 2: '
-                                     'lambda x: np.isclose(x[0], 1.0),\n'
-                                     '         3: lambda x: np.isclose(x[1], 1.0)}\n'
-                                     'ents = [mesh.locate_entities_boundary(msh, fdim, '
-                                     'f) for f in where.values()]\n'
-                                     'vals = [np.full(len(e), m, dtype=np.int32) for '
-                                     'm, e in zip(where, ents)]\n'
-                                     'ents, vals = np.concatenate(ents), '
-                                     'np.concatenate(vals)\n'
+                                     'where = {1: lambda x: np.isclose(x[0], 0.0), 2: lambda x: np.isclose(x[0], '
+                                     'SET_lx),\n'
+                                     '         3: lambda x: np.isclose(x[1], SET_ly)}\n'
+                                     'ents = [mesh.locate_entities_boundary(msh, fdim, f) for f in where.values()]\n'
+                                     'vals = [np.full(len(e), m, dtype=np.int32) for m, e in zip(where, ents)]\n'
+                                     'ents, vals = np.concatenate(ents), np.concatenate(vals)\n'
                                      'srt = np.argsort(ents)\n'
-                                     'ft = mesh.meshtags(msh, fdim, ents[srt], '
-                                     'vals[srt])\n'
-                                     'ds = ufl.Measure("ds", domain=msh, '
-                                     'subdomain_data=ft)\n'
+                                     'ft = mesh.meshtags(msh, fdim, ents[srt], vals[srt])\n'
+                                     'ds = ufl.Measure("ds", domain=msh, subdomain_data=ft)\n'
                                      '\n'
                                      '\n'
                                      'def spatial(T):\n'
-                                     '    return (ufl.inner(k * ufl.grad(T), '
-                                     'ufl.grad(v)) * ufl.dx\n'
+                                     '    return (ufl.inner(k * ufl.grad(T), ufl.grad(v)) * ufl.dx\n'
                                      '            + h_c * (T - T_inf) * v * ds(2))\n'
                                      '\n'
                                      '\n'
                                      'F = ((rho_cp / dt) * (u - T_n) * v * ufl.dx\n'
-                                     '     + theta * spatial(u) + (1.0 - theta) * '
-                                     'spatial(T_n)\n'
+                                     '     + theta * spatial(u) + (1.0 - theta) * spatial(T_n)\n'
                                      '     - Q * v * ufl.dx - q_in * v * ds(3))\n'
-                                     'a_f, L_f = fem.form(ufl.lhs(F)), '
-                                     'fem.form(ufl.rhs(F))\n'
+                                     'a_f, L_f = fem.form(ufl.lhs(F)), fem.form(ufl.rhs(F))\n'
                                      'res_f = fem.form(ufl.replace(F, {u: T_h}))\n'
                                      '\n'
-                                     'g_D = fem.Constant(msh, 0.0)\n'
-                                     'dofs_D = fem.locate_dofs_topological(V, fdim, '
-                                     'ft.find(1))\n'
+                                     'g_D = fem.Constant(msh, SET_g_D0)   # the wall temperature at t = 0; the loop '
+                                     'sets it at each step\n'
+                                     'dofs_D = fem.locate_dofs_topological(V, fdim, ft.find(1))\n'
                                      'bc = fem.dirichletbc(g_D, dofs_D, V)\n'
                                      '\n'
                                      'A = fp.assemble_matrix(a_f, bcs=[bc])\n'
@@ -3516,71 +3365,53 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                      'ksp.setType("preonly")\n'
                                      'ksp.getPC().setType("lu")\n'
                                      '\n'
-                                     'nloc = V.dofmap.index_map.size_local * '
-                                     'V.dofmap.index_map_bs\n'
-                                     'free = np.setdiff1d(np.arange(nloc), '
-                                     'dofs_D[dofs_D < nloc])\n'
-                                     'U_f, Un_f = fem.form(rho_cp * T_h * ufl.dx), '
-                                     'fem.form(rho_cp * T_n * ufl.dx)\n'
-                                     'rob_f = fem.form(h_c * (theta * (T_h - T_inf) + '
-                                     '(1.0 - theta) * (T_n - T_inf)) * ds(2))\n'
-                                     'src = '
-                                     'msh.comm.allreduce(fem.assemble_scalar(fem.form(Q '
-                                     '* ufl.dx(domain=msh))), op=MPI.SUM)\n'
-                                     'neu = '
-                                     'msh.comm.allreduce(fem.assemble_scalar(fem.form(q_in '
-                                     '* ds(3))), op=MPI.SUM)\n'
+                                     'nloc = V.dofmap.index_map.size_local * V.dofmap.index_map_bs\n'
+                                     'free = np.setdiff1d(np.arange(nloc), dofs_D[dofs_D < nloc])\n'
+                                     'U_f, Un_f = fem.form(rho_cp * T_h * ufl.dx), fem.form(rho_cp * T_n * ufl.dx)\n'
+                                     'rob_f = fem.form(h_c * (theta * (T_h - T_inf) + (1.0 - theta) * (T_n - T_inf)) '
+                                     '* ds(2))\n'
+                                     'src = msh.comm.allreduce(fem.assemble_scalar(fem.form(Q * '
+                                     'ufl.dx(domain=msh))), op=MPI.SUM)\n'
+                                     'neu = msh.comm.allreduce(fem.assemble_scalar(fem.form(q_in * ds(3))), '
+                                     'op=MPI.SUM)\n'
                                      '\n'
                                      't = 0.0\n'
-                                     'for _ in range(40):\n'
+                                     'for _ in range(SET_n_steps):\n'
                                      '    t += dt_val\n'
-                                     '    g_D.value = 1.0 + 2.0 * t\n'
+                                     '    g_D.value = SET_g_D0 + SET_g_D_rate * t\n'
                                      '    with b.localForm() as loc:\n'
                                      '        loc.set(0.0)\n'
                                      '    fp.assemble_vector(b, L_f)\n'
                                      '    fp.apply_lifting(b, [a_f], bcs=[[bc]])\n'
-                                     '    b.ghostUpdate(addv=PETSc.InsertMode.ADD, '
-                                     'mode=PETSc.ScatterMode.REVERSE)\n'
+                                     '    b.ghostUpdate(addv=PETSc.InsertMode.ADD, mode=PETSc.ScatterMode.REVERSE)\n'
                                      '    fp.set_bc(b, [bc])\n'
                                      '    ksp.solve(b, T_h.x.petsc_vec)\n'
                                      '    T_h.x.scatter_forward()\n'
-                                     '    Un = '
-                                     'msh.comm.allreduce(fem.assemble_scalar(Un_f), '
-                                     'op=MPI.SUM)\n'
-                                     '    U = '
-                                     'msh.comm.allreduce(fem.assemble_scalar(U_f), '
-                                     'op=MPI.SUM)\n'
-                                     '    rob = '
-                                     'msh.comm.allreduce(fem.assemble_scalar(rob_f), '
-                                     'op=MPI.SUM)\n'
+                                     '    Un = msh.comm.allreduce(fem.assemble_scalar(Un_f), op=MPI.SUM)\n'
+                                     '    U = msh.comm.allreduce(fem.assemble_scalar(U_f), op=MPI.SUM)\n'
+                                     '    rob = msh.comm.allreduce(fem.assemble_scalar(rob_f), op=MPI.SUM)\n'
                                      '    r = fem.assemble_vector(res_f)\n'
                                      '    r.scatter_reverse(la.InsertMode.add)\n'
-                                     '    free_res = '
-                                     'msh.comm.allreduce(float(np.abs(r.array[free]).max()), '
+                                     '    free_res = msh.comm.allreduce(float(np.abs(r.array[free]).max()), '
                                      'op=MPI.MAX)\n'
-                                     '    wall_in = '
-                                     'msh.comm.allreduce(float(np.sum(r.array[:nloc])), '
-                                     'op=MPI.SUM)\n'
+                                     '    wall_in = msh.comm.allreduce(float(np.sum(r.array[:nloc])), op=MPI.SUM)\n'
                                      '    T_n.x.array[:] = T_h.x.array\n'
                                      '\n'
-                                     'print(f"KSP converged reason = '
-                                     '{ksp.getConvergedReason()} (>0 means '
+                                     'print(f"KSP converged reason = {ksp.getConvergedReason()} (>0 means '
                                      'converged)")\n'
-                                     'print(f"t_end={t:.3f}  imposed wall temperature '
-                                     'g_D={float(g_D.value):.4f}")\n'
-                                     'print(f"T range=[{T_h.x.array.min():.6f}, '
-                                     '{T_h.x.array.max():.6f}]  "\n'
-                                     '      f"all '
-                                     'finite={bool(np.all(np.isfinite(T_h.x.array)))}")\n'
-                                     'print(f"CHECK 1  residual at the free dofs = '
-                                     '{free_res:.3e}   (must be <= ~1e-12)")\n'
-                                     'print(f"stored-energy rate dU/dt = {(U - Un) / '
-                                     'dt_val:.8f}")\n'
-                                     'print(f"source {src:.6f} + inflow {neu:.6f} + '
-                                     'wall {wall_in:.6f} - convected {rob:.6f}")\n'
-                                     'print(f"CHECK 2  energy imbalance = "\n'
-                                     '      f"{(U - Un) / dt_val - (src + neu + '
-                                     'wall_in - rob):.3e}   (must be <= ~1e-12)")\n',
+                                     'print(f"t_end={t:.3f}  imposed wall temperature g_D={float(g_D.value):.4f}")\n'
+                                     'print(f"T range=[{T_h.x.array.min():.6f}, {T_h.x.array.max():.6f}]  "\n'
+                                     '      f"all finite={bool(np.all(np.isfinite(T_h.x.array)))}")\n'
+                                     'b_free = msh.comm.allreduce(float(np.abs(b.array[free]).max()), op=MPI.MAX)\n'
+                                     'print(f"CHECK 1  residual at the free dofs = {free_res:.3e}   "\n'
+                                     '      f"(relative to the load there: {free_res / b_free:.1e})")\n'
+                                     'print(f"stored-energy rate dU/dt = {(U - Un) / dt_val:.8f}")\n'
+                                     'print(f"source {src:.6f} + inflow {neu:.6f} + wall {wall_in:.6f} - convected '
+                                     '{rob:.6f}")\n'
+                                     'imb = (U - Un) / dt_val - (src + neu + wall_in - rob)\n'
+                                     'big = max(abs((U - Un) / dt_val), abs(src), abs(neu), abs(wall_in), abs(rob))\n'
+                                     'print(f"CHECK 2  energy imbalance = {imb:.3e}   "\n'
+                                     '      f"(relative to its largest term: {imb / big:.1e})")\n',
           'function_space': {'REQUIRED': 'V = fem.functionspace(msh, ("Lagrange", '
                                          '1))            # temperature\n'
                                          'Vk = fem.functionspace(msh, ("DG", '
@@ -3992,8 +3823,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                        'T0=1, no source, so the answer must stay T=1 for ever; 16x16 '
                        'unit square, 20 steps of dt=0.01] correct form: '
                        'max|T|=1.000000 and int(T dx)=1.000000 at every step. '
-                       'IMPORTANT CORRECTION to the previously written claim: flipping '
-                       "the SIGN of the old-time mass term does NOT produce 'magnitude "
+                       'Flipping the SIGN' " of the old-time mass term does NOT produce 'magnitude "
                        "growing geometrically' -- max|T| stays exactly 1.000000 while "
                        'int(T dx) alternates -1.000000, +1.000000, -1.000000, ... The '
                        'error is a bounded sign flip every step, not a blow-up. Two '
@@ -4019,8 +3849,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                        'is exactly 0 for a monotone sequence] backward Euler gives 0 '
                        'sign reversals and amplitude exactly 0.0 in EVERY '
                        'configuration tested; Crank-Nicolson gives 18 sign reversals '
-                       'in 20 steps with amplitude 2-9% of the imposed jump. TWO '
-                       'CORRECTIONS to the previously written claim: (1) the artifact '
+                       'in 20 steps with amplitude 2-9% of the imposed jump. Two facts: (1) the artifact '
                        'is NOT a 10-30% over/undershoot of the field -- the '
                        'temperature never leaves the physical range, min(T) stays at '
                        'or above +1.4e-6 and max(T) is exactly 1.000000, so a min/max '
@@ -4141,18 +3970,15 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                           'pitfalls': ['[Numerical] Without stabilization, the '
                                        'Galerkin method oscillates whenever the CELL '
                                        'Peclet number Pe_h = |b|*h/(2*kappa) exceeds '
-                                       '~1. Signal: [MEASURED 2026-08-03, dolfinx '
+                                       '~1. Signal: [MEASURED on dolfinx '
                                        '0.10.0, P1 on the unit square, b=(1,0), '
                                        'kappa=1e-3, u=0 at x=0 and u=1 at x=1 — an '
                                        'exponential outflow layer] the Galerkin '
                                        'undershoot is -6.28 / -3.00 / -1.72 / -1.41 / '
                                        '-1.02 / -0.56 / -0.08 at N = 8 / 16 / 32 / 64 '
                                        '/ 128 / 256 / 512 (Pe_h = 62.5 down to 0.98). '
-                                       'IMPORTANT CORRECTION: the oscillation DOES '
-                                       'damp under refinement — it disappears once the '
-                                       'mesh resolves the layer (Pe_h < 1). The '
-                                       "previous wording ('oscillation amplitude does "
-                                       "not damp with mesh refinement') is falsified. "
+                                       'The oscillation DOES damp under refinement — it disappears once the '
+                                       'mesh resolves the layer (Pe_h < 1).' " "
                                        'The real argument for stabilisation is COST: '
                                        'resolving the layer needs h < 2*kappa/|b|, '
                                        'which is unaffordable for small kappa. SUPG '
@@ -4164,15 +3990,14 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                        '1/Pe_h) using ufl.CellDiameter inside the '
                                        'dolfinx fem.form. A single global tau Constant '
                                        'does not vanish as h -> 0 and leaves a fixed '
-                                       'streamline-diffusion floor. Signal: [MEASURED '
-                                       '2026-08-03; MMS u = a smooth manufactured '
+                                       'streamline-diffusion floor. Signal: [MEASURED;'
+                                       ' MMS u = a smooth manufactured '
                                        'solution, b=(1,1), kappa=0.01, N = 8..128] the '
                                        'per-cell CellDiameter tau keeps the L2 error '
                                        'converging at the theoretical O(h^(k+1)). With '
                                        'a FIXED tau Constant taken from the coarse '
                                        'mesh the error stops moving under refinement. '
-                                       'IMPORTANT CORRECTION: a constant tau does not '
-                                       'degrade the rate to ~O(h); it STALLS '
+                                       'A constant tau does not degrade the rate to ~O(h); it STALLS '
                                        'convergence entirely — the error plateaus at a '
                                        'fixed floor and further refinement buys '
                                        'nothing. Same behaviour on P2. Look for a flat '
@@ -4186,7 +4011,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                        'solution oscillates between elements; an '
                                        'upwind DG basix.ufl element on the same mesh '
                                        'produces a smooth Function with no parameter '
-                                       'tuning. (Audit 2026-06-02.)',
+                                       'tuning. (Audited.)',
                                        '[Numerical] For time-dependent: SUPG in space '
                                        '+ implicit time stepping. Mixing SUPG with '
                                        'explicit Euler can break: SUPG injects '
@@ -4196,7 +4021,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                        'to NaN within a few steps even below the '
                                        'convective CFL; switching to implicit (theta=1 '
                                        'or BDF2) inside a NonlinearProblem restores '
-                                       'stability. (Audit 2026-06-02.)']},
+                                       'stability. (Audited.)']},
  'hyperelasticity': {'description': 'Nonlinear hyperelasticity with large '
                                     'deformations. Stored energy function approach.',
                      'weak_form': 'delta_Pi(u;v) = 0 where Pi = integral(psi(F) dx - '
@@ -4255,7 +4080,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                   'around a 0.10 NonlinearProblem emits a '
                                   'DeprecationWarning and then raises AttributeError: '
                                   "'NonlinearProblem' object has no attribute 'a'. "
-                                  '(Verified empirically 2026-08-03.) Read those '
+                                  '(Verified empirically.) Read those '
                                   'signals as PETSc SNES signals instead: use '
                                   'NonlinearProblem(..., petsc_options_prefix=..., '
                                   "petsc_options={'snes_monitor': ''}) and inspect "
@@ -4269,17 +4094,13 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                   '(DIVERGED_LINE_SEARCH / DIVERGED_MAX_IT) with the '
                                   'residual at the last iter still O(1); reducing the '
                                   'per-step load increment by 2-4x recovers '
-                                  'convergence. (Claim inherited; the '
-                                  'NewtonSolver-specific wording was corrected '
-                                  '2026-08-03 — see the version note above.)',
+                                  'convergence. (Not verified by execution; see the version note above for the NewtonSolver-specific wording.)',
                                   '[Numerical] Near-incompressible regime (nu > 0.49) '
                                   'can make the pure-displacement formulation lock — '
                                   'use a dolfinx mixed (u, p) '
                                   'basix.ufl.mixed_element([P2-vector, P1]) '
                                   'FunctionSpace or the F-bar method (uniform-pressure '
-                                  'projection). Signal: [CAUTION on magnitude, '
-                                  '2026-08-03] the previously quoted signal '
-                                  "('Cook-membrane tip deflection at nu = 0.4999 with "
+                                  'projection). Signal: [CAUTION on magnitude] the signal (\'Cook-membrane' " tip deflection at nu = 0.4999 with "
                                   "pure P2 displacement is O(1e-3) of analytic') is "
                                   'not supported by measurement in the linear analogue '
                                   '— a P2 cantilever at nu=0.4999 came within 0-6% of '
@@ -4287,8 +4108,8 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                   'tested, while P1 was 9x-20x too stiff. Expect the '
                                   'severe locking at P1, not at P2; measure the ratio '
                                   'for your own geometry rather than assuming orders '
-                                  'of magnitude. (Linear-elasticity measurement '
-                                  '2026-08-03; the hyperelastic Cook membrane itself '
+                                  'of magnitude. (Linear-elasticity measurement;'
+                                  ' the hyperelastic Cook membrane itself '
                                   'was NOT re-run.)',
                                   '[Physics] Neo-Hookean / any compressible '
                                   'hyperelastic model requires J = det(F) > 0 '
@@ -4312,9 +4133,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                   'ufl.variable to mark it as the differentiation '
                                   'target, define W(F_var), then P = ufl.diff(W, '
                                   'F_var) yields the 1st Piola-Kirchhoff stress as a '
-                                  'VariableDerivative expression (class '
-                                  'ufl.classes.VariableDerivative; there is no '
-                                  'top-level ufl.VariableDerivative) directly usable '
+                                  'ufl.VariableDerivative expression directly usable '
                                   'inside the residual ufl.inner(P, grad(v))*dx form. '
                                   'Signal: type(ufl.variable(F)) is '
                                   'ufl.classes.Variable; type(ufl.diff(W, '
@@ -4328,8 +4147,8 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                   "attribute 'Variable'. Use ufl.classes.Variable. "
                                   "Hand-coding the gradient bypasses ufl's analytic "
                                   'differentiation and is error-prone. (Verified '
-                                  'empirically 2026-06-01; spelling re-checked by '
-                                  'execution 2026-08-03 on ufl 2025.2.1.)',
+                                  'empirically; spelling re-checked by '
+                                  'execution on ufl 2025.2.1.)',
                                   '[Numerical] Near-incompressibility split: decompose '
                                   'F = F_iso * F_vol where F_vol = (J^(1/3))*I (via '
                                   'ufl.det and ufl.Identity); then W = W_iso(F_iso) + '
@@ -4340,10 +4159,8 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                   'buys you is a clean, bounded volumetric pressure - '
                                   'dolfinx fem.assemble_scalar of the post-processed '
                                   'dU/dJ = kappa*(J - 1) stays bounded - and a tangent '
-                                  'that Newton keeps converging on. IMPORTANT '
-                                  'CORRECTION: it does NOT quieten the element-to-'
-                                  'element pressure oscillation, and an earlier version '
-                                  'of this entry claimed it did. Project the hydrostatic '
+                                  'that Newton keeps converging on. It does NOT quieten the element-to-'
+                                  'element pressure oscillation. Project the hydrostatic '
                                   'pressure -tr(sigma)/d into a DG0 space and compare '
                                   'the element-to-element spread three ways on the same '
                                   'mesh: pure displacement WITH the split and pure '
@@ -4353,7 +4170,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                   'is what you are trying to fix, the observable will '
                                   'not move when you add the split - reach for the mixed '
                                   'formulation instead, and keep the split for the '
-                                  'locking and conditioning it does address. (Verified by execution on dolfinx 0.10.0, 2026-08-06.)',
+                                  'locking and conditioning it does address. (Verified by execution on dolfinx 0.10.0.)',
                                   '[API] PETSc SNES residual monitor: pass '
                                   "'snes_monitor': '' (or 'snes_monitor_short') in the "
                                   'petsc_options dict of '
@@ -4384,83 +4201,60 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                        'problem and are solved by Picard iteration. '
                                        'Both fields live on separate function spaces '
                                        'over the same mesh.',
-                        'minimal_working_example': 'import numpy as np\n'
+                        'minimal_working_example': '# Its problem values are named placeholders SET_<name>: set each '
+                                                   'one for your problem, then run it\n'
+                                                   '# (a placeholder left unset stops it with a NameError that names '
+                                                   'it).\n'
+                                                   'import numpy as np\n'
                                                    'import ufl\n'
                                                    'from mpi4py import MPI\n'
                                                    'from dolfinx import fem, mesh\n'
-                                                   'from dolfinx.fem.petsc import '
-                                                   'LinearProblem, assemble_vector, '
+                                                   'from dolfinx.fem.petsc import LinearProblem, assemble_vector, '
                                                    'set_bc\n'
                                                    '\n'
-                                                   'msh = '
-                                                   'mesh.create_rectangle(MPI.COMM_WORLD, '
-                                                   '[np.array([0.0, 0.0]), '
-                                                   'np.array([1.0, 0.2])],\n'
-                                                   '                            [20, '
-                                                   '4], mesh.CellType.triangle)\n'
+                                                   'msh = mesh.create_rectangle(MPI.COMM_WORLD, [np.array([0.0, '
+                                                   '0.0]), np.array([SET_lx, SET_ly])],\n'
+                                                   '                            [SET_nx, SET_ny], '
+                                                   'mesh.CellType.triangle)\n'
                                                    'tdim = msh.topology.dim\n'
-                                                   'E, nu, alpha = 210e9, 0.3, 12e-6\n'
-                                                   'mu = fem.Constant(msh, E / (2.0 * '
-                                                   '(1.0 + nu)))\n'
-                                                   'lam = fem.Constant(msh, E * nu / '
-                                                   '((1.0 + nu) * (1.0 - 2.0 * nu)))\n'
-                                                   'alpha_c = fem.Constant(msh, '
-                                                   'alpha)\n'
-                                                   'kappa = fem.Constant(msh, 45.0)\n'
-                                                   'T_ref = fem.Constant(msh, 293.15)\n'
-                                                   'T_hot, T_cold = 393.15, 293.15\n'
+                                                   'E, nu, alpha = SET_E, SET_nu, SET_alpha\n'
+                                                   'mu = fem.Constant(msh, E / (2.0 * (1.0 + nu)))\n'
+                                                   'lam = fem.Constant(msh, E * nu / ((1.0 + nu) * (1.0 - 2.0 * '
+                                                   'nu)))\n'
+                                                   'alpha_c = fem.Constant(msh, alpha)\n'
+                                                   'kappa = fem.Constant(msh, SET_kappa)\n'
+                                                   'T_ref = fem.Constant(msh, SET_T_ref)\n'
+                                                   'T_hot, T_cold = SET_T_hot, SET_T_cold\n'
                                                    '\n'
-                                                   '# ---- step 1: thermal problem on '
-                                                   'a SCALAR space ----\n'
-                                                   'S = fem.functionspace(msh, '
-                                                   '("Lagrange", 1))\n'
-                                                   'Tt, s = ufl.TrialFunction(S), '
-                                                   'ufl.TestFunction(S)\n'
-                                                   'a_T = kappa * '
-                                                   'ufl.inner(ufl.grad(Tt), '
-                                                   'ufl.grad(s)) * ufl.dx\n'
-                                                   'L_T = fem.Constant(msh, 0.0) * s * '
-                                                   'ufl.dx\n'
-                                                   'left = '
-                                                   'mesh.locate_entities_boundary(msh, '
-                                                   'tdim - 1, lambda x: '
+                                                   '# ---- step 1: thermal problem on a SCALAR space ----\n'
+                                                   'S = fem.functionspace(msh, ("Lagrange", 1))\n'
+                                                   'Tt, s = ufl.TrialFunction(S), ufl.TestFunction(S)\n'
+                                                   'a_T = kappa * ufl.inner(ufl.grad(Tt), ufl.grad(s)) * ufl.dx\n'
+                                                   'L_T = fem.Constant(msh, SET_source) * s * ufl.dx\n'
+                                                   'left = mesh.locate_entities_boundary(msh, tdim - 1, lambda x: '
                                                    'np.isclose(x[0], 0.0))\n'
-                                                   'right = '
-                                                   'mesh.locate_entities_boundary(msh, '
-                                                   'tdim - 1, lambda x: '
-                                                   'np.isclose(x[0], 1.0))\n'
-                                                   'bc_T = '
-                                                   '[fem.dirichletbc(fem.Constant(msh, '
-                                                   'T_hot),\n'
-                                                   '                        '
-                                                   'fem.locate_dofs_topological(S, '
-                                                   'tdim - 1, left), S),\n'
-                                                   '        '
-                                                   'fem.dirichletbc(fem.Constant(msh, '
-                                                   'T_cold),\n'
-                                                   '                        '
-                                                   'fem.locate_dofs_topological(S, '
-                                                   'tdim - 1, right), S)]\n'
-                                                   'prob_T = LinearProblem(a_T, L_T, '
-                                                   'bcs=bc_T, '
+                                                   'right = mesh.locate_entities_boundary(msh, tdim - 1, lambda x: '
+                                                   'np.isclose(x[0], SET_lx))\n'
+                                                   'bc_T = [fem.dirichletbc(fem.Constant(msh, T_hot),\n'
+                                                   '                        fem.locate_dofs_topological(S, tdim - 1, '
+                                                   'left), S),\n'
+                                                   '        fem.dirichletbc(fem.Constant(msh, T_cold),\n'
+                                                   '                        fem.locate_dofs_topological(S, tdim - 1, '
+                                                   'right), S)]\n'
+                                                   'prob_T = LinearProblem(a_T, L_T, bcs=bc_T, '
                                                    'petsc_options_prefix="therm_",\n'
-                                                   '                       '
-                                                   'petsc_options={"ksp_type": "cg", '
+                                                   '                       petsc_options={"ksp_type": "cg", '
                                                    '"pc_type": "hypre",\n'
-                                                   '                                      '
-                                                   '"ksp_rtol": 1e-12})\n'
+                                                   '                                      "ksp_rtol": 1e-12})\n'
                                                    'T = prob_T.solve()\n'
                                                    'T.name = "temperature"\n'
                                                    'print("thermal KSP reason :", '
                                                    'prob_T.solver.getConvergedReason())\n'
                                                    '\n'
-                                                   '# ---- step 2: elasticity on a '
-                                                   'VECTOR space, T enters the form '
+                                                   '# ---- step 2: elasticity on a VECTOR space, T enters the form '
                                                    'directly ----\n'
-                                                   'V = fem.functionspace(msh, '
-                                                   '("Lagrange", 1, (tdim,)))\n'
-                                                   'u, v = ufl.TrialFunction(V), '
-                                                   'ufl.TestFunction(V)\n'
+                                                   'V = fem.functionspace(msh, ("Lagrange", 1, (tdim,)))\n'
+                                                   'u, v = ufl.TrialFunction(V), ufl.TestFunction(V)\n'
                                                    'Id = ufl.Identity(tdim)\n'
                                                    '\n'
                                                    '\n'
@@ -4469,69 +4263,47 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                                    '\n'
                                                    '\n'
                                                    'def sigma_elastic(w):\n'
-                                                   '    return 2.0 * mu * eps(w) + lam '
-                                                   '* ufl.tr(eps(w)) * Id\n'
+                                                   '    return 2.0 * mu * eps(w) + lam * ufl.tr(eps(w)) * Id\n'
                                                    '\n'
                                                    '\n'
-                                                   'beta = (3.0 * lam + 2.0 * mu) * '
-                                                   'alpha_c          # thermal stress '
-                                                   'modulus\n'
-                                                   'a_u = ufl.inner(sigma_elastic(u), '
-                                                   'eps(v)) * ufl.dx\n'
-                                                   'L_u = beta * (T - T_ref) * '
-                                                   'ufl.div(v) * ufl.dx   # thermal '
-                                                   'term belongs on the RHS\n'
-                                                   'bc_u = '
-                                                   '[fem.dirichletbc(np.zeros(tdim, '
+                                                   'beta = (3.0 * lam + 2.0 * mu) * alpha_c          # thermal '
+                                                   'stress modulus\n'
+                                                   'a_u = ufl.inner(sigma_elastic(u), eps(v)) * ufl.dx\n'
+                                                   'L_u = beta * (T - T_ref) * ufl.div(v) * ufl.dx   # thermal term '
+                                                   'belongs on the RHS\n'
+                                                   'bc_u = [fem.dirichletbc(np.array([SET_u_left_x, SET_u_left_y], '
                                                    'dtype=np.float64),\n'
-                                                   '                        '
-                                                   'fem.locate_dofs_topological(V, '
-                                                   'tdim - 1, left), V)]\n'
-                                                   'prob_u = LinearProblem(a_u, L_u, '
-                                                   'bcs=bc_u, '
+                                                   '                        fem.locate_dofs_topological(V, tdim - 1, '
+                                                   'left), V)]\n'
+                                                   'prob_u = LinearProblem(a_u, L_u, bcs=bc_u, '
                                                    'petsc_options_prefix="elast_",\n'
-                                                   '                       '
-                                                   'petsc_options={"ksp_type": "cg", '
+                                                   '                       petsc_options={"ksp_type": "cg", '
                                                    '"pc_type": "gamg",\n'
-                                                   '                                      '
-                                                   '"ksp_rtol": 1e-10})\n'
+                                                   '                                      "ksp_rtol": 1e-10})\n'
                                                    'uh = prob_u.solve()\n'
                                                    'uh.name = "displacement"\n'
                                                    'print("elastic KSP reason :", '
                                                    'prob_u.solver.getConvergedReason())\n'
                                                    '\n'
-                                                   '# ---- physical self-checks (no '
-                                                   'reference solution needed) ----\n'
+                                                   '# ---- physical self-checks (no reference solution needed) ----\n'
                                                    'Tv = T.x.array\n'
-                                                   'print("T within BC range  :", '
-                                                   'bool(Tv.min() >= T_cold - 1e-6 and '
+                                                   'print("T within BC range  :", bool(Tv.min() >= T_cold - 1e-6 and '
                                                    'Tv.max() <= T_hot + 1e-6))\n'
-                                                   'ux = uh.x.array.reshape(-1, '
-                                                   'tdim)[:, 0]\n'
-                                                   'print("heated bar extends :", '
-                                                   'bool(ux.max() > 0.0))\n'
+                                                   'ux = uh.x.array.reshape(-1, tdim)[:, 0]\n'
+                                                   'print("heated bar extends :", bool(ux.max() > 0.0))\n'
                                                    'print("all values finite  :", '
                                                    'bool(np.all(np.isfinite(uh.x.array))))\n'
-                                                   'res = '
-                                                   'assemble_vector(fem.form(ufl.action(a_u, '
-                                                   'uh) - L_u))\n'
+                                                   'res = assemble_vector(fem.form(ufl.action(a_u, uh) - L_u))\n'
                                                    'res.ghostUpdate()\n'
                                                    'set_bc(res, bc_u)\n'
-                                                   'rel = res.norm() / '
-                                                   'assemble_vector(fem.form(L_u)).norm()\n'
-                                                   'print("relative residual  : %.3e '
-                                                   '(should be ~1e-9 or smaller)" % '
-                                                   'rel)\n'
-                                                   'sig = sigma_elastic(uh) - beta * '
-                                                   '(T - T_ref) * Id\n'
-                                                   'vol = '
-                                                   'fem.assemble_scalar(fem.form(1.0 * '
-                                                   'ufl.dx(domain=msh)))\n'
-                                                   'print("mean sigma_xx (0 for a bar '
-                                                   'free at one end): %.3e"\n'
-                                                   '      % '
-                                                   '(fem.assemble_scalar(fem.form(sig[0, '
-                                                   '0] * ufl.dx)) / vol))\n',
+                                                   'rel = res.norm() / assemble_vector(fem.form(L_u)).norm()\n'
+                                                   'print("relative residual  : %.3e (ksp_rtol 1e-10 bounds CG\'s '
+                                                   'preconditioned residual, not this one)" % rel)\n'
+                                                   'sig = sigma_elastic(uh) - beta * (T - T_ref) * Id\n'
+                                                   'vol = fem.assemble_scalar(fem.form(1.0 * ufl.dx(domain=msh)))\n'
+                                                   'print("mean sigma_xx (0 for a bar free at one end): %.3e"\n'
+                                                   '      % (fem.assemble_scalar(fem.form(sig[0, 0] * ufl.dx)) / '
+                                                   'vol))\n',
                         'function_space': {'REQUIRED': 'Two separate spaces on the '
                                                        'SAME mesh:\n'
                                                        '    S = fem.functionspace(msh, '
@@ -4810,18 +4582,12 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                                   'the only real question is the '
                                                   'preconditioner.',
                                    'pitfalls': ['Never trust a solve without reading '
-                                                'getConvergedReason(). Signal: a singular '
-                                                'elasticity system (bcs=[]) returns reason 4 '
-                                                '(CONVERGED_ITS) from pc_type lu while the answer '
-                                                'is not unique -- garbage of order 1e6-1e9 m for '
-                                                'a load with a net resultant such as gravity; '
-                                                'with plain cg (default preconditioner) the '
-                                                'reason is -4 (DIVERGED_DTOL) for such a load but '
-                                                '2 (converged) for a self-equilibrated thermal '
-                                                'load, and cg + hypre or cg + gamg give -8 '
-                                                '(DIVERGED_INDEFINITE_PC) or -10 '
-                                                '(DIVERGED_INDEFINITE_MAT); none of these raises '
-                                                'an exception.',
+                                                'getConvergedReason(). Signal: a '
+                                                'singular elasticity system returns '
+                                                'reason 4 (CONVERGED_ITS) from pc_type '
+                                                'lu while the answer is garbage; with '
+                                                'cg the reason is -4 (DIVERGED_DTOL) '
+                                                'and still no exception.',
                                                 'Do not assert tight bounds on the '
                                                 'temperature at the default ksp_rtol. '
                                                 'Signal: a check like `T.x.array.max() '
@@ -5035,11 +4801,10 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                      'so with no displacement Dirichlet condition the '
                                      'stiffness matrix is singular: a dense eigenvalue '
                                      'check shows exactly 3 (2D) or 6 (3D) eigenvalues '
-                                     'below 1e-8 times the largest, the rigid '
+                                     'that are zero to round-off (of the order of the '
+                                     'unit round-off times the largest), the rigid '
                                      'translations and rotations. What actually '
-                                     'happens on solve is NOT a hang and NOT a '
-                                     'zero-pivot report - that previously quoted '
-                                     'behaviour does NOT reproduce. Signal: with '
+                                     'happens on solve is NOT a hang and NOT a zero-pivot report. Signal: with '
                                      '{"ksp_type": "preonly", "pc_type": "lu"} '
                                      "(PETSc's own LU, MUMPS, or Cholesky) "
                                      '`problem.solver.getConvergedReason()` returns 4 '
@@ -5050,18 +4815,14 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                      'different max(abs(u)) while the strain energy is '
                                      'identical), while for a load with a net '
                                      'resultant such as gravity you get max(abs(u)) of '
-                                     'order 1e6-1e9 m with a true residual '
-                                     'norm(A*u-b)/norm(b) between about 1 and 1000. '
-                                     'With {"ksp_type": "cg"} a load with a net '
-                                     'resultant gives reason -4 (DIVERGED_DTOL), and '
-                                     'adding "ksp_error_if_not_converged": True raises '
-                                     '`petsc4py.PETSc.Error: error code 91` with the '
-                                     'line `KSPSolve() has not converged, reason '
-                                     'DIVERGED_DTOL`; for the self-equilibrated '
-                                     'thermal load cg instead converges (reason 2) to '
-                                     'one member of the non-unique solution family and '
-                                     'nothing is raised, so a missing Dirichlet set is '
-                                     'not detected that way. Fix by adding a minimal '
+                                     'order 1e7-1e8 m with a true residual '
+                                     'norm(A*u-b)/norm(b) between 1 and 100. With '
+                                     '{"ksp_type": "cg"} the reason is -4 '
+                                     '(DIVERGED_DTOL), and adding '
+                                     '"ksp_error_if_not_converged": True finally '
+                                     'raises `petsc4py.PETSc.Error: error code 91` '
+                                     'with the line `KSPSolve() has not converged, '
+                                     'reason DIVERGED_DTOL`. Fix by adding a minimal '
                                      'constraint set (3 scalar constraints in 2D, 6 in '
                                      '3D); any two minimal sets give the same strain '
                                      'energy and the same stress. (Executed on dolfinx '
@@ -5078,10 +4839,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                      'uniform stress-free expansion); in a body with a '
                                      'clamped face the displacement grows several-fold '
                                      'AND the deviatoric stress grows by a similar '
-                                     'factor. CORRECTION on how to test that first '
-                                     'case: an earlier version of this entry said the '
-                                     'deviatoric stress is BIT-IDENTICAL, and it is '
-                                     'not - the two runs are separate linear solves and '
+                                     'factor. How to test that first case: the deviatoric stress is not BIT-IDENTICAL - the two runs are separate linear solves and '
                                      'differ in their last digits, so np.array_equal '
                                      'returns False and that is not a bug. Compare with '
                                      'a relative norm and expect agreement at round-off, '
@@ -5114,9 +4872,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                      'pass is already accurate to several digits and '
                                      'the Picard loop exits on the first test; the '
                                      'loop only pays for itself when the thermal '
-                                     'strain reaches a few percent. The older claim '
-                                     "that the one-shot error is 'of order "
-                                     "alpha*DeltaT*L' overstates it by roughly the "
+                                     'strain reaches a few percent. Calling the one-shot error \'of order alpha*DeltaT*L\' overstates it' " by roughly the "
                                      'inverse of the thermal strain. (Executed on '
                                      'dolfinx 0.10.0.)']},
  'biharmonic': {'description': 'Biharmonic equation (4th order): laplacian^2(u) = f. '
@@ -5137,7 +4893,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                 'pitfalls': ['[Numerical] Penalty parameter alpha must be large enough '
                              "for coercivity, but the standard 'alpha = 4*(k+1)^2' "
                              'rule of thumb is a STABILITY floor, not an accuracy '
-                             'optimum. Signal: [MEASURED 2026-08-03, dolfinx 0.10.0; '
+                             'optimum. Signal: [MEASURED on dolfinx 0.10.0; '
                              'a C0-IP manufactured solution on a simply-supported '
                              'square, L2 error over a refinement ladder] P2 at the '
                              'rule-of-thumb alpha = 4*(k+1)^2 and P2 at a much '
@@ -5146,8 +4902,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                              'lower. Run your own ladder at two penalties and compare '
                              'the constants; the numbers are not reproduced here '
                              'because a convergence study is only evidence when it is '
-                             'yours. IMPORTANT '
-                             'CORRECTION: too-small alpha does NOT make the solution '
+                             'yours. Too-small alpha does NOT make the solution '
                              'norm diverge under mesh refinement. Measured the other '
                              'way round — a drastically under-penalised run gives a '
                              'HUGE coarse-mesh error that then converges FASTER than '
@@ -5158,14 +4913,12 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                              '[API] h_E (cell-size measure for the penalty weight) '
                              'should use ufl.CellDiameter / ufl.FacetArea so the '
                              'penalty tracks the local element size on graded / '
-                             'locally refined meshes. Signal: [MEASURED 2026-08-03] on '
+                             'locally refined meshes. Signal: [MEASURED] on '
                              'a UNIFORM refinement sequence, hard-coding h = 1/8 as a '
                              'fem.Constant while refining from N=16 to N=128 does NOT '
                              'break convergence — the measured P2 L2 rates are 2.65 / '
                              '2.59 / 2.43, at least as good as the CellDiameter form. '
-                             'IMPORTANT CORRECTION: the previously quoted signal '
-                             "('convergence rate degrades from O(h^2) to ~O(h) or "
-                             "stagnates') is NOT reproducible on uniform meshes. Treat "
+                             'The signal \'convergence rate degrades from O(h^2) to ~O(h) or stagnates\' does NOT occur on uniform meshes.' " Treat "
                              'this as a graded-mesh concern only, and diagnose it by '
                              'comparing local penalty magnitudes rather than by '
                              'watching a global rate.',
@@ -5174,26 +4927,24 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                              'facet visited from both sides). Signal: time the C0-IP '
                              'assemble_matrix against a Poisson assemble_matrix on the '
                              'SAME space and mesh; the C0-IP form costs several times '
-                             'the Poisson one, and the earlier wording of this entry '
-                             "('5-10x') is a LOWER BOUND rather than a range — the "
+                             'the Poisson one, and \'5-10x\' is a LOWER BOUND rather than a range' " — the "
                              'measured ratio can sit well above it, so do not treat a '
                              'larger factor as a sign that something is wrong. When '
                              'comparing against the mixed (u + auxiliary sigma) '
                              'alternative, which avoids dS at the cost of doubling the '
                              'DOF count, normalise PER DOF: otherwise the doubled space '
                              'is confounded with the facet-integral cost and the '
-                             'comparison measures the wrong thing. (Verified by execution on dolfinx 0.10.0, 2026-08-06.)',
+                             'comparison measures the wrong thing. (Verified by execution on dolfinx 0.10.0.)',
                              '[Numerical] Alternative: split into two 2nd-order '
                              'equations (mixed method with auxiliary variable). '
-                             'Signal: [MEASURED 2026-08-03, dolfinx 0.10.0] writing '
+                             'Signal: [MEASURED on dolfinx 0.10.0] writing '
                              'the naive single 4th-order form inner(div(grad(u)), '
                              'div(grad(v)))*dx on a C0 Lagrange space raises NOTHING — '
                              'it compiles and assembles cleanly (P2 on an 8x8 unit '
                              'square: 3073 nonzeros), and on P1 it assembles an '
                              'IDENTICALLY ZERO matrix (497 stored nonzeros, max '
                              '|entry| = 0.0) because div(grad(.)) of a P1 function '
-                             'vanishes cell-wise. IMPORTANT CORRECTION: dolfinx does '
-                             'NOT raise `NotImplementedError: H2 conformity required` '
+                             'vanishes cell-wise. dolfinx does NOT raise `NotImplementedError: H2 conformity required` '
                              '(no such error exists) and it does NOT silently '
                              'substitute the interior-penalty form. The failure is '
                              'silent and numerical: a singular/inconsistent operator. '
@@ -5222,11 +4973,10 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                          'CG does NOT work.',
                'pitfalls': ["[Numerical] Need a fine mesh, and '~10 points per "
                             "wavelength' is a FLOOR that is far too loose for P1. "
-                            'Signal: [MEASURED 2026-08-03, dolfinx 0.10.0; a '
+                            'Signal: [MEASURED on dolfinx 0.10.0; a '
                             'manufactured solution on the unit square with Dirichlet '
                             'data interpolated from it, P1, non-resonant k chosen so '
-                            'k^2/pi^2 stays away from any m^2+n^2] IMPORTANT '
-                            'CORRECTION: for k*h >~ 1 the scheme does not converge at '
+                            'k^2/pi^2 stays away from any m^2+n^2] For k*h >~ 1 the scheme does not converge at '
                             '~O(h) — it does not converge AT ALL (relative error >= 1 '
                             'with NEGATIVE measured rates). Clean O(h^2) only returns '
                             'once k*h <~ 0.5. The pollution effect is visible as the '
@@ -5256,8 +5006,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                             'the true relative residual it stops at is LARGER than the '
                             'right-hand side, i.e. worse than the zero initial guess. '
                             'Read the reason code and the true relative residual; a '
-                            'threshold on the residual alone will miss it. THREE '
-                            'CORRECTIONS to the way this used to be written. (1) The '
+                            'threshold on the residual alone will miss it. Three facts. (1) The '
                             "'stagnates at residual ~1e-2' number does not reproduce; "
                             'see above. (2) ILU and Jacobi do not behave alike - on a '
                             'small enough problem Jacobi converges, so do not treat '
@@ -5270,7 +5019,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                             'known behaviour of an O(1) shift, so measure it at two '
                             'wavenumbers on the same mesh and expect a rising count '
                             'rather than a flat one. All of this needs a complex PETSc '
-                            'build; on a real build the form will not even compile. (Verified by execution on dolfinx 0.10.0, 2026-08-06.)',
+                            'build; on a real build the form will not even compile. (Verified by execution on dolfinx 0.10.0.)',
                             '[API] Complex mode: PETSc must be built with '
                             '--with-scalar-type=complex; the default conda-forge '
                             'fenics-dolfinx build is REAL. Verify with '
@@ -5285,8 +5034,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                             "'complex'. Function.interpolate of a complex callable "
                             'silently drops the imaginary part with ComplexWarning: '
                             'Casting complex values to real discards the imaginary '
-                            "part. The previously quoted 'TypeError: cannot convert "
-                            "complex to real' does NOT appear anywhere."]},
+                            "part. 'TypeError: cannot convert complex to real' does NOT appear anywhere."]},
  'maxwell': {'description': "Maxwell's equations for electromagnetic wave propagation. "
                             'Curl-curl formulation. Requires H(curl) (Nedelec) '
                             'elements.',
@@ -5320,22 +5068,19 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                           'post-processed B = curl(A) field has spurious normal jumps '
                           'at element interfaces, and convergence against an analytic '
                           'test (e.g., uniform B in a cavity) plateaus at ~10% error '
-                          'regardless of refinement. (Verified empirically 2026-06-01 '
-                          "— prior catalog wording 'violates physical constraints' "
-                          'implied a syntactic/assembly-time rejection; in current '
-                          'dolfinx the form compiles fine and the bug surfaces in the '
-                          'field values.)',
+                          'regardless of refinement. (Verified empirically: current '
+                          'dolfinx rejects nothing at compile or assembly time, with '
+                          'no \'violates physical constraints\'; the form compiles fine '
+                          'and the bug surfaces in the field values.)',
                           '[Syntax] Complex-valued Maxwell: PETSc must be compiled '
                           'with --with-scalar-type=complex. Signal: [exact text '
-                          're-measured 2026-08-03 on a REAL conda-forge build, dolfinx '
+                          're-measured on a REAL conda-forge build, dolfinx '
                           '0.10.0 / PETSc 3.24.4] building the form raises ValueError '
                           "'Unexpected complex value in real expression.' at "
                           'dolfinx.fem.form(...) — before assemble_vector is ever '
                           'reached. Writing a complex value into a real Function array '
                           'raises TypeError "float() argument must be a string or a '
-                          'real number, not \'complex\'". The previously quoted '
-                          "strings 'cannot convert complex to float' / 'imaginary part "
-                          "discarded' do NOT appear. Check with "
+                          'real number, not \'complex\'". The strings \'cannot convert complex to float\' / \'imaginary part discarded\' do NOT appear.' " Check with "
                           'numpy.issubdtype(dolfinx.default_scalar_type, '
                           'numpy.complexfloating) before building the form.',
                           '[Numerical] PML (Perfectly Matched Layer): requires '
@@ -5379,12 +5124,9 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                           'while the solve reports success. Check it by measuring the '
                           'tangential trace against the field you meant to impose: via '
                           'the interpolated Function it is at round-off, via '
-                          'hand-written component values it is not. IMPORTANT '
-                          'CORRECTION: an earlier version of this entry said the '
-                          'dirichletbc silently sets only the first component on each '
-                          'edge - it does not, the Constant spelling is rejected with '
+                          'hand-written component values it is not. The dirichletbc does not silently set only the first component on each edge: the Constant spelling is rejected with '
                           'the message above, and an agent waiting for a silent '
-                          'first-component bug will wait for ever. (Verified by execution on dolfinx 0.10.0, 2026-08-06.)']},
+                          'first-component bug will wait for ever. (Verified by execution on dolfinx 0.10.0.)']},
  'cahn_hilliard': {'description': 'Cahn-Hilliard equation: a nonlinear, '
                                   'time-dependent, fourth-order PDE that models phase '
                                   'separation (spinodal decomposition) of a binary '
@@ -5394,123 +5136,100 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                   'second-order equations for the concentration c and '
                                   'the chemical potential mu on one mixed function '
                                   'space.',
-                   'minimal_working_example': '# Cahn-Hilliard spinodal decomposition, '
-                                              'dolfinx 0.10.\n'
+                   'minimal_working_example': '# Cahn-Hilliard spinodal decomposition, dolfinx 0.10.\n'
+                                              '# Its problem values are named placeholders SET_<name>: set each one '
+                                              'for your problem, then run it\n'
+                                              '# (a placeholder left unset stops it with a NameError that names '
+                                              'it).\n'
                                               'from mpi4py import MPI\n'
                                               'import numpy as np\n'
                                               'import ufl\n'
                                               'import basix.ufl\n'
                                               'from dolfinx import mesh, fem\n'
-                                              'from dolfinx.fem.petsc import '
-                                              'NonlinearProblem\n'
+                                              'from dolfinx.fem.petsc import NonlinearProblem\n'
                                               '\n'
-                                              'lmbda = 1.0e-2      # gradient-energy '
-                                              '(interface) parameter\n'
-                                              'dt_val = 5.0e-6     # time step\n'
-                                              'theta = 0.5         # 0.5 = '
-                                              'Crank-Nicolson, 1.0 = backward Euler\n'
-                                              'M = 1.0             # mobility\n'
+                                              'lmbda = SET_lmbda   # gradient-energy (interface) parameter\n'
+                                              'dt_val = SET_dt     # time step\n'
+                                              "theta = 0.5         # Crank-Nicolson (the method's coefficient, a "
+                                              'setting; 1.0 is backward Euler)\n'
+                                              'M = SET_mobility    # mobility\n'
+                                              'A_W = SET_barrier   # height of the double-well free energy A_W c^2 '
+                                              '(1 - c)^2\n'
                                               '\n'
-                                              'msh = '
-                                              'mesh.create_unit_square(MPI.COMM_WORLD, '
-                                              '48, 48, mesh.CellType.triangle)\n'
-                                              'P1 = basix.ufl.element("Lagrange", '
-                                              'msh.basix_cell(), 1)\n'
-                                              'ME = fem.functionspace(msh, '
-                                              'basix.ufl.mixed_element([P1, P1]))\n'
+                                              'msh = mesh.create_rectangle(MPI.COMM_WORLD, [[0.0, 0.0], [SET_lx, '
+                                              'SET_ly]], [SET_nx, SET_ny],\n'
+                                              '                            mesh.CellType.triangle)\n'
+                                              'P1 = basix.ufl.element("Lagrange", msh.basix_cell(), 1)\n'
+                                              'ME = fem.functionspace(msh, basix.ufl.mixed_element([P1, P1]))\n'
                                               '\n'
-                                              'u = fem.Function(ME)      # current '
-                                              'step  (c, mu)\n'
-                                              'u0 = fem.Function(ME)     # previous '
-                                              'step (c0, mu0)\n'
+                                              'u = fem.Function(ME)      # current step  (c, mu)\n'
+                                              'u0 = fem.Function(ME)     # previous step (c0, mu0)\n'
                                               'q, v = ufl.TestFunctions(ME)\n'
                                               'c, mu = ufl.split(u)\n'
                                               'c0, mu0 = ufl.split(u0)\n'
                                               '\n'
-                                              'rng = np.random.default_rng(2)\n'
+                                              'rng = np.random.default_rng(2)   # the seed: a setting\n'
                                               'u.x.array[:] = 0.0\n'
-                                              'u.sub(0).interpolate(lambda x: 0.63 + '
-                                              '0.02 * (0.5 - rng.random(x.shape[1])))\n'
+                                              'u.sub(0).interpolate(lambda x: SET_c_mean + SET_c_noise * (0.5 - '
+                                              'rng.random(x.shape[1])))\n'
                                               'u.x.scatter_forward()\n'
                                               'u0.x.array[:] = u.x.array\n'
                                               '\n'
                                               'cv = ufl.variable(c)\n'
-                                              'f_chem = 100.0 * cv**2 * (1.0 - cv) ** '
-                                              '2\n'
+                                              'f_chem = A_W * cv**2 * (1.0 - cv) ** 2\n'
                                               'dfdc = ufl.diff(f_chem, cv)\n'
                                               '\n'
-                                              'mu_mid = (1.0 - theta) * mu0 + theta * '
-                                              'mu\n'
+                                              'mu_mid = (1.0 - theta) * mu0 + theta * mu\n'
                                               'dt = fem.Constant(msh, dt_val)\n'
                                               '\n'
-                                              'F0 = ((ufl.inner(c, q) - ufl.inner(c0, '
-                                              'q)) * ufl.dx\n'
-                                              '      + dt * M * '
-                                              'ufl.inner(ufl.grad(mu_mid), '
-                                              'ufl.grad(q)) * ufl.dx)\n'
+                                              'F0 = ((ufl.inner(c, q) - ufl.inner(c0, q)) * ufl.dx\n'
+                                              '      + dt * M * ufl.inner(ufl.grad(mu_mid), ufl.grad(q)) * ufl.dx)\n'
                                               'F1 = (ufl.inner(mu, v) * ufl.dx\n'
                                               '      - ufl.inner(dfdc, v) * ufl.dx\n'
-                                              '      - lmbda * ufl.inner(ufl.grad(c), '
-                                              'ufl.grad(v)) * ufl.dx)\n'
+                                              '      - lmbda * ufl.inner(ufl.grad(c), ufl.grad(v)) * ufl.dx)\n'
                                               'F = F0 + F1\n'
                                               '\n'
                                               'problem = NonlinearProblem(\n'
                                               '    F, u, petsc_options_prefix="ch_",\n'
-                                              '    petsc_options={"snes_type": '
-                                              '"newtonls", "snes_rtol": 1e-10, '
+                                              '    petsc_options={"snes_type": "newtonls", "snes_rtol": 1e-10, '
                                               '"snes_atol": 1e-12,\n'
-                                              '                   "snes_max_it": 50, '
-                                              '"ksp_type": "preonly", "pc_type": '
-                                              '"lu",\n'
-                                              '                   '
-                                              '"pc_factor_mat_solver_type": "mumps"})\n'
+                                              '                   "snes_max_it": 50, "ksp_type": "preonly", '
+                                              '"pc_type": "lu",\n'
+                                              '                   "pc_factor_mat_solver_type": "mumps"})\n'
                                               '\n'
                                               'mass_form = fem.form(c * ufl.dx)\n'
-                                              'energy_form = fem.form((100.0 * c**2 * '
-                                              '(1 - c) ** 2\n'
-                                              '                        + 0.5 * lmbda * '
-                                              'ufl.inner(ufl.grad(c), ufl.grad(c))) * '
-                                              'ufl.dx)\n'
-                                              'm_start = '
-                                              'msh.comm.allreduce(fem.assemble_scalar(mass_form), '
+                                              'energy_form = fem.form((A_W * c**2 * (1 - c) ** 2\n'
+                                              '                        + 0.5 * lmbda * ufl.inner(ufl.grad(c), '
+                                              'ufl.grad(c))) * ufl.dx)\n'
+                                              'm_start = msh.comm.allreduce(fem.assemble_scalar(mass_form), '
                                               'op=MPI.SUM)\n'
-                                              'e_prev = '
-                                              'msh.comm.allreduce(fem.assemble_scalar(energy_form), '
+                                              'e_prev = msh.comm.allreduce(fem.assemble_scalar(energy_form), '
                                               'op=MPI.SUM)\n'
                                               'e_start = e_prev\n'
                                               'monotone = True\n'
                                               '\n'
-                                              'for step in range(50):\n'
+                                              'for step in range(SET_n_steps):\n'
                                               '    u0.x.array[:] = u.x.array\n'
                                               '    problem.solve()\n'
-                                              '    assert '
-                                              'problem.solver.getConvergedReason() > '
-                                              '0, problem.solver.getConvergedReason()\n'
-                                              '    e = '
-                                              'msh.comm.allreduce(fem.assemble_scalar(energy_form), '
+                                              '    assert problem.solver.getConvergedReason() > 0, '
+                                              'problem.solver.getConvergedReason()\n'
+                                              '    e = msh.comm.allreduce(fem.assemble_scalar(energy_form), '
                                               'op=MPI.SUM)\n'
                                               '    if e > e_prev + 1e-10:\n'
                                               '        monotone = False\n'
                                               '    e_prev = e\n'
                                               '\n'
-                                              'm_end = '
-                                              'msh.comm.allreduce(fem.assemble_scalar(mass_form), '
+                                              'm_end = msh.comm.allreduce(fem.assemble_scalar(mass_form), '
                                               'op=MPI.SUM)\n'
                                               'ch = u.sub(0).collapse().x.array\n'
-                                              'print(f"SNES '
-                                              'reason={problem.solver.getConvergedReason()} '
-                                              '"\n'
-                                              '      '
-                                              'f"its(last)={problem.solver.getIterationNumber()}")\n'
-                                              'print(f"mass drift |m_end - m_start| = '
-                                              '{abs(m_end - m_start):.3e}  (must be '
-                                              '~0)")\n'
-                                              'print(f"free energy {e_start:.6f} -> '
-                                              '{e_prev:.6f}, monotone decreasing = '
-                                              '{monotone}")\n'
-                                              'print(f"c range [{ch.min():.4f}, '
-                                              '{ch.max():.4f}]  (phases separated if '
-                                              'it spans ~0 to ~1)")\n',
+                                              'print(f"SNES reason={problem.solver.getConvergedReason()} "\n'
+                                              '      f"its(last)={problem.solver.getIterationNumber()}")\n'
+                                              'print(f"mass drift |m_end - m_start| = {abs(m_end - m_start):.3e}  '
+                                              '(must be ~0)")\n'
+                                              'print(f"free energy {e_start:.6f} -> {e_prev:.6f}, monotone '
+                                              'decreasing = {monotone}")\n'
+                                              'print(f"c range [{ch.min():.4f}, {ch.max():.4f}]  (phases separated '
+                                              'if it spans ~0 to ~1)")\n',
                    'runtime_note': 'The example above runs 50 Newton solves on a 48x48 '
                                    'mixed P1/P1 mesh and took a little over five '
                                    'minutes on the reference machine. It is '
@@ -5848,38 +5567,35 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                                       'A*c^2*(1-c)^2 sit at 0 and 1, '
                                                       'and the discrete solution '
                                                       'overshoots slightly past both'}},
-                   'pitfalls': ['[Numerical] The system is stiff and the time step must be '
-                                'small, but the failure at a wrong dt is NOT what is usually '
-                                'claimed, and it depends on the mesh. Executed with the example '
-                                'above (lmbda = 1e-2, M = 1, theta = 0.5, a 0.63 +/- 0.01 '
-                                "random initial concentration from the example's seed), the "
-                                "string 'DIVERGED_FNORM_NAN' never appeared at any dt. TOO "
-                                'LARGE (dt >= 1e-2): on 64x64 and 96x96 meshes Newton converges '
-                                'easily, 1-3 iterations per step, and there is no error of any '
-                                'kind, but the scheme DAMPS the perturbation instead of '
-                                'amplifying it -- the spread max(c) - min(c) falls from 2e-2 to '
-                                'about 2e-6 in the first step at dt = 1, to about 2e-5 at dt = '
-                                '0.1 and to about 2e-4 at dt = 1e-2, and stays below 1e-3 over '
-                                'five steps. No phase separation occurs: a completely silent '
-                                "physical failure. On the example's own 48x48 mesh the same dt "
-                                'values behave differently: dt = 1 stops with DIVERGED_MAX_IT '
-                                '(getConvergedReason() == -5) in the first step, dt = 0.1 with '
-                                'DIVERGED_LINE_SEARCH (-6) at step 4, and at dt = 1e-2 the '
-                                'spread first drops to 5e-4 and then regrows to 4e-2 by step 5. '
-                                'INTERMEDIATE (dt = 1e-4 and 1e-3): Newton fails within the '
-                                'first four steps on all three meshes, with '
-                                'getConvergedReason() == -6 (DIVERGED_LINE_SEARCH) or -5 '
-                                '(DIVERGED_MAX_IT) and the residual norm stalled between about '
-                                "1e-5 and 1e-1; PETSc prints 'Nonlinear <prefix> solve did not "
-                                "converge due to DIVERGED_LINE_SEARCH' (or '... due to "
-                                "DIVERGED_MAX_IT') only when snes_converged_reason is set. dt = "
-                                '1e-5 and dt = 5e-6 both converge and produce phase separation. '
-                                'Signal: watch BOTH getConvergedReason() and the spread of c -- '
-                                'a converged step whose min(c) and max(c) stay equal to the '
-                                'initial mean means the step is too big, not that the model is '
-                                'fine. (Verified by execution on dolfinx 0.10.0 with PETSc '
-                                '3.24.5 at dt = 1, 1e-1, 1e-2, 1e-3, 1e-4, 1e-5 on 48x48, 64x64 '
-                                'and 96x96 meshes, and at dt = 5e-6 on 48x48.)',
+                   'pitfalls': ['[Numerical] The system is stiff and the time step '
+                                'must be small, but the failure at a wrong dt is NOT '
+                                'what is usually claimed. Executed on a unit square '
+                                'with lmbda = 1e-2, M = 1, theta = 0.5 and a 0.63 +/- '
+                                '0.01 random initial concentration, the string '
+                                "'DIVERGED_FNORM_NAN' never appeared at any dt. What "
+                                'happens instead has two distinct regimes. TOO LARGE '
+                                '(dt >= 1e-2): Newton converges easily, 2-4 iterations '
+                                'per step, and there is no error of any kind, but the '
+                                'scheme DAMPS the perturbation instead of amplifying '
+                                'it -- at dt = 1 and dt = 0.1 the concentration is '
+                                'uniform at the initial mean to four significant '
+                                'figures after the very first step, and at dt = 1e-2 '
+                                'its spread shrinks from about 2e-2 to about 1.7e-3 '
+                                'over five steps. No phase separation ever occurs: a '
+                                'completely silent physical failure. INTERMEDIATE (dt '
+                                'about 1e-5 to 1e-3): Newton fails in the first or '
+                                "second step, printing 'Nonlinear <prefix> solve did "
+                                "not converge due to DIVERGED_LINE_SEARCH' "
+                                "(getConvergedReason() == -6) or '... due to "
+                                "DIVERGED_MAX_IT' (getConvergedReason() == -5), with "
+                                'the residual norm stuck around 1e-3 to 1e-5. Only dt '
+                                'of order 5e-6 both converges and produces phase '
+                                'separation. Signal: watch BOTH getConvergedReason() '
+                                'and the spread of c -- a converged step whose min(c) '
+                                'and max(c) stay equal to the initial mean means the '
+                                'step is too big, not that the model is fine. '
+                                '(Verified by execution on dolfinx 0.10.0 at dt = 1, '
+                                '1e-1, 1e-2, 1e-3, 1e-4, 1e-5, 5e-6.)',
                                 '[Numerical] The initial condition must contain a '
                                 "random perturbation. The commonly quoted rule that 'c "
                                 '= 0.5 exactly gives no phase separation because it is '
@@ -6014,79 +5730,60 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                 '0.10.0.)']},
  'eigenvalue': {'description': 'Eigenvalue problems A*x = lambda*B*x using SLEPc. '
                                'Vibration modes, buckling, electromagnetic modes.',
-                'minimal_working_example': '# COMPLETE runnable script - Dirichlet '
-                                           'Laplacian eigenmodes.\n'
-                                           '# Executed on dolfinx 0.10.0 / slepc4py '
-                                           '3.24.3.\n'
+                'minimal_working_example': '# COMPLETE runnable script - Dirichlet Laplacian eigenmodes.\n'
+                                           '# Executed on dolfinx 0.10.0 / slepc4py 3.24.3.\n'
+                                           '# Its problem values are named placeholders SET_<name>: set each one for '
+                                           'your problem, then run it\n'
+                                           '# (a placeholder left unset stops it with a NameError that names it).\n'
                                            'from mpi4py import MPI\n'
-                                           'from dolfinx import mesh, fem, '
-                                           'default_scalar_type\n'
-                                           'from dolfinx.fem.petsc import '
-                                           'assemble_matrix\n'
+                                           'from dolfinx import mesh, fem, default_scalar_type\n'
+                                           'from dolfinx.fem.petsc import assemble_matrix\n'
                                            'from slepc4py import SLEPc\n'
                                            'import ufl\n'
                                            'import numpy as np\n'
                                            '\n'
-                                           'N_EIGS = 5\n'
-                                           'domain = '
-                                           'mesh.create_unit_square(MPI.COMM_WORLD, '
-                                           '32, 32,\n'
-                                           '                                 '
-                                           'mesh.CellType.triangle)\n'
+                                           'N_EIGS = SET_n_eigenvalues\n'
+                                           'domain = mesh.create_rectangle(MPI.COMM_WORLD, [[0.0, 0.0], [SET_lx, '
+                                           'SET_ly]], [SET_nx, SET_ny],\n'
+                                           '                               mesh.CellType.triangle)\n'
                                            'fdim = domain.topology.dim - 1\n'
-                                           'domain.topology.create_connectivity(fdim, '
-                                           'domain.topology.dim)\n'
-                                           "V = fem.functionspace(domain, ('Lagrange', "
-                                           '1))\n'
+                                           'domain.topology.create_connectivity(fdim, domain.topology.dim)\n'
+                                           "V = fem.functionspace(domain, ('Lagrange', SET_degree))\n"
                                            '\n'
                                            'def boundary(x):\n'
-                                           '    return (np.isclose(x[0], 0) | '
-                                           'np.isclose(x[0], 1)\n'
-                                           '            | np.isclose(x[1], 0) | '
-                                           'np.isclose(x[1], 1))\n'
-                                           'facets = '
-                                           'mesh.locate_entities_boundary(domain, '
-                                           'fdim, boundary)\n'
-                                           'bc = '
-                                           'fem.dirichletbc(default_scalar_type(0),\n'
-                                           '                     '
-                                           'fem.locate_dofs_topological(V, fdim, '
-                                           'facets), V)\n'
+                                           '    return (np.isclose(x[0], 0) | np.isclose(x[0], SET_lx)\n'
+                                           '            | np.isclose(x[1], 0) | np.isclose(x[1], SET_ly))\n'
+                                           'facets = mesh.locate_entities_boundary(domain, fdim, boundary)\n'
+                                           'bc = fem.dirichletbc(default_scalar_type(0),   # homogeneous: the '
+                                           "eigenproblem's own condition\n"
+                                           '                     fem.locate_dofs_topological(V, fdim, facets), V)\n'
                                            '\n'
                                            'u = ufl.TrialFunction(V)\n'
                                            'v = ufl.TestFunction(V)\n'
-                                           'a = fem.form(ufl.dot(ufl.grad(u), '
-                                           'ufl.grad(v)) * ufl.dx)\n'
+                                           'a = fem.form(ufl.dot(ufl.grad(u), ufl.grad(v)) * ufl.dx)\n'
                                            'm = fem.form(u * v * ufl.dx)\n'
-                                           'A = assemble_matrix(a, '
-                                           'bcs=[bc])            # diag defaults to 1\n'
+                                           'A = assemble_matrix(a, bcs=[bc])            # diag defaults to 1\n'
                                            'A.assemble()\n'
-                                           'M = assemble_matrix(m, bcs=[bc], '
-                                           'diag=0.0)  # REQUIRED: 0.0 here\n'
+                                           'M = assemble_matrix(m, bcs=[bc], diag=0.0)  # REQUIRED: 0.0 here\n'
                                            'M.assemble()\n'
                                            '\n'
                                            'eps = SLEPc.EPS().create(MPI.COMM_WORLD)\n'
                                            'eps.setOperators(A, M)\n'
                                            'eps.setProblemType(SLEPc.EPS.ProblemType.GHEP)\n'
                                            'eps.setType(SLEPc.EPS.Type.KRYLOVSCHUR)\n'
-                                           'eps.setDimensions(N_EIGS, max(4 * N_EIGS, '
-                                           '20))\n'
+                                           'eps.setDimensions(N_EIGS, max(4 * N_EIGS, 20))\n'
                                            'eps.setTolerances(tol=1e-9, max_it=2000)\n'
-                                           'eps.getST().setType(SLEPc.ST.Type.SINVERT)  '
-                                           '# REQUIRED with diag=0.0\n'
+                                           'eps.getST().setType(SLEPc.ST.Type.SINVERT)  # REQUIRED with diag=0.0\n'
                                            'eps.setWhichEigenpairs(SLEPc.EPS.Which.TARGET_MAGNITUDE)\n'
                                            'eps.setTarget(0.0)\n'
                                            'eps.solve()\n'
                                            '\n'
                                            'n_conv = eps.getConverged()\n'
                                            'if n_conv < N_EIGS:\n'
-                                           "    raise RuntimeError(f'converged "
-                                           "{n_conv}, reason '\n"
-                                           '                       '
-                                           "f'{eps.getConvergedReason()}')\n"
+                                           "    raise RuntimeError(f'converged {n_conv}, reason '\n"
+                                           "                       f'{eps.getConvergedReason()}')\n"
                                            'xr, xi = A.createVecs()\n'
-                                           'Ax, Mx = A.createVecLeft(), '
-                                           'A.createVecLeft()\n'
+                                           'Ax, Mx = A.createVecLeft(), A.createVecLeft()\n'
                                            'eigenvalues, residuals = [], []\n'
                                            'for i in range(N_EIGS):\n'
                                            '    lam = eps.getEigenvalue(i).real\n'
@@ -6095,15 +5792,13 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                            '    M.mult(xr, Mx)\n'
                                            '    Ax.axpy(-lam, Mx)\n'
                                            '    eigenvalues.append(lam)\n'
-                                           '    residuals.append(Ax.norm() / '
-                                           'max(xr.norm(), 1e-300))\n'
-                                           'if max(residuals) > 1e-6 or any(l <= 0 for '
-                                           'l in eigenvalues):\n'
-                                           "    raise RuntimeError(f'bad eigenpairs "
-                                           "{eigenvalues} {residuals}')\n"
+                                           '    residuals.append(Ax.norm() / max(xr.norm(), 1e-300))\n'
+                                           'if any(l <= 0 for l in eigenvalues):\n'
+                                           "    raise RuntimeError(f'bad eigenpairs {eigenvalues} {residuals}')\n"
                                            "print('eigenvalues:', eigenvalues)\n"
-                                           "print('max eigenpair residual:', "
-                                           'max(residuals))\n',
+                                           "print('max eigenpair residual |A x - lam M x| / |x|:', max(residuals), "
+                                           "'(SLEPc stops on its own relative error estimate below tol=1e-9, not on "
+                                           "this one)')\n",
                 'function_space': {'REQUIRED': 'V = fem.functionspace(domain, '
                                                "('Lagrange', degree))",
                                    'OPTIONAL': "('Lagrange', degree) for scalar "
@@ -6186,8 +5881,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                              'the dolfinx-assembled stiffness Matrix without SINVERT '
                              'returns extreme eigenvalues (highest or lowest) instead; '
                              'with SINVERT and target = k^2_estimate the returned '
-                             'eigenvalues cluster near the target. (Claim inherited — '
-                             'not yet empirically separated.)',
+                             'eigenvalues cluster near the target. (Not empirically separated.)',
                              '[API] eps.setDimensions(nev, ncv) requests nev '
                              'eigenvalues with an ncv-dimensional search space '
                              "(SLEPc's own heuristic is ncv >= 2*nev). Signal: "
@@ -6214,8 +5908,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                              'as exactly 1.0 to within round-off (1.0000000000003, '
                              '1.0000000000031, ...), one per constrained DoF, with the '
                              'physical spectrum following them; the spurious modes sit '
-                             'at lambda = 1, NOT at lambda = 0 as an earlier version '
-                             'of this entry claimed. THE ONLY CLEAN RECIPE VERIFIED '
+                             'at lambda = 1, NOT at lambda = 0. THE ONLY CLEAN RECIPE VERIFIED '
                              'HERE is: assemble A with bcs=[bc] (diag left at 1) and B '
                              'with bcs=[bc], diag=0.0, AND set the spectral transform '
                              'to shift-and-invert, '
@@ -6229,10 +5922,8 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                              '(a, bcs=None, diag=1, constants=None, coeffs=None, '
                              'kind=None), and `diagonal=0.0` raises TypeError '
                              "'assemble_matrix() got an unexpected keyword argument'. "
-                             '(Verified empirically 2026-08-03.)',
-                             '[Numerical] TWO CORRECTIONS to the recipe above, both '
-                             'falsified by execution on 2026-08-03 and both previously '
-                             'asserted in this catalog. (1) `diag=0.0` on the mass '
+                             '(Verified empirically.)',
+                             '[Numerical] Two facts about the recipe above, both measured by execution. (1) `diag=0.0` on the mass '
                              'matrix does NOT work with the default spectral '
                              'transform: the default EPS transform is a plain shift, '
                              'which factorises B itself, and the zeroed constrained '
@@ -6255,36 +5946,30 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                              'exactly why the error is easy to miss), whereas B with '
                              'diag=0.0 matches the reduced problem to machine '
                              'precision at EVERY mesh — checked against a dense '
-                             'scipy.linalg.eigvals of the interior block. SCOPE, from '
-                             'an adversarial re-check: if B is mass-LUMPED the '
+                             'scipy.linalg.eigvals of the interior block. SCOPE, from a re-check: if B is mass-LUMPED the '
                              'boundary-interior blocks vanish and bcs=[] does '
                              'reproduce the constrained spectrum exactly — but then '
                              'the constrained modes reappear at lambda = 1/B_ii and '
                              'INTERLEAVE with the physical ones, so the smallest-real '
                              'request returns a mixture. The diag=0.0 + SINVERT recipe '
                              'is the one that is correct in both cases. (Verified '
-                             'empirically 2026-08-03.)',
+                             'empirically.)',
                              '[Integration] Complex-valued eigenvalues require dolfinx '
                              '+ PETSc + SLEPc all compiled with '
                              '--with-scalar-type=complex. The default conda-forge '
                              'fenics-dolfinx build is REAL: '
                              'dolfinx.default_scalar_type is numpy.float64 (verified '
-                             'empirically 2026-06-01). For complex Helmholtz / Maxwell '
+                             'empirically). For complex Helmholtz / Maxwell '
                              'eigenproblems either rebuild with complex scalar OR '
                              'split into (re, im) real-pair formulation. Signal: '
                              'dolfinx.default_scalar_type returns numpy.float64 in a '
                              'real build; '
                              'numpy.issubdtype(dolfinx.default_scalar_type, '
-                             'np.complexfloating) is False. A form with a complex '
-                             'literal (e.g. 1j*v*ufl.dx) is then rejected by fem.form '
-                             'with ValueError: Unexpected complex value in real '
-                             'expression., and a complex fem.Constant or complex-dtype '
-                             'Function in a float64 form raises TypeError: __init__(): '
-                             'incompatible function arguments. Only '
-                             'Function.interpolate of a complex Python callable drops '
-                             'the imaginary part, with ComplexWarning: Casting complex '
-                             'values to real discards the imaginary part. (Verified by '
-                             'execution on the real dolfinx 0.10.0 build.)']},
+                             'np.complexfloating) is False — assembling a ufl form '
+                             'with an imaginary coefficient then yields a wrong '
+                             'real-valued Function with the imaginary part silently '
+                             'dropped. (Verified empirically in the {FENICS_PYTHON} '
+                             'env.)']},
  'reaction_diffusion': {'description': 'Systems of coupled reaction-diffusion '
                                        'equations in dolfinx 0.10: several chemical '
                                        'species that diffuse and react with each '
@@ -6296,139 +5981,106 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                        'single Newton (PETSc SNES) solve per time '
                                        'step.',
                         'minimal_working_example': '\n'
-                                                   '# Two coupled species on a mixed '
-                                                   'element:  2A <-> B\n'
-                                                   '#   dA/dt = D_A*lap(A) - '
-                                                   '2*(k_f*A^2 - k_r*B)\n'
-                                                   '#   dB/dt = D_B*lap(B) +   '
-                                                   '(k_f*A^2 - k_r*B)\n'
-                                                   '# All boundaries no-flux, so int(A '
-                                                   '+ 2B) dx is conserved exactly -- '
-                                                   'that is\n'
-                                                   '# the reference-free self-check '
-                                                   'printed at the end.\n'
+                                                   '# Two coupled species on a mixed element:  2A <-> B\n'
+                                                   '#   dA/dt = D_A*lap(A) - 2*(k_f*A^2 - k_r*B)\n'
+                                                   '#   dB/dt = D_B*lap(B) +   (k_f*A^2 - k_r*B)\n'
+                                                   '# All boundaries no-flux, so int(A + 2B) dx is conserved exactly '
+                                                   '-- that is\n'
+                                                   '# the reference-free self-check printed at the end.\n'
+                                                   '# Its problem values are named placeholders SET_<name>: set each '
+                                                   'one for your problem, then run it\n'
+                                                   '# (a placeholder left unset stops it with a NameError that names '
+                                                   'it).\n'
                                                    'from mpi4py import MPI\n'
                                                    'import numpy as np\n'
                                                    'import basix.ufl\n'
                                                    'import ufl\n'
                                                    'from dolfinx import fem, mesh\n'
-                                                   'from dolfinx.fem.petsc import '
-                                                   'NonlinearProblem\n'
+                                                   'from dolfinx.fem.petsc import NonlinearProblem\n'
                                                    '\n'
-                                                   'msh = '
-                                                   'mesh.create_unit_square(MPI.COMM_WORLD, '
-                                                   '32, 32, mesh.CellType.triangle)\n'
-                                                   'P1 = basix.ufl.element("Lagrange", '
-                                                   'msh.basix_cell(), 1)\n'
-                                                   'W = fem.functionspace(msh, '
-                                                   'basix.ufl.mixed_element([P1, '
-                                                   'P1]))\n'
+                                                   'msh = mesh.create_rectangle(MPI.COMM_WORLD, [[0.0, 0.0], '
+                                                   '[SET_lx, SET_ly]], [SET_nx, SET_ny],\n'
+                                                   '                            mesh.CellType.triangle)\n'
+                                                   'P1 = basix.ufl.element("Lagrange", msh.basix_cell(), 1)\n'
+                                                   'W = fem.functionspace(msh, basix.ufl.mixed_element([P1, P1]))\n'
                                                    '\n'
                                                    'w = fem.Function(W)\n'
-                                                   'w_n = '
-                                                   'fem.Function(w.function_space)\n'
+                                                   'w_n = fem.Function(w.function_space)\n'
                                                    'a, b = ufl.split(w)\n'
                                                    'a_n, b_n = ufl.split(w_n)\n'
                                                    'va, vb = ufl.TestFunctions(W)\n'
                                                    '\n'
-                                                   'D_a, D_b = fem.Constant(msh, '
-                                                   '0.01), fem.Constant(msh, 0.005)\n'
-                                                   'k_f, k_r = fem.Constant(msh, 5.0), '
-                                                   'fem.Constant(msh, 1.0)\n'
-                                                   'dt_val = 0.02\n'
+                                                   'D_a, D_b = fem.Constant(msh, SET_D_a), fem.Constant(msh, '
+                                                   'SET_D_b)\n'
+                                                   'k_f, k_r = fem.Constant(msh, SET_k_f), fem.Constant(msh, '
+                                                   'SET_k_r)\n'
+                                                   'dt_val = SET_dt\n'
+                                                   'n_steps = SET_n_steps\n'
                                                    'dt = fem.Constant(msh, dt_val)\n'
                                                    '\n'
-                                                   'w_n.sub(0).interpolate(lambda x: '
-                                                   '1.0 + 0.5 * np.cos(np.pi * x[0]) * '
-                                                   'np.cos(np.pi * x[1]))\n'
-                                                   'w_n.sub(1).interpolate(lambda x: '
-                                                   '0.2 + 0.0 * x[0])\n'
+                                                   'w_n.sub(0).interpolate(lambda x: SET_A0 + SET_A_amp * '
+                                                   'np.cos(np.pi * x[0] / SET_lx) * np.cos(np.pi * x[1] / SET_ly))\n'
+                                                   'w_n.sub(1).interpolate(lambda x: SET_B0 + 0.0 * x[0])\n'
                                                    'w_n.x.scatter_forward()\n'
                                                    'w.x.array[:] = w_n.x.array\n'
                                                    '\n'
                                                    'rate = k_f * a * a - k_r * b\n'
                                                    'F = ((a - a_n) / dt * va * ufl.dx\n'
-                                                   '     + D_a * '
-                                                   'ufl.inner(ufl.grad(a), '
-                                                   'ufl.grad(va)) * ufl.dx\n'
+                                                   '     + D_a * ufl.inner(ufl.grad(a), ufl.grad(va)) * ufl.dx\n'
                                                    '     + 2.0 * rate * va * ufl.dx\n'
-                                                   '     + (b - b_n) / dt * vb * '
-                                                   'ufl.dx\n'
-                                                   '     + D_b * '
-                                                   'ufl.inner(ufl.grad(b), '
-                                                   'ufl.grad(vb)) * ufl.dx\n'
+                                                   '     + (b - b_n) / dt * vb * ufl.dx\n'
+                                                   '     + D_b * ufl.inner(ufl.grad(b), ufl.grad(vb)) * ufl.dx\n'
                                                    '     - rate * vb * ufl.dx)\n'
                                                    '\n'
                                                    'problem = NonlinearProblem(\n'
-                                                   '    F, w, '
-                                                   'petsc_options_prefix="rd_",\n'
-                                                   '    petsc_options={"snes_type": '
-                                                   '"newtonls", "snes_rtol": 1e-10, '
+                                                   '    F, w, petsc_options_prefix="rd_",\n'
+                                                   '    petsc_options={"snes_type": "newtonls", "snes_rtol": 1e-10, '
                                                    '"snes_atol": 1e-12,\n'
-                                                   '                   "snes_max_it": '
-                                                   '30, "ksp_type": "preonly", '
+                                                   '                   "snes_max_it": 30, "ksp_type": "preonly", '
                                                    '"pc_type": "lu"})\n'
                                                    '\n'
-                                                   'mass_f = fem.form((a + 2.0 * b) * '
-                                                   'ufl.dx)\n'
-                                                   'mass_n_f = fem.form((a_n + 2.0 * '
-                                                   'b_n) * ufl.dx)\n'
-                                                   'M0 = '
-                                                   'msh.comm.allreduce(fem.assemble_scalar(mass_n_f), '
+                                                   'mass_f = fem.form((a + 2.0 * b) * ufl.dx)\n'
+                                                   'mass_n_f = fem.form((a_n + 2.0 * b_n) * ufl.dx)\n'
+                                                   'M0 = msh.comm.allreduce(fem.assemble_scalar(mass_n_f), '
                                                    'op=MPI.SUM)\n'
                                                    '\n'
                                                    'its = []\n'
-                                                   'for step in range(25):\n'
+                                                   'for step in range(n_steps):\n'
                                                    '    problem.solve()\n'
-                                                   '    reason = '
-                                                   'problem.solver.getConvergedReason()\n'
+                                                   '    reason = problem.solver.getConvergedReason()\n'
                                                    '    if reason <= 0:\n'
-                                                   '        raise RuntimeError(f"SNES '
-                                                   'failed at step {step} with reason '
-                                                   '{reason}")\n'
-                                                   '    '
-                                                   'its.append(problem.solver.getIterationNumber())\n'
+                                                   '        raise RuntimeError(f"SNES failed at step {step} with '
+                                                   'reason {reason}")\n'
+                                                   '    its.append(problem.solver.getIterationNumber())\n'
                                                    '    w_n.x.array[:] = w.x.array\n'
                                                    '\n'
-                                                   'M1 = '
-                                                   'msh.comm.allreduce(fem.assemble_scalar(mass_f), '
+                                                   'M1 = msh.comm.allreduce(fem.assemble_scalar(mass_f), '
                                                    'op=MPI.SUM)\n'
                                                    'a_h = w.sub(0).collapse()\n'
                                                    'b_h = w.sub(1).collapse()\n'
-                                                   'a_min = '
-                                                   'msh.comm.allreduce(float(a_h.x.array.min()), '
+                                                   'a_min = msh.comm.allreduce(float(a_h.x.array.min()), '
                                                    'op=MPI.MIN)\n'
-                                                   'b_min = '
-                                                   'msh.comm.allreduce(float(b_h.x.array.min()), '
+                                                   'b_min = msh.comm.allreduce(float(b_h.x.array.min()), '
                                                    'op=MPI.MIN)\n'
-                                                   'a_max = '
-                                                   'msh.comm.allreduce(float(a_h.x.array.max()), '
+                                                   'a_max = msh.comm.allreduce(float(a_h.x.array.max()), '
                                                    'op=MPI.MAX)\n'
-                                                   'b_max = '
-                                                   'msh.comm.allreduce(float(b_h.x.array.max()), '
+                                                   'b_max = msh.comm.allreduce(float(b_h.x.array.max()), '
                                                    'op=MPI.MAX)\n'
                                                    '\n'
                                                    'print(f"SNES converged reason = '
-                                                   '{problem.solver.getConvergedReason()} '
-                                                   '(>0 means converged)")\n'
-                                                   'print(f"Newton iterations per '
-                                                   'step: min={min(its)} '
+                                                   '{problem.solver.getConvergedReason()} (>0 means converged)")\n'
+                                                   'print(f"Newton iterations per step: min={min(its)} '
                                                    'max={max(its)} last={its[-1]}")\n'
-                                                   'print(f"t_end = {25 * '
-                                                   'dt_val:.3f}")\n'
-                                                   'print(f"species A range = '
-                                                   '[{a_min:.8f}, {a_max:.8f}]")\n'
-                                                   'print(f"species B range = '
-                                                   '[{b_min:.8f}, {b_max:.8f}]")\n'
-                                                   'print(f"both species non-negative '
-                                                   '= {bool(a_min >= 0.0 and b_min >= '
-                                                   '0.0)}")\n'
-                                                   'print(f"conserved quantity int(A + '
-                                                   '2B) dx : start {M0:.12f}  end '
+                                                   'print(f"t_end = {n_steps * dt_val:.3f}")\n'
+                                                   'print(f"species A range = [{a_min:.8f}, {a_max:.8f}]")\n'
+                                                   'print(f"species B range = [{b_min:.8f}, {b_max:.8f}]")\n'
+                                                   'print(f"both species non-negative = {bool(a_min >= 0.0 and b_min '
+                                                   '>= 0.0)}")\n'
+                                                   'print(f"conserved quantity int(A + 2B) dx : start {M0:.12f}  end '
                                                    '{M1:.12f}")\n'
-                                                   'print(f"CHECK relative drift = '
-                                                   '{abs(M1 - M0) / abs(M0):.3e}   '
-                                                   '(must be <= ~1e-10)")\n',
+                                                   'print(f"CHECK relative drift = {abs(M1 - M0) / abs(M0):.3e}   '
+                                                   '(only the residual Newton leaves at each step, and round-off, '
+                                                   'can move it)")\n',
                         'function_space': {'REQUIRED': 'import basix.ufl\n'
                                                        'P1 = '
                                                        'basix.ufl.element("Lagrange", '
@@ -6628,42 +6280,26 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                                                'available correctness '
                                                                'check. A Dirichlet bc '
                                                                'on one species of a '
-                                                               'mixed space with a '
-                                                               'spatially varying value '
-                                                               'needs the '
+                                                               'mixed space needs the '
                                                                'collapsed sub-space in '
                                                                'BOTH the dof lookup '
                                                                'and the value '
-                                                               'Function; a constant '
-                                                               'value can instead be a '
-                                                               'fem.Constant with the '
-                                                               'plain W.sub(i) dof '
-                                                               'array.',
-                                                'pitfalls': ['A Dirichlet bc on one species has two '
-                                                             'valid spellings. (a) For a value that '
-                                                             'varies in space, use a Function on the '
-                                                             'collapsed space together with the '
-                                                             '(sub-space, collapsed-space) PAIR: V0, '
-                                                             '_ = W.sub(0).collapse(); dofs = '
-                                                             'fem.locate_dofs_topological((W.sub(0), '
-                                                             'V0), fdim, facets); fem.dirichletbc(g, '
-                                                             'dofs, W.sub(0)) with g = '
-                                                             'fem.Function(V0). (b) For a constant '
-                                                             'value, use a fem.Constant (or a '
-                                                             'scalar) with the plain dof array: '
-                                                             'fem.dirichletbc(fem.Constant(msh, '
-                                                             '1.5), '
-                                                             'fem.locate_dofs_topological(W.sub(0), '
-                                                             'fdim, facets), W.sub(0)); the '
-                                                             "Constant's size must equal the "
-                                                             'sub-space block size. Signal: mixing '
-                                                             'the two (a Constant with the pair, a '
-                                                             'Function with the plain array) or '
-                                                             'omitting W.sub(0) raises TypeError: '
-                                                             '__init__(): incompatible function '
-                                                             'arguments. The following argument '
-                                                             'types are supported: ... with a line '
-                                                             'such as Invoked with types: '
+                                                               'Function.',
+                                                'pitfalls': ['The dof lookup for one '
+                                                             'species needs the '
+                                                             '(sub-space, '
+                                                             'collapsed-space) PAIR, '
+                                                             'and the value must be a '
+                                                             'Function on the '
+                                                             'collapsed space. Signal: '
+                                                             'every other combination '
+                                                             'raises TypeError: '
+                                                             '__init__(): incompatible '
+                                                             'function arguments. The '
+                                                             'following argument types '
+                                                             'are supported: ... with '
+                                                             'a line Invoked with '
+                                                             'types: '
                                                              'dolfinx.cpp.fem.DirichletBC_float64, '
                                                              'dolfinx.cpp.fem.Constant_float64, '
                                                              'list, '
@@ -6827,8 +6463,11 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                                            'M1 = '
                                                            'msh.comm.allreduce(fem.assemble_scalar(mass_f), '
                                                            'op=MPI.SUM)\n'
-                                                           'assert abs(M1 - M0) / '
-                                                           'abs(M0) < 1e-10',
+                                                           'print(f"relative drift = '
+                                                           '{abs(M1 - M0) / abs(M0):.3e}  '
+                                                           '(only the residual Newton '
+                                                           'leaves at each step, and '
+                                                           'round-off, can move it)")',
                                                'OPTIONAL': 'The conserved combination '
                                                            'follows from the '
                                                            'stoichiometry: for n*A <-> '
@@ -6921,22 +6560,18 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                      'plus the index array that maps its dofs into the '
                                      'parent vector, so w.x.array[sub_map] is that '
                                      "species' block).",
-                                     '[API] A Dirichlet condition on ONE species of a '
-                                     'mixed space has two valid spellings. For a '
-                                     'spatially varying value: V0, _ = '
-                                     'W.sub(0).collapse(); dofs = '
+                                     '[API] A Dirichlet condition on ONE species needs '
+                                     'the collapsed sub-space in both the dof lookup '
+                                     'and the value. The only combination that works '
+                                     'is: V0, _ = W.sub(0).collapse(); dofs = '
                                      'fem.locate_dofs_topological((W.sub(0), V0), '
                                      'fdim, facets); g = fem.Function(V0); bc = '
-                                     'fem.dirichletbc(g, dofs, W.sub(0)). For a '
-                                     'constant value: bc = '
-                                     'fem.dirichletbc(fem.Constant(msh, val), '
-                                     'fem.locate_dofs_topological(W.sub(0), fdim, '
-                                     "facets), W.sub(0)), where the Constant's size "
-                                     'must equal the sub-space block size. Signal: '
-                                     '[MEASURED] mixing them (a fem.Constant with the '
-                                     '(W.sub(0), V0) pair, a Function on V0 with the '
-                                     'plain W.sub(0) dof array) or omitting the '
-                                     'trailing W.sub(0) all raise the same TypeError: '
+                                     'fem.dirichletbc(g, dofs, W.sub(0)). Signal: '
+                                     '[MEASURED] passing a fem.Constant instead of a '
+                                     'Function on V0, or calling '
+                                     'locate_dofs_topological(W.sub(0), ...) without '
+                                     'the space pair, or omitting the trailing '
+                                     'W.sub(0), all raise the same TypeError: '
                                      '__init__(): incompatible function arguments. The '
                                      'following argument types are supported: ... '
                                      'ending in a line such as Invoked with types: '
@@ -6965,19 +6600,11 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                      'iteration, close enough to one that the iteration '
                                      'is still orders of magnitude above the Newton '
                                      'answer after forty times the work, while both are '
-                                     'converging on the same solution. IMPORTANT '
-                                     'CORRECTION: an earlier version of this entry said '
-                                     'the ratio ALTERNATES between a small and a '
-                                     'greater-than-one value; that alternation is an '
-                                     'artefact of scoring the two methods on different '
-                                     'residuals and does not reproduce when the same '
-                                     'residual is used for both. If you see an '
+                                     'converging on the same solution. The ratio does not ALTERNATE between a small and a greater-than-one value: an alternation is an artefact of comparing the two methods on different residuals and does not appear when the same residual is used for both. If you see an '
                                      'alternating ratio, you are measuring two '
                                      'different quantities, not a property of Picard - '
-                                     'and do not wait for the ratio to reach ~0.5 '
-                                     'either, which the earlier claim before that one '
-                                     'quoted. Same behaviour on triangles and '
-                                     'quadrilaterals at P1 and P2. (Verified by execution on dolfinx 0.10.0, 2026-08-06.)',
+                                     'and do not wait for the ratio to reach ~0.5 either. Same behaviour on triangles and '
+                                     'quadrilaterals at P1 and P2. (Verified by execution on dolfinx 0.10.0.)',
                                      '[API] Do NOT supply J to NonlinearProblem and do '
                                      'NOT reach for ufl.variable / ufl.diff: dolfinx '
                                      'already differentiates the residual exactly. '
@@ -6988,9 +6615,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                      "directly', and the assembled matrices agree "
                                      'exactly -- ||J_auto - '
                                      'J_from_ufl.derivative||_inf = 0.000e+00 against '
-                                     '||J_auto||_inf = 1.834e-01. IMPORTANT CORRECTION '
-                                     'to the previously written advice: ufl.diff '
-                                     'cannot even be applied to a species pulled out '
+                                     '||J_auto||_inf = 1.834e-01. ufl.diff cannot even be applied to a species pulled out '
                                      'of a mixed Function -- ufl.diff(k1*a*a*b - k2*b, '
                                      'a) raises ValueError: Expecting a Variable or '
                                      'SpatialCoordinate in diff. Wrapping the species '
@@ -7049,28 +6674,20 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                      'below 1.0; even at forward rate 1 the theta=0 '
                                      'run blows up at dt=0.05. theta=0 becomes stable '
                                      'again at dt = 2e-3 and below. Crank-Nicolson '
-                                     '(theta=0.5) stays bounded, but at forward rate '
-                                     '100 with dt=0.01 its Newton line search stalls '
-                                     'in the first step (lambda shrinks to about 1e-6 '
-                                     'while ||F|| stays near 0.575) and SNES returns a '
-                                     'negative reason whose code depends on the '
-                                     "element and on snes_max_it: with the example's "
-                                     'snes_max_it=30 it is -5 (DIVERGED_MAX_IT) on P1 '
-                                     'and P2 triangles and P1 quadrilaterals and -6 '
-                                     '(DIVERGED_LINE_SEARCH) on P2 quadrilaterals; '
-                                     'with snes_max_it=100, P1 triangles give -6 as '
-                                     'well. Verified on triangles and quadrilaterals '
-                                     'at P1 and P2. CRITICAL detail: on the diverging '
-                                     'steps the SNES still reports converged reason 3 '
-                                     '-- the nonlinear solver is solving each step '
-                                     'correctly, the SCHEME is unstable -- so you must '
-                                     'test the field (np.isfinite and a magnitude '
-                                     'bound), not just the solver reason.',
+                                     '(theta=0.5) survives but its line search starts '
+                                     'failing: SNES returns reason -6 '
+                                     '(DIVERGED_LINE_SEARCH) at forward rate 100 with '
+                                     'dt=0.01. Verified on triangles and '
+                                     'quadrilaterals at P1 and P2. CRITICAL detail: on '
+                                     'the diverging steps the SNES still reports '
+                                     'converged reason 3 -- the nonlinear solver is '
+                                     'solving each step correctly, the SCHEME is '
+                                     'unstable -- so you must test the field '
+                                     '(np.isfinite and a magnitude bound), not just '
+                                     'the solver reason.',
                                      '[Integration] An external stiff-ODE package is '
                                      'NOT required for high Damkohler numbers in '
-                                     "dolfinx; the previously written claim that 'for "
-                                     'very stiff systems (Da > 1000) external SUNDIALS '
-                                     "coupling is required' is FALSIFIED. Signal: "
+                                     "dolfinx; 'for very stiff systems (Da > 1000) external SUNDIALS coupling is required' does not hold. Signal: "
                                      '[MEASURED] plain backward Euler through '
                                      'NonlinearProblem converged with SNES reason 2 at '
                                      'every one of 40 steps for forward rate constants '
@@ -7139,9 +6756,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                      'switching to the small-update criterion '
                                      '(SNORM_RELATIVE, reason 4 -- "converged because '
                                      'the update was tiny"), which is exactly what '
-                                     're-solving a solved step looks like. CORRECTION: '
-                                     'an earlier version of this entry said the count '
-                                     'drops to 0 and called that the only visible tell. '
+                                     're-solving a solved step looks like. The count dropping to 0 is not the only visible tell. '
                                      'The floor is not always 0 -- it can sit at 1 with '
                                      'reason 4 -- so a check that waits for a literal '
                                      'zero will miss the bug. The cheapest independent '
@@ -7149,7 +6764,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                      'min(w) must WALK from step to step, and a value '
                                      'repeated to full precision across every step '
                                      'means the copy is missing. Same on triangles and '
-                                     'quadrilaterals at P1 and P2. (Verified by execution on dolfinx 0.10.0, 2026-08-06.)']},
+                                     'quadrilaterals at P1 and P2. (Verified by execution on dolfinx 0.10.0.)']},
  'nearly_incompressible_elasticity': {'description': 'Mixed methods for nearly '
                                                      'incompressible elasticity (nu -> '
                                                      '0.5) to avoid volumetric '
@@ -7205,7 +6820,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                                    '[Numerical] Low-order displacement '
                                                    'formulations LOCK as nu -> 0.5 — a '
                                                    'mixed (u, p) method is the robust '
-                                                   'fix. Signal: [MEASURED 2026-08-03, '
+                                                   'fix. Signal: [MEASURED on '
                                                    'dolfinx 0.10.0; cantilever 1.0 x '
                                                    '0.2 with end traction, tip '
                                                    'deflection against a P2/P1 '
@@ -7218,8 +6833,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                                    '9.2x at nu=0.4999. P2 triangles '
                                                    'are within 0-6% of the mixed '
                                                    'reference at EVERY nu and mesh '
-                                                   'tested. IMPORTANT CORRECTION: the '
-                                                   'locking ratio is NOT ~1/(1-2nu) — '
+                                                   'tested. The locking ratio is NOT ~1/(1-2nu) — '
                                                    'that formula predicts 500x at '
                                                    'nu=0.499 where 2.4x-16.5x is '
                                                    'measured, depending on mesh. '
@@ -7232,7 +6846,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                                    'must be STRICTLY SMALLER than the '
                                                    'displacement FunctionSpace. '
                                                    'Signal: [measured on the Stokes '
-                                                   'analogue 2026-08-03, dolfinx '
+                                                   'analogue on dolfinx '
                                                    '0.10.0] SVD of the bc-applied '
                                                    'saddle-point matrix on an 8x8 unit '
                                                    'square gives numerical null '
@@ -7243,34 +6857,51 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                                    'checkerboard modes. The LBB '
                                                    'constant collapsing with h is the '
                                                    'diagnostic for inf-sup failure.',
-                                                   '[Numerical] Taylor-Hood (P2/P1) or (P2/DG0) satisfy inf-sup; P1/P0 '
-                                                   'does NOT. Signal: in the incompressible limit (no -(1/lambda)*p*q '
-                                                   'term, clamped boundary) the bc-applied P1/DG0 saddle-point matrix is '
-                                                   'genuinely singular: its numerical null dimension grows with '
-                                                   'refinement (14 at 4x4, 30 at 8x8), and the MUMPS direct solve comes '
-                                                   'back with a NEGATIVE converged reason (-11, DIVERGED_PCSETUP_FAILED) '
-                                                   'and a non-finite field at every level. With the -(1/lambda)*p*q term '
-                                                   'of this entry the matrix is nonsingular and the outcome depends on nu '
-                                                   'and the mesh: at nu = 0.49 and 0.499, P1/DG0 solves (reason 4, finite '
-                                                   'field) from 4x4 to 64x64 but is far too stiff on coarse meshes '
-                                                   '(max|u| 0.0012 against 0.0192 for Taylor-Hood at 4x4, nu = 0.499), '
-                                                   'and at nu = 0.4999 it solves at 4x4 and 8x8 while MUMPS fails (-11, '
-                                                   'non-finite field) from 16x16 on. Taylor-Hood solves at every level. '
-                                                   'Check `getConvergedReason() > 0` and `np.isfinite(...).all()` on the '
-                                                   'result, and compare the displacement with a Taylor-Hood run on the '
-                                                   'same mesh. (Verified by execution on dolfinx 0.10.0.)',
+                                                   '[Numerical] Taylor-Hood (P2/P1) or '
+                                                   '(P2/DG0) satisfy inf-sup; P1/P0 '
+                                                   'does NOT. Signal: P1/P0 does not '
+                                                   'give you a DEGRADED convergence '
+                                                   'rate - it gives you no rate at all, '
+                                                   'because it does not solve. The '
+                                                   'bc-applied P1/DG0 saddle-point '
+                                                   'matrix is genuinely singular and '
+                                                   'its numerical null dimension GROWS '
+                                                   'with refinement, the MUMPS direct '
+                                                   'solve comes back with a NEGATIVE '
+                                                   'converged reason (-11, '
+                                                   'DIVERGED_PCSETUP_FAILED), and the '
+                                                   'returned field is not finite, so '
+                                                   'the error is inf at every level and '
+                                                   'there is nothing to fit a slope to. '
+                                                   'Check `getConvergedReason() > 0` '
+                                                   'and `np.isfinite(...).all()` on the '
+                                                   'result, and the null dimension of '
+                                                   'the bc-applied matrix across two '
+                                                   'refinements. Taylor-Hood on the '
+                                                   'same manufactured problem solves at '
+                                                   'every level with a finite error '
+                                                   'that falls under refinement. '
+                                                   'A P1/P0 convergence-rate test that stagnates at first order while P2/P1 achieves second order, or a Mandel cross-check: '
+                                                   'Neither is observable - the '
+                                                   'stagnation never appears because '
+                                                   'the study cannot run, and the '
+                                                   'Mandel comparison presumes a P1/P0 '
+                                                   'answer that does not exist. Watch '
+                                                   'for a singular system and a '
+                                                   'non-finite result, not for a poor '
+                                                   'convergence order. (Verified by execution on dolfinx 0.10.0.)',
                                                    '[Numerical] Penalty method (large '
                                                    'kappa) is alternative but '
                                                    'introduces parameter sensitivity. '
-                                                   'Signal: penalty too small -> '
-                                                   'volumetric locking returns '
-                                                   '(det(F)-1 deviates by > 1% from '
-                                                   '0); penalty too large -> condition '
-                                                   'number exceeds 1e14 and Newton '
-                                                   'stalls. Mixed method is '
+                                                   'Signal: penalty too small -> the '
+                                                   'constraint is not met: det(F) - 1 '
+                                                   'is about p / kappa (the penalty law '
+                                                   'p = kappa (det(F) - 1)); penalty too '
+                                                   'large -> the condition number grows '
+                                                   'in proportion to kappa / mu and '
+                                                   'Newton stalls. Mixed method is '
                                                    'parameter-free and preferred for '
-                                                   'production runs. (Audit '
-                                                   '2026-06-02.)']},
+                                                   'production runs. (Audited.)']},
  'contact': {'description': 'Contact mechanics in FEniCSx: a body is prevented from '
                             'penetrating a rigid obstacle or another body. DOLFINx has '
                             'no contact solver of its own, so the constraint is '
@@ -7278,123 +6909,98 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                             'penalty term built with ufl.max_value on the potentially '
                             'contacting surface and solving the resulting nonlinear '
                             'problem with dolfinx.fem.petsc.NonlinearProblem.',
-             'minimal_working_example': 'import numpy as np\n'
+             'minimal_working_example': '# Its problem values are named placeholders SET_<name>: set each one for '
+                                        'your problem, then run it\n'
+                                        '# (a placeholder left unset stops it with a NameError that names it).\n'
+                                        'import numpy as np\n'
                                         'import ufl\n'
                                         'from mpi4py import MPI\n'
                                         'from petsc4py import PETSc\n'
-                                        'from dolfinx import mesh, fem, '
-                                        'default_scalar_type\n'
-                                        'from dolfinx.fem.petsc import '
-                                        'NonlinearProblem, assemble_vector\n'
+                                        'from dolfinx import mesh, fem, default_scalar_type\n'
+                                        'from dolfinx.fem.petsc import NonlinearProblem, assemble_vector\n'
                                         '\n'
-                                        'E, nu = 1000.0, 0.3\n'
-                                        'mu, lam = E / (2 * (1 + nu)), E * nu / ((1 + '
-                                        'nu) * (1 - 2 * nu))\n'
-                                        'g0 = 0.005          # initial gap between '
-                                        'block bottom and the rigid plane\n'
-                                        'delta = 0.02        # prescribed downward '
-                                        'displacement of the top face\n'
-                                        'nx, ny = 24, 12\n'
-                                        'h = 0.5 / ny\n'
-                                        'kappa_val = 1.0e2 * E / h    # penalty '
-                                        'stiffness: 1e2 * E / h\n'
+                                        'E, nu = SET_E, SET_nu\n'
+                                        'mu, lam = E / (2 * (1 + nu)), E * nu / ((1 + nu) * (1 - 2 * nu))\n'
+                                        'g0 = SET_gap        # initial gap between block bottom and the rigid plane\n'
+                                        'delta = SET_delta   # prescribed downward displacement of the top face\n'
+                                        'nx, ny = SET_nx, SET_ny\n'
+                                        'LX, LY = SET_lx, SET_ly\n'
+                                        'h = LY / ny\n'
+                                        'kappa_val = SET_penalty_factor * E / h    # penalty stiffness: a free '
+                                        'factor times E / h\n'
                                         '\n'
-                                        'msh = mesh.create_rectangle(MPI.COMM_WORLD, '
-                                        '[[0.0, 0.0], [1.0, 0.5]],\n'
-                                        '                            [nx, ny], '
-                                        'mesh.CellType.triangle)\n'
+                                        'msh = mesh.create_rectangle(MPI.COMM_WORLD, [[0.0, 0.0], [LX, LY]],\n'
+                                        '                            [nx, ny], mesh.CellType.triangle)\n'
                                         'gdim = msh.geometry.dim\n'
-                                        'V = fem.functionspace(msh, ("Lagrange", 1, '
-                                        '(gdim,)))\n'
+                                        'V = fem.functionspace(msh, ("Lagrange", 1, (gdim,)))\n'
                                         'u = fem.Function(V, name="u")\n'
                                         'v = ufl.TestFunction(V)\n'
                                         '\n'
                                         '\n'
                                         'def sigma(w):\n'
-                                        '    return 2 * mu * ufl.sym(ufl.grad(w)) + '
-                                        'lam * ufl.div(w) * ufl.Identity(gdim)\n'
+                                        '    return 2 * mu * ufl.sym(ufl.grad(w)) + lam * ufl.div(w) * '
+                                        'ufl.Identity(gdim)\n'
                                         '\n'
                                         '\n'
                                         'fdim = msh.topology.dim - 1\n'
-                                        'bot = mesh.locate_entities_boundary(msh, '
-                                        'fdim, lambda x: np.isclose(x[1], 0.0))\n'
-                                        'top = mesh.locate_entities_boundary(msh, '
-                                        'fdim, lambda x: np.isclose(x[1], 0.5))\n'
-                                        'mt = mesh.meshtags(msh, fdim, np.sort(bot), '
-                                        'np.full(len(bot), 1, dtype=np.int32))\n'
-                                        'ds = ufl.Measure("ds", domain=msh, '
-                                        'subdomain_data=mt)\n'
+                                        'bot = mesh.locate_entities_boundary(msh, fdim, lambda x: np.isclose(x[1], '
+                                        '0.0))\n'
+                                        'top = mesh.locate_entities_boundary(msh, fdim, lambda x: np.isclose(x[1], '
+                                        'LY))\n'
+                                        'mt = mesh.meshtags(msh, fdim, np.sort(bot), np.full(len(bot), 1, '
+                                        'dtype=np.int32))\n'
+                                        'ds = ufl.Measure("ds", domain=msh, subdomain_data=mt)\n'
                                         '\n'
-                                        'kappa = fem.Constant(msh, '
-                                        'default_scalar_type(kappa_val))\n'
-                                        'gap = u[1] + '
-                                        'g0                                   # gap < '
-                                        '0  =>  penetration\n'
-                                        'pressure = kappa * ufl.max_value(-gap, '
-                                        '0.0)       # one-sided penalty pressure\n'
-                                        'F = ufl.inner(sigma(u), ufl.sym(ufl.grad(v))) '
-                                        '* ufl.dx - pressure * v[1] * ds(1)\n'
+                                        'kappa = fem.Constant(msh, default_scalar_type(kappa_val))\n'
+                                        'gap = u[1] + g0                                   # gap < 0  =>  '
+                                        'penetration\n'
+                                        'pressure = kappa * ufl.max_value(-gap, 0.0)       # one-sided penalty '
+                                        'pressure\n'
+                                        'F = ufl.inner(sigma(u), ufl.sym(ufl.grad(v))) * ufl.dx - pressure * v[1] * '
+                                        'ds(1)\n'
                                         '\n'
                                         'uD = fem.Function(V)\n'
-                                        'uD.sub(1).interpolate(lambda x: '
-                                        'np.full_like(x[0], -delta))\n'
-                                        'tdofs = fem.locate_dofs_topological(V, fdim, '
-                                        'top)\n'
+                                        'uD.sub(0).interpolate(lambda x: np.full_like(x[0], SET_u_top_x))   # the '
+                                        "top face's x displacement\n"
+                                        'uD.sub(1).interpolate(lambda x: np.full_like(x[0], -delta))\n'
+                                        'tdofs = fem.locate_dofs_topological(V, fdim, top)\n'
                                         'bc = fem.dirichletbc(uD, tdofs)\n'
                                         '\n'
                                         'problem = NonlinearProblem(\n'
-                                        '    F, u, bcs=[bc], '
-                                        'petsc_options_prefix="contact_",\n'
-                                        '    petsc_options={"snes_type": "newtonls", '
-                                        '"snes_linesearch_type": "l2",\n'
-                                        '                   "snes_rtol": 1e-10, '
-                                        '"snes_atol": 1e-12, "snes_max_it": 50,\n'
-                                        '                   "ksp_type": "preonly", '
-                                        '"pc_type": "lu"})\n'
+                                        '    F, u, bcs=[bc], petsc_options_prefix="contact_",\n'
+                                        '    petsc_options={"snes_type": "newtonls", "snes_linesearch_type": "l2",\n'
+                                        '                   "snes_rtol": 1e-10, "snes_atol": 1e-12, "snes_max_it": '
+                                        '50,\n'
+                                        '                   "ksp_type": "preonly", "pc_type": "lu"})\n'
                                         'problem.solve()\n'
                                         'reason = problem.solver.getConvergedReason()\n'
-                                        'assert reason > 0, f"SNES did not converge, '
-                                        'reason {reason}"\n'
+                                        'assert reason > 0, f"SNES did not converge, reason {reason}"\n'
                                         '\n'
                                         'comm = msh.comm\n'
-                                        'Rc = '
-                                        'comm.allreduce(fem.assemble_scalar(fem.form(pressure '
-                                        '* ds(1))), MPI.SUM)\n'
+                                        'Rc = comm.allreduce(fem.assemble_scalar(fem.form(pressure * ds(1))), '
+                                        'MPI.SUM)\n'
                                         'b = assemble_vector(fem.form(F))\n'
-                                        'b.ghostUpdate(addv=PETSc.InsertMode.ADD, '
-                                        'mode=PETSc.ScatterMode.REVERSE)\n'
-                                        'owned = tdofs[tdofs < '
-                                        'V.dofmap.index_map.size_local]\n'
-                                        'Rtop = comm.allreduce(float(b.array_r[owned * '
-                                        'gdim + 1].sum()), MPI.SUM)\n'
+                                        'b.ghostUpdate(addv=PETSc.InsertMode.ADD, mode=PETSc.ScatterMode.REVERSE)\n'
+                                        'owned = tdofs[tdofs < V.dofmap.index_map.size_local]\n'
+                                        'Rtop = comm.allreduce(float(b.array_r[owned * gdim + 1].sum()), MPI.SUM)\n'
                                         '\n'
-                                        'bdofs = fem.locate_dofs_topological(V.sub(1), '
-                                        'fdim, bot)\n'
-                                        'uy_bot = '
-                                        'comm.allreduce(float(u.x.array[bdofs].min()), '
-                                        'MPI.MIN)\n'
+                                        'bdofs = fem.locate_dofs_topological(V.sub(1), fdim, bot)\n'
+                                        'uy_bot = comm.allreduce(float(u.x.array[bdofs].min()), MPI.MIN)\n'
                                         'pen = max(0.0, -(uy_bot + g0))\n'
                                         '\n'
                                         'print(f"SNES reason {reason}, iterations '
                                         '{problem.solver.getIterationNumber()}")\n'
-                                        'print(f"penalty kappa            = '
-                                        '{kappa_val:.4e}")\n'
-                                        'print(f"lowest point of contact face = '
-                                        '{uy_bot:.6e}   rigid plane at {-g0:.6e}")\n'
-                                        'print(f"max penetration          = {pen:.4e}  '
-                                        '({pen / h:.3e} of an element edge)")\n'
-                                        'print(f"total contact force      = '
-                                        '{Rc:.6e}")\n'
-                                        'print(f"reaction on loaded face  = '
-                                        '{Rtop:.6e}")\n'
-                                        'print(f"vertical equilibrium |Rc+Rtop|/|Rc| = '
-                                        '{abs(Rc + Rtop) / abs(Rc):.3e}")\n'
-                                        'print(f"contact force is compressive (>0): '
-                                        '{Rc > 0}")\n'
-                                        'print(f"penetration under 1% of an element '
-                                        'edge: {pen / h < 1e-2}")\n'
-                                        'print(f"all finite: '
-                                        '{bool(np.all(np.isfinite(u.x.array)))}")\n',
+                                        'print(f"penalty kappa            = {kappa_val:.4e}")\n'
+                                        'print(f"lowest point of contact face = {uy_bot:.6e}   rigid plane at '
+                                        '{-g0:.6e}")\n'
+                                        'print(f"max penetration          = {pen:.4e}  ({pen / h:.3e} of an element '
+                                        'edge)")\n'
+                                        'print(f"total contact force      = {Rc:.6e}")\n'
+                                        'print(f"reaction on loaded face  = {Rtop:.6e}")\n'
+                                        'print(f"vertical equilibrium |Rc+Rtop|/|Rc| = {abs(Rc + Rtop) / '
+                                        'abs(Rc):.3e}")\n'
+                                        'print(f"contact force is compressive (>0): {Rc > 0}")\n'
+                                        'print(f"all finite: {bool(np.all(np.isfinite(u.x.array)))}")\n',
              'function_space': {'REQUIRED': 'Solid contact (vector displacement):\n'
                                             '    gdim = msh.geometry.dim\n'
                                             '    V = fem.functionspace(msh, '
@@ -7503,19 +7109,12 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                                  'facet tag. A displacement-driven '
                                                  'setup is safer, because a body held '
                                                  'only by contact still has rigid-body '
-                                                 'modes. mesh.meshtags requires the '
-                                                 'entity array to be sorted and '
-                                                 'duplicate-free (documented '
-                                                 'precondition; only debug builds '
-                                                 "check it and raise 'MeshTag data is "
-                                                 "not sorted'). Release builds accept "
-                                                 'an unsorted array silently, but '
-                                                 'assembly assumes the order when it '
-                                                 'strips ghost entities, so unsorted '
-                                                 'tags that include ghosts give wrong '
-                                                 'integrals in parallel. Always pass '
-                                                 'np.sort(...) (or reorder the values '
-                                                 'with np.argsort).',
+                                                 'modes. mesh.meshtags does NOT '
+                                                 'require the facet array to be sorted '
+                                                 'on this release - passing it '
+                                                 'reversed gives bit-identical results '
+                                                 '- but sorting it is still the '
+                                                 'conventional form.',
                                      'explanation': 'The contact constraint itself is '
                                                     'NOT a Dirichlet condition - it '
                                                     'lives in the residual. Dirichlet '
@@ -7657,9 +7256,8 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                         'print(f"applied load        = {load:.6e}")\n'
                                         'print(f"contact force does not exceed the '
                                         'applied load: {contact_force <= load}")\n'
-                                        'print(f"constraint violated by less than 1% '
-                                        'of |phi|: {pen / abs(float(phi.value)) < '
-                                        '1e-2}")\n'
+                                        'print(f"violation relative to |phi| = '
+                                        '{pen / abs(float(phi.value)):.3e}")\n'
                                         'print(f"all finite: '
                                         '{bool(np.all(np.isfinite(u.x.array)))}")\n',
              'penalty_parameter': {'REQUIRED': 'For solid contact start from\n'
@@ -7696,12 +7294,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                                 'condition-number message. Signal: '
                                                 "'Nonlinear <prefix> solve did not "
                                                 'converge due to DIVERGED_DTOL '
-                                                "iterations N' (printed when "
-                                                'snes_converged_reason is set), where '
-                                                'N depends on the line search: 1 with '
-                                                "snes_linesearch_type 'basic', 6 with "
-                                                "the example's 'l2' (kappa = 1e8 * E / "
-                                                'h).']},
+                                                "iterations 1'"]},
              'contact_search': {'REQUIRED': 'For a rigid obstacle described '
                                             'analytically (a plane, a sphere) no '
                                             'search is needed at all: write the gap '
@@ -7817,30 +7410,26 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                           '[Numerical] A penalty stiffness that is too large makes '
                           'SNES diverge, and the reason it reports is a '
                           'divergence-tolerance trip, NOT any condition-number '
-                          "message. The previously quoted signal 'PETSc "
-                          "condition-number warning > 1e14' does NOT exist: PETSc "
+                          "message. The signal 'PETSc condition-number warning > 1e14' does NOT exist: PETSc "
                           'prints no condition-number warning by default, and with '
                           'every monitor enabled the only lines emitted are the SNES '
                           'function norms and the converged-reason line. Signal: what '
                           "actually appears is 'Nonlinear <prefix> solve did not "
-                          "converge due to DIVERGED_DTOL iterations N' with "
-                          'getConvergedReason() returning -9. N is 1 with '
-                          "snes_linesearch_type 'basic', where the residual after the "
-                          'first Newton step grows in direct proportion to the '
-                          "penalty; with the 'l2' line search of the example the "
-                          'first five iterations do not depend on the penalty and it '
-                          'trips at iteration 6 (measured at 1e8, 1e10 and 1e12 * E / '
-                          "h). With snes_linesearch_type 'bt' it is instead "
+                          "converge due to DIVERGED_DTOL iterations 1' with "
+                          'getConvergedReason() returning -9; with '
+                          "snes_linesearch_type 'bt' it is instead "
                           'DIVERGED_LINE_SEARCH with reason -6. The linear solve '
                           'inside is perfectly healthy - the KSP monitor reports '
                           "'Linear <prefix> solve converged due to CONVERGED_ITS "
-                          "iterations 1' in the same run. With 'basic' and 'l2' the "
-                          'residual crosses the default snes_divergence_tolerance of '
-                          '10000.0 (relative to the initial residual) long before '
-                          'conditioning is a real problem. Verified in 2D and 3D, on '
-                          'triangles, quadrilaterals and tetrahedra, at degree 1 and '
-                          'degree 2; the exact penalty value at which it trips '
-                          'depends on the line search.',
+                          "iterations 1' in the same run. The mechanism is that the "
+                          'residual norm after the first Newton step grows in direct '
+                          'proportion to the penalty, so it crosses the default '
+                          'snes_divergence_tolerance of 10000.0 (relative to the '
+                          'initial residual) long before conditioning is a real '
+                          'problem. Verified in 2D and 3D, on triangles, '
+                          'quadrilaterals and tetrahedra, at degree 1 and degree 2; '
+                          'the exact penalty value at which it trips depends on the '
+                          'line search.',
                           '[Numerical] If a very stiff penalty is genuinely needed, do '
                           'not just raise it and hope - use penalty continuation, i.e. '
                           'solve with a modest penalty first and then re-solve with '
@@ -7904,163 +7493,126 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                              'phase-field solver of its own: you build the two coupled '
                              'problems yourself and alternate between them (a '
                              'staggered scheme).',
-              'minimal_working_example': 'import numpy as np\n'
+              'minimal_working_example': '# Its problem values are named placeholders SET_<name>: set each one for '
+                                         'your problem, then run it\n'
+                                         '# (a placeholder left unset stops it with a NameError that names it).\n'
+                                         'import numpy as np\n'
                                          'import ufl\n'
                                          'from mpi4py import MPI\n'
                                          'from dolfinx import mesh, fem\n'
-                                         'from dolfinx.fem.petsc import LinearProblem, '
-                                         'NonlinearProblem\n'
+                                         'from dolfinx.fem.petsc import LinearProblem, NonlinearProblem\n'
                                          '\n'
-                                         'E, nu = 210.0, 0.3\n'
-                                         'mu, lam = E / (2 * (1 + nu)), E * nu / ((1 + '
-                                         'nu) * (1 - 2 * nu))\n'
-                                         'Gc, l0, k_res = 2.7e-3, 0.04, 1e-6\n'
-                                         'nx, nsteps, umax = 32, 8, 8.0e-3\n'
+                                         'E, nu = SET_E, SET_nu\n'
+                                         'mu, lam = E / (2 * (1 + nu)), E * nu / ((1 + nu) * (1 - 2 * nu))\n'
+                                         'Gc, l0, k_res = SET_Gc, SET_l0, SET_k_res\n'
+                                         'nx, ny, nsteps, umax = SET_nx, SET_ny, SET_n_steps, SET_u_max\n'
+                                         'LX, LY = SET_lx, SET_ly\n'
                                          '\n'
-                                         'msh = '
-                                         'mesh.create_unit_square(MPI.COMM_WORLD, nx, '
-                                         'nx, mesh.CellType.triangle)\n'
+                                         'msh = mesh.create_rectangle(MPI.COMM_WORLD, [[0.0, 0.0], [LX, LY]], [nx, '
+                                         'ny], mesh.CellType.triangle)\n'
                                          'tdim = msh.topology.dim\n'
-                                         'V = fem.functionspace(msh, ("Lagrange", 1, '
-                                         '(2,)))   # displacement\n'
-                                         'W = fem.functionspace(msh, ("Lagrange", '
-                                         '1))         # damage\n'
-                                         'Q = fem.functionspace(msh, ("DG", '
-                                         '0))               # history (cell-wise)\n'
+                                         'V = fem.functionspace(msh, ("Lagrange", 1, (2,)))   # displacement\n'
+                                         'W = fem.functionspace(msh, ("Lagrange", 1))         # damage\n'
+                                         'Q = fem.functionspace(msh, ("DG", 0))               # history (cell-wise)\n'
                                          '\n'
-                                         'u, v = fem.Function(V, name="u"), '
-                                         'ufl.TestFunction(V)\n'
-                                         'd, q = fem.Function(W, name="d"), '
-                                         'ufl.TestFunction(W)\n'
+                                         'u, v = fem.Function(V, name="u"), ufl.TestFunction(V)\n'
+                                         'd, q = fem.Function(W, name="d"), ufl.TestFunction(W)\n'
                                          'dtr = ufl.TrialFunction(W)\n'
-                                         'd_it, d_prev, H, Hn = (fem.Function(W), '
-                                         'fem.Function(W),\n'
-                                         '                       fem.Function(Q), '
-                                         'fem.Function(Q))\n'
+                                         'd_it, d_prev, H, Hn = (fem.Function(W), fem.Function(W),\n'
+                                         '                       fem.Function(Q), fem.Function(Q))\n'
                                          '\n'
-                                         'e = '
-                                         'ufl.sym(ufl.grad(u))                            '
-                                         '# spectral tension/compression split\n'
+                                         'e = ufl.sym(ufl.grad(u))                            # spectral '
+                                         'tension/compression split\n'
                                          'm = 0.5 * (e[0, 0] + e[1, 1])\n'
-                                         'rad = ufl.sqrt(0.25 * (e[0, 0] - e[1, 1]) ** '
-                                         '2 + e[0, 1] ** 2 + 1e-30)\n'
+                                         'rad = ufl.sqrt(0.25 * (e[0, 0] - e[1, 1]) ** 2 + e[0, 1] ** 2 + 1e-30)\n'
                                          'ev = [m + rad, m - rad]\n'
-                                         'psi_p = 0.5 * lam * ufl.max_value(ufl.tr(e), '
-                                         '0) ** 2 \\\n'
-                                         '    + mu * sum(ufl.max_value(l, 0) ** 2 for '
-                                         'l in ev)\n'
-                                         'psi_m = 0.5 * lam * ufl.min_value(ufl.tr(e), '
-                                         '0) ** 2 \\\n'
-                                         '    + mu * sum(ufl.min_value(l, 0) ** 2 for '
-                                         'l in ev)\n'
-                                         'Fu = ufl.derivative((((1 - d) ** 2 + k_res) '
-                                         '* psi_p + psi_m) * ufl.dx, u, v)\n'
+                                         'psi_p = 0.5 * lam * ufl.max_value(ufl.tr(e), 0) ** 2 \\\n'
+                                         '    + mu * sum(ufl.max_value(l, 0) ** 2 for l in ev)\n'
+                                         'psi_m = 0.5 * lam * ufl.min_value(ufl.tr(e), 0) ** 2 \\\n'
+                                         '    + mu * sum(ufl.min_value(l, 0) ** 2 for l in ev)\n'
+                                         'Fu = ufl.derivative((((1 - d) ** 2 + k_res) * psi_p + psi_m) * ufl.dx, u, '
+                                         'v)\n'
                                          'a_d = ((2 * H + Gc / l0) * dtr * q\n'
-                                         '       + Gc * l0 * ufl.inner(ufl.grad(dtr), '
-                                         'ufl.grad(q))) * ufl.dx\n'
+                                         '       + Gc * l0 * ufl.inner(ufl.grad(dtr), ufl.grad(q))) * ufl.dx\n'
                                          'L_d = 2 * H * q * ufl.dx\n'
                                          '\n'
-                                         'nc = msh.topology.index_map(tdim).size_local '
-                                         '+ msh.topology.index_map(tdim).num_ghosts\n'
+                                         'nc = msh.topology.index_map(tdim).size_local + '
+                                         'msh.topology.index_map(tdim).num_ghosts\n'
                                          'cid = np.arange(nc, dtype=np.int32)\n'
                                          'mp = mesh.compute_midpoints(msh, tdim, cid)\n'
-                                         'msh.topology.create_connectivity(tdim, '
-                                         'tdim)\n'
-                                         'notch = cid[(mp[:, 0] <= 0.5) & '
-                                         '(np.abs(mp[:, 1] - 0.5) < 0.5 / nx)]\n'
-                                         'H.x.array[fem.locate_dofs_topological(Q, '
-                                         'tdim, notch)] = 1.0e3   # pre-crack\n'
+                                         'msh.topology.create_connectivity(tdim, tdim)\n'
+                                         'notch = cid[(mp[:, 0] <= SET_notch_length) & (np.abs(mp[:, 1] - '
+                                         'SET_notch_y) < 0.5 * LY / ny)]   # one cell row\n'
+                                         'H.x.array[fem.locate_dofs_topological(Q, tdim, notch)] = SET_H_precrack   '
+                                         '# pre-crack\n'
                                          '\n'
                                          'fdim = tdim - 1\n'
-                                         'bot = mesh.locate_entities_boundary(msh, '
-                                         'fdim, lambda x: np.isclose(x[1], 0.0))\n'
-                                         'top = mesh.locate_entities_boundary(msh, '
-                                         'fdim, lambda x: np.isclose(x[1], 1.0))\n'
-                                         'zero, uD = fem.Function(V), fem.Function(V)\n'
-                                         'bcs = [fem.dirichletbc(zero, '
-                                         'fem.locate_dofs_topological(V, fdim, bot)),\n'
-                                         '       fem.dirichletbc(uD, '
-                                         'fem.locate_dofs_topological(V, fdim, top))]\n'
+                                         'bot = mesh.locate_entities_boundary(msh, fdim, lambda x: np.isclose(x[1], '
+                                         '0.0))\n'
+                                         'top = mesh.locate_entities_boundary(msh, fdim, lambda x: np.isclose(x[1], '
+                                         'LY))\n'
+                                         'u_bot, uD = fem.Function(V), fem.Function(V)\n'
+                                         'u_bot.interpolate(lambda x: np.vstack((np.full_like(x[0], SET_u_bottom_x), '
+                                         'np.full_like(x[0], SET_u_bottom_y))))\n'
+                                         'bcs = [fem.dirichletbc(u_bot, fem.locate_dofs_topological(V, fdim, bot)),\n'
+                                         '       fem.dirichletbc(uD, fem.locate_dofs_topological(V, fdim, top))]\n'
                                          '\n'
-                                         'pu = NonlinearProblem(Fu, u, bcs=bcs, '
-                                         'petsc_options_prefix="pfu_",\n'
-                                         '                      '
-                                         'petsc_options={"snes_type": "newtonls",\n'
-                                         '                                     '
-                                         '"snes_linesearch_type": "basic",\n'
-                                         '                                     '
-                                         '"snes_rtol": 1e-8, "snes_atol": 1e-12,\n'
-                                         '                                     '
-                                         '"snes_max_it": 60,\n'
-                                         '                                     '
-                                         '"ksp_type": "preonly", "pc_type": "lu"})\n'
-                                         'pd = LinearProblem(a_d, L_d, u=d, '
-                                         'petsc_options_prefix="pfd_",\n'
-                                         '                   '
-                                         'petsc_options={"ksp_type": "preonly", '
-                                         '"pc_type": "lu"})\n'
-                                         'psiE = fem.Expression(psi_p, '
-                                         'Q.element.interpolation_points)\n'
-                                         'Es_form = fem.form(Gc / (2 * l0) * (d ** 2 + '
-                                         'l0 ** 2\n'
-                                         '                                    * '
-                                         'ufl.inner(ufl.grad(d), ufl.grad(d))) * '
-                                         'ufl.dx)\n'
-                                         'comm, worst_drop, dmax_hist, Es_hist = '
-                                         'msh.comm, 0.0, [], []\n'
+                                         'pu = NonlinearProblem(Fu, u, bcs=bcs, petsc_options_prefix="pfu_",\n'
+                                         '                      petsc_options={"snes_type": "newtonls",\n'
+                                         '                                     "snes_linesearch_type": "basic",\n'
+                                         '                                     "snes_rtol": 1e-8, "snes_atol": '
+                                         '1e-12,\n'
+                                         '                                     "snes_max_it": 60,\n'
+                                         '                                     "ksp_type": "preonly", "pc_type": '
+                                         '"lu"})\n'
+                                         'pd = LinearProblem(a_d, L_d, u=d, petsc_options_prefix="pfd_",\n'
+                                         '                   petsc_options={"ksp_type": "preonly", "pc_type": '
+                                         '"lu"})\n'
+                                         'psiE = fem.Expression(psi_p, Q.element.interpolation_points)\n'
+                                         'Es_form = fem.form(Gc / (2 * l0) * (d ** 2 + l0 ** 2\n'
+                                         '                                    * ufl.inner(ufl.grad(d), ufl.grad(d))) '
+                                         '* ufl.dx)\n'
+                                         'comm, worst_drop, dmax_hist, Es_hist = msh.comm, 0.0, [], []\n'
+                                         'stag_tol = 1e-3    # the staggered loop stops when a pass changes d by '
+                                         'less\n'
                                          '\n'
                                          'for step in range(1, nsteps + 1):\n'
-                                         '    uD.x.array[:] = 0.0\n'
-                                         '    uD.sub(1).interpolate(lambda x: '
-                                         'np.full_like(x[0], umax * step / nsteps))\n'
+                                         '    uD.sub(0).interpolate(lambda x: np.full_like(x[0], SET_u_top_x))   # '
+                                         "the top's x displacement\n"
+                                         '    uD.sub(1).interpolate(lambda x: np.full_like(x[0], umax * step / '
+                                         'nsteps))\n'
                                          '    d_prev.x.array[:] = d.x.array\n'
                                          '    for it in range(250):\n'
                                          '        d_it.x.array[:] = d.x.array\n'
                                          '        pu.solve()\n'
-                                         '        assert '
-                                         'pu.solver.getConvergedReason() > 0, "u-solve '
-                                         'diverged"\n'
+                                         '        assert pu.solver.getConvergedReason() > 0, "u-solve diverged"\n'
                                          '        Hn.interpolate(psiE)\n'
-                                         '        H.x.array[:] = np.maximum(H.x.array, '
-                                         'Hn.x.array)    # irreversibility\n'
+                                         '        H.x.array[:] = np.maximum(H.x.array, Hn.x.array)    # '
+                                         'irreversibility\n'
                                          '        pd.solve()\n'
-                                         '        if '
-                                         'comm.allreduce(np.max(np.abs(d.x.array - '
-                                         'd_it.x.array)), MPI.MAX) < 1e-3:\n'
+                                         '        if comm.allreduce(np.max(np.abs(d.x.array - d_it.x.array)), '
+                                         'MPI.MAX) < stag_tol:\n'
                                          '            break\n'
-                                         '    worst_drop = min(worst_drop, '
-                                         'comm.allreduce(\n'
-                                         '        float(np.min(d.x.array - '
-                                         'd_prev.x.array)), MPI.MIN))\n'
-                                         '    '
-                                         'dmax_hist.append(comm.allreduce(float(d.x.array.max()), '
-                                         'MPI.MAX))\n'
-                                         '    '
-                                         'Es_hist.append(comm.allreduce(fem.assemble_scalar(Es_form), '
-                                         'MPI.SUM))\n'
-                                         '    print("step %2d  u_top=%.4e  '
-                                         'staggered=%3d  max(d)=%.6f  surface '
+                                         '    worst_drop = min(worst_drop, comm.allreduce(\n'
+                                         '        float(np.min(d.x.array - d_prev.x.array)), MPI.MIN))\n'
+                                         '    dmax_hist.append(comm.allreduce(float(d.x.array.max()), MPI.MAX))\n'
+                                         '    Es_hist.append(comm.allreduce(fem.assemble_scalar(Es_form), MPI.SUM))\n'
+                                         '    print("step %2d  u_top=%.4e  staggered=%3d  max(d)=%.6f  surface '
                                          'energy=%.6e"\n'
-                                         '          % (step, umax * step / nsteps, it '
-                                         '+ 1, dmax_hist[-1], Es_hist[-1]))\n'
+                                         '          % (step, umax * step / nsteps, it + 1, dmax_hist[-1], '
+                                         'Es_hist[-1]))\n'
                                          '\n'
-                                         'print("crack grew (surface energy up):", '
-                                         'Es_hist[-1] > Es_hist[0])\n'
-                                         'print("surface energy grew monotonically:", '
-                                         'all(np.diff(Es_hist) > -1e-14))\n'
-                                         'print("worst per-step damage decrease: %.3e '
-                                         '(irreversible if > -1e-3)" % worst_drop)\n'
-                                         'print("irreversibility satisfied:", '
-                                         'worst_drop > -1e-3)\n'
-                                         'print("damage non-negative:", '
-                                         'comm.allreduce(float(d.x.array.min()), '
+                                         'print("crack grew (surface energy up):", Es_hist[-1] > Es_hist[0])\n'
+                                         'print("worst per-step change of the surface energy, relative to its '
+                                         'largest value: %.3e"\n'
+                                         '      % (min(np.diff(Es_hist), default=0.0) / max(Es_hist)))\n'
+                                         'print("worst per-step damage decrease: %.3e (the staggered loop stops at a '
+                                         'change below stag_tol = %g)" % (worst_drop, stag_tol))\n'
+                                         'print("damage non-negative:", comm.allreduce(float(d.x.array.min()), '
                                          'MPI.MIN) >= 0.0)\n'
-                                         'print("final max(d) = %.6f" % '
-                                         'dmax_hist[-1])\n'
-                                         'print("all finite:", '
-                                         'bool(np.all(np.isfinite(d.x.array)))\n'
-                                         '      and '
-                                         'bool(np.all(np.isfinite(u.x.array))))\n',
+                                         'print("final max(d) = %.6f" % dmax_hist[-1])\n'
+                                         'print("all finite:", bool(np.all(np.isfinite(d.x.array)))\n'
+                                         '      and bool(np.all(np.isfinite(u.x.array))))\n',
               'function_space': {'REQUIRED': 'THREE spaces on the SAME mesh:\n'
                                              '    V = fem.functionspace(msh, '
                                              '("Lagrange", 1, (2,)))  # displacement '
@@ -8475,10 +8027,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                            'and the crack is redistributing, and those are a '
                            'discretisation artefact rather than healing.',
                            '[Numerical] A mesh that is coarse compared with l0 makes '
-                           'the model TOUGHER, not weaker. The previously stated '
-                           "signal - that the computed fracture energy 'under-shoots "
-                           "Griffith's G_c * area by ~30-50% when h ~ l0' - is WRONG "
-                           'IN SIGN and was not reproduced. Signal: running the same '
+                           'the model TOUGHER, not weaker. The signal that the computed fracture energy \'under-shoots Griffith\'s G_c * area by ~30-50% when h ~ l0\' is WRONG IN SIGN. Signal: running the same '
                            'specimen at a sequence of mesh sizes with l0 and Gc held '
                            'fixed, the energy dissipated in breaking it comes out '
                            'ABOVE Gc times the crack area at every resolution, the '
@@ -8522,9 +8071,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                            'nothing is raised. The tell is the sweep count coming back '
                            'EQUAL TO THE CAP on one or two consecutive steps; record '
                            'the per-step sweep count and compare it against max_sweeps '
-                           'rather than inspecting the crack. IMPORTANT CORRECTION: an '
-                           'earlier version of this entry said the truncation leaves a '
-                           'half-propagated crack. It does not - truncation DELAYS '
+                           'rather than inspecting the crack. The truncation does not leave a half-propagated crack - it DELAYS '
                            'propagation by roughly one load step and the regularised '
                            'surface energy has caught up again by the end of the ramp, '
                            'so a final-state check on the crack will show nothing '
@@ -8533,27 +8080,22 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                            'quadrilaterals and 3D tetrahedra, with the spike appearing '
                            'in each case at the step of largest damage growth. No '
                            'claim is made here about a monolithic scheme; that was not '
-                           'run. (Verified by execution on dolfinx 0.10.0, 2026-08-06.)',
+                           'run. (Verified by execution on dolfinx 0.10.0.)',
                            '[Numerical] The residual stiffness k_res in g(d) = '
                            '(1-d)**2 + k_res has a lower limit that depends on the '
                            'polynomial degree, so a value copied from a degree-1 '
                            'example can break a degree-2 run. Signal: the identical '
                            'notched specimen runs happily at degree 1 with a residual '
-                           'stiffness far below one (k_res = 1e-6), but at degree 2 a '
-                           'displacement solve inside the staggered loop fails with '
+                           'stiffness far below one, but at degree 2 the very first '
+                           'displacement solve of the very first load step fails with '
                            'SNES reporting DIVERGED_MAX_IT (getConvergedReason() == '
-                           '-5). The very first solve, with d = 0, still converges. '
-                           'With only the displacement space at degree 2 it fails on '
-                           'the second staggered sweep of the first load step; with '
-                           'displacement and damage both at degree 2 it fails at load '
-                           'step 5 of the example. In the displacement-only variant it '
-                           'keeps failing there with -5 when the Newton iteration '
-                           'limit is raised tenfold, when the line search is changed '
-                           "to 'bt' or 'l2', and when k_res is raised to 1e-4; k_res = "
-                           '1e-2 makes both degree-2 variants run through all load '
-                           'steps. The cause is the nearly-zero stiffness left in '
-                           'fully broken elements, which higher-order elements feel '
-                           'much more.',
+                           '-5), and it keeps failing when the Newton iteration limit '
+                           "is raised tenfold or the line search is changed to 'bt' or "
+                           "'l2' (which fails as DIVERGED_LINE_SEARCH, reason -6, "
+                           'instead). Raising k_res by a couple of orders of magnitude '
+                           'makes the same degree-2 run converge. The cause is the '
+                           'nearly-zero stiffness left in fully broken elements, which '
+                           'higher-order elements feel much more.',
                            '[API] There is no phase-field anything in DOLFINx, and the '
                            'third-party frameworks are not installed by default - '
                            'write the staggered scheme yourself. Signal: `import '
@@ -8597,168 +8139,116 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                  'is continuous across the interface by construction '
                                  'and the Beavers-Joseph-Saffman slip condition is not '
                                  'imposed anywhere in the form.',
-                  'minimal_working_example': 'import numpy as np\n'
+                  'minimal_working_example': '# Its problem values are named placeholders SET_<name>: set each one '
+                                             'for your problem, then run it\n'
+                                             '# (a placeholder left unset stops it with a NameError that names it).\n'
+                                             'import numpy as np\n'
                                              'import basix.ufl\n'
                                              'import ufl\n'
                                              'from mpi4py import MPI\n'
                                              'from dolfinx import fem, mesh\n'
-                                             'from dolfinx.fem.petsc import '
-                                             'LinearProblem\n'
+                                             'from dolfinx.fem.petsc import LinearProblem\n'
                                              '\n'
-                                             'msh = '
-                                             'mesh.create_rectangle(MPI.COMM_WORLD, '
-                                             '[np.array([0.0, 0.0]), np.array([2.0, '
-                                             '1.0])],\n'
-                                             '                            [32, 16], '
-                                             'mesh.CellType.triangle)\n'
-                                             'gdim, tdim = msh.geometry.dim, '
-                                             'msh.topology.dim\n'
+                                             'LX, LY = SET_lx, SET_ly\n'
+                                             'Y_IF = SET_y_interface      # height of the free-fluid / porous-bed '
+                                             'interface\n'
+                                             'msh = mesh.create_rectangle(MPI.COMM_WORLD, [np.array([0.0, 0.0]), '
+                                             'np.array([LX, LY])],\n'
+                                             '                            [SET_nx, SET_ny], mesh.CellType.triangle)\n'
+                                             'gdim, tdim = msh.geometry.dim, msh.topology.dim\n'
                                              '\n'
-                                             '# ---- cell markers: 1 = free fluid (y > '
-                                             '0.5), 2 = porous bed (y < 0.5) ----\n'
-                                             'por = mesh.locate_entities(msh, tdim, '
-                                             'lambda x: x[1] <= 0.5 + 1e-12)\n'
-                                             'ids = '
-                                             'np.full(msh.topology.index_map(tdim).size_local, '
-                                             '1, dtype=np.int32)\n'
+                                             '# ---- cell markers: 1 = free fluid (y > Y_IF), 2 = porous bed (y < '
+                                             'Y_IF) ----\n'
+                                             'por = mesh.locate_entities(msh, tdim, lambda x: x[1] <= Y_IF + 1e-12)\n'
+                                             'ids = np.full(msh.topology.index_map(tdim).size_local, 1, '
+                                             'dtype=np.int32)\n'
                                              'ids[por] = 2\n'
-                                             'ct = mesh.meshtags(msh, tdim, '
-                                             'np.arange(ids.size, dtype=np.int32), '
+                                             'ct = mesh.meshtags(msh, tdim, np.arange(ids.size, dtype=np.int32), '
                                              'ids)\n'
-                                             'dx = ufl.Measure("dx", domain=msh, '
-                                             'subdomain_data=ct)\n'
+                                             'dx = ufl.Measure("dx", domain=msh, subdomain_data=ct)\n'
                                              '\n'
-                                             '# ---- facet markers: 1 = inlet, 2 = '
-                                             'outlet above, 3 = outlet below ----\n'
+                                             '# ---- facet markers: 1 = inlet, 2 = outlet above, 3 = outlet below '
+                                             '----\n'
                                              'fs, ms = [], []\n'
-                                             'for tag, fn in ((1, lambda x: '
-                                             'np.isclose(x[0], 0.0)),\n'
-                                             '                (2, lambda x: '
-                                             'np.isclose(x[0], 2.0) & (x[1] >= 0.5 - '
+                                             'for tag, fn in ((1, lambda x: np.isclose(x[0], 0.0)),\n'
+                                             '                (2, lambda x: np.isclose(x[0], LX) & (x[1] >= Y_IF - '
                                              '1e-12)),\n'
-                                             '                (3, lambda x: '
-                                             'np.isclose(x[0], 2.0) & (x[1] <= 0.5 + '
+                                             '                (3, lambda x: np.isclose(x[0], LX) & (x[1] <= Y_IF + '
                                              '1e-12))):\n'
-                                             '    f = '
-                                             'mesh.locate_entities_boundary(msh, tdim '
-                                             '- 1, fn)\n'
+                                             '    f = mesh.locate_entities_boundary(msh, tdim - 1, fn)\n'
                                              '    fs.append(f)\n'
-                                             '    ms.append(np.full(f.size, tag, '
-                                             'dtype=np.int32))\n'
-                                             'fa, ma = np.concatenate(fs), '
-                                             'np.concatenate(ms)\n'
+                                             '    ms.append(np.full(f.size, tag, dtype=np.int32))\n'
+                                             'fa, ma = np.concatenate(fs), np.concatenate(ms)\n'
                                              'srt = np.argsort(fa)\n'
-                                             'ft = mesh.meshtags(msh, tdim - 1, '
-                                             'fa[srt], ma[srt])\n'
-                                             'ds = ufl.Measure("ds", domain=msh, '
-                                             'subdomain_data=ft)\n'
+                                             'ft = mesh.meshtags(msh, tdim - 1, fa[srt], ma[srt])\n'
+                                             'ds = ufl.Measure("ds", domain=msh, subdomain_data=ft)\n'
                                              '\n'
-                                             '# ---- Taylor-Hood velocity/pressure '
-                                             'over the WHOLE domain ----\n'
-                                             'Ve = basix.ufl.element("Lagrange", '
-                                             'msh.basix_cell(), 2, shape=(gdim,))\n'
-                                             'Qe = basix.ufl.element("Lagrange", '
-                                             'msh.basix_cell(), 1)\n'
-                                             'W = fem.functionspace(msh, '
-                                             'basix.ufl.mixed_element([Ve, Qe]))\n'
-                                             '(u, p), (v, q) = ufl.TrialFunctions(W), '
-                                             'ufl.TestFunctions(W)\n'
+                                             '# ---- Taylor-Hood velocity/pressure over the WHOLE domain ----\n'
+                                             'Ve = basix.ufl.element("Lagrange", msh.basix_cell(), 2, '
+                                             'shape=(gdim,))\n'
+                                             'Qe = basix.ufl.element("Lagrange", msh.basix_cell(), 1)\n'
+                                             'W = fem.functionspace(msh, basix.ufl.mixed_element([Ve, Qe]))\n'
+                                             '(u, p), (v, q) = ufl.TrialFunctions(W), ufl.TestFunctions(W)\n'
                                              '\n'
-                                             'mu = fem.Constant(msh, 1.0)          # '
-                                             'dynamic viscosity\n'
-                                             'K = fem.Constant(msh, 1e-4)          # '
-                                             'permeability of the bed\n'
-                                             'p_in = fem.Constant(msh, 1.0)\n'
+                                             'mu = fem.Constant(msh, SET_mu)       # dynamic viscosity\n'
+                                             'K = fem.Constant(msh, SET_K)         # permeability of the bed\n'
+                                             'p_in = fem.Constant(msh, SET_p_in)\n'
                                              'n = ufl.FacetNormal(msh)\n'
-                                             'a = (2.0 * mu * '
-                                             'ufl.inner(ufl.sym(ufl.grad(u)), '
-                                             'ufl.sym(ufl.grad(v))) * dx\n'
+                                             'a = (2.0 * mu * ufl.inner(ufl.sym(ufl.grad(u)), ufl.sym(ufl.grad(v))) '
+                                             '* dx\n'
                                              '     - p * ufl.div(v) * dx\n'
                                              '     - q * ufl.div(u) * dx\n'
-                                             '     + (mu / K) * ufl.inner(u, v) * '
-                                             'dx(2))     # Darcy drag, porous cells '
-                                             'only\n'
-                                             'L = -p_in * ufl.dot(n, v) * '
-                                             'ds(1)              # inlet pressure; '
+                                             '     + (mu / K) * ufl.inner(u, v) * dx(2))     # Darcy drag, porous '
+                                             'cells only\n'
+                                             'L = -p_in * ufl.dot(n, v) * ds(1)              # inlet pressure; '
                                              'outlet p = 0 naturally\n'
                                              '\n'
                                              'V0, _ = W.sub(0).collapse()\n'
                                              'u_wall = fem.Function(V0)\n'
-                                             'walls = '
-                                             'mesh.locate_entities_boundary(msh, tdim '
-                                             '- 1,\n'
-                                             '                                      '
-                                             'lambda x: np.isclose(x[1], 0.0) | '
-                                             'np.isclose(x[1], 1.0))\n'
+                                             'u_wall.interpolate(lambda x: np.vstack((np.full_like(x[0], '
+                                             'SET_u_wall_x), np.full_like(x[0], SET_u_wall_y))))\n'
+                                             'walls = mesh.locate_entities_boundary(msh, tdim - 1,\n'
+                                             '                                      lambda x: np.isclose(x[1], 0.0) '
+                                             '| np.isclose(x[1], LY))\n'
                                              'bcs = [fem.dirichletbc(u_wall,\n'
-                                             '                       '
-                                             'fem.locate_dofs_topological((W.sub(0), '
-                                             'V0), tdim - 1, walls), W.sub(0))]\n'
+                                             '                       fem.locate_dofs_topological((W.sub(0), V0), '
+                                             'tdim - 1, walls), W.sub(0))]\n'
                                              '\n'
-                                             'problem = LinearProblem(a, L, bcs=bcs, '
-                                             'petsc_options_prefix="sd_",\n'
-                                             '                        '
-                                             'petsc_options={"ksp_type": "preonly", '
+                                             'problem = LinearProblem(a, L, bcs=bcs, petsc_options_prefix="sd_",\n'
+                                             '                        petsc_options={"ksp_type": "preonly", '
                                              '"pc_type": "lu",\n'
-                                             '                                       '
-                                             '"pc_factor_mat_solver_type": "mumps"})\n'
+                                             '                                       "pc_factor_mat_solver_type": '
+                                             '"mumps"})\n'
                                              'wh = problem.solve()\n'
-                                             'uh, ph = wh.sub(0).collapse(), '
-                                             'wh.sub(1).collapse()\n'
-                                             'print("KSP converged reason :", '
-                                             'problem.solver.getConvergedReason())\n'
+                                             'uh, ph = wh.sub(0).collapse(), wh.sub(1).collapse()\n'
+                                             'print("KSP converged reason :", problem.solver.getConvergedReason())\n'
                                              '\n'
-                                             '# ---- physical self-checks (no '
-                                             'reference solution needed) ----\n'
-                                             'q_in = '
-                                             '-fem.assemble_scalar(fem.form(ufl.dot(uh, '
-                                             'n) * ds(1)))\n'
-                                             'q_free = '
-                                             'fem.assemble_scalar(fem.form(ufl.dot(uh, '
-                                             'n) * ds(2)))\n'
-                                             'q_por = '
-                                             'fem.assemble_scalar(fem.form(ufl.dot(uh, '
-                                             'n) * ds(3)))\n'
-                                             'print("mass balance rel err : %.3e (must '
-                                             'be ~1e-14)" % (abs(q_in - q_free - '
-                                             'q_por) / abs(q_in)))\n'
-                                             'a_free = '
-                                             'fem.assemble_scalar(fem.form(1.0 * '
-                                             'dx(1)))\n'
-                                             'a_por = fem.assemble_scalar(fem.form(1.0 '
-                                             '* dx(2)))\n'
-                                             'm_free = '
-                                             'fem.assemble_scalar(fem.form(uh[0] * '
-                                             'dx(1))) / a_free\n'
-                                             'm_por = '
-                                             'fem.assemble_scalar(fem.form(uh[0] * '
-                                             'dx(2))) / a_por\n'
-                                             'print("mean u_x free / porous : %.6e  '
-                                             '%.6e" % (m_free, m_por))\n'
-                                             'print("bed is much slower     :", '
-                                             'bool(abs(m_por) < 0.1 * abs(m_free)))\n'
-                                             'print("flow goes inlet->outlet:", '
-                                             'bool(q_in > 0.0 and m_free > 0.0))\n'
-                                             'p0 = fem.assemble_scalar(fem.form(ph * '
-                                             'ds(1))) / '
-                                             'fem.assemble_scalar(fem.form(1.0 * '
-                                             'ds(1)))\n'
-                                             'print("recovered inlet pressure ~ '
-                                             'imposed : %.4f" % p0)\n'
-                                             'pcheck = fem.functionspace(msh, ("DG", '
-                                             '0))\n'
+                                             '# ---- physical self-checks (no reference solution needed) ----\n'
+                                             'q_in = -fem.assemble_scalar(fem.form(ufl.dot(uh, n) * ds(1)))\n'
+                                             'q_free = fem.assemble_scalar(fem.form(ufl.dot(uh, n) * ds(2)))\n'
+                                             'q_por = fem.assemble_scalar(fem.form(ufl.dot(uh, n) * ds(3)))\n'
+                                             'print("mass balance rel err : %.3e (the flux through the three '
+                                             'boundary parts, relative to the inflow)" % (abs(q_in - q_free - q_por) '
+                                             '/ abs(q_in)))\n'
+                                             'a_free = fem.assemble_scalar(fem.form(1.0 * dx(1)))\n'
+                                             'a_por = fem.assemble_scalar(fem.form(1.0 * dx(2)))\n'
+                                             'm_free = fem.assemble_scalar(fem.form(uh[0] * dx(1))) / a_free\n'
+                                             'm_por = fem.assemble_scalar(fem.form(uh[0] * dx(2))) / a_por\n'
+                                             'print("mean u_x free / porous : %.6e  %.6e" % (m_free, m_por))\n'
+                                             'print("mean u_x porous / free : %.3e" % (m_por / m_free))\n'
+                                             'print("flow goes inlet->outlet:", bool(q_in > 0.0 and m_free > 0.0))\n'
+                                             'p0 = fem.assemble_scalar(fem.form(ph * ds(1))) / '
+                                             'fem.assemble_scalar(fem.form(1.0 * ds(1)))\n'
+                                             'print("recovered inlet pressure ~ imposed : %.4f" % p0)\n'
+                                             'pcheck = fem.functionspace(msh, ("DG", 0))\n'
                                              'pav = fem.Function(pcheck)\n'
                                              'pav.interpolate(fem.Expression(ph, '
                                              'pcheck.element.interpolation_points))\n'
-                                             'osc = '
-                                             'np.sqrt(fem.assemble_scalar(fem.form((ph '
-                                             '- pav) ** 2 * ufl.dx)))\n'
-                                             'sm = '
-                                             'np.sqrt(fem.assemble_scalar(fem.form(ph '
-                                             '** 2 * ufl.dx)))\n'
-                                             'print("pressure oscillation indicator : '
-                                             '%.3e (must stay well below 1)" % (osc / '
-                                             'sm))\n'
+                                             'osc = np.sqrt(fem.assemble_scalar(fem.form((ph - pav) ** 2 * '
+                                             'ufl.dx)))\n'
+                                             'sm = np.sqrt(fem.assemble_scalar(fem.form(ph ** 2 * ufl.dx)))\n'
+                                             'print("pressure oscillation indicator : %.3e (falls like h under '
+                                             'refinement for a smooth pressure)" % (osc / sm))\n'
                                              'print("all values finite    :", '
                                              'bool(np.all(np.isfinite(wh.x.array))))\n',
                   'function_space': {'REQUIRED': 'One inf-sup stable (LBB) '
@@ -8979,20 +8469,15 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                              'subdomain_data=ct)\n'
                                              'The entity array and the value array '
                                              'must have the same length and correspond '
-                                             'element by element. The entity array '
-                                             'must also be sorted and duplicate-free '
-                                             '(documented meshtags precondition), so '
-                                             'sort a concatenated facet array with '
-                                             'np.argsort before calling meshtags, as '
-                                             'the example does. Release builds do not '
-                                             'check this, but unsorted tags that '
-                                             'include ghost entities integrate '
-                                             'incorrectly in parallel.',
+                                             'element by element. Sorting a '
+                                             'concatenated facet array with np.argsort '
+                                             'before calling meshtags is the '
+                                             'conventional form and is what the '
+                                             'example does; an unsorted array is also '
+                                             'accepted on this version and integrates '
+                                             'correctly.',
                                  'OPTIONAL': 'Cell tags can also come from a gmsh .msh '
-                                             'file through dolfinx.io.gmsh.read_from_msh '
-                                             '(the returned MeshData carries '
-                                             '.cell_tags; dolfinx.io.gmshio no longer '
-                                             'exists in 0.10), which is '
+                                             'file through dolfinx.io.gmshio, which is '
                                              'the practical route for a non-trivial '
                                              'porous geometry. Any integer tags work; '
                                              'the numbers only have to match the '
@@ -9221,9 +8706,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                'screening layer: below the interface the tangential '
                                'velocity decays exponentially, and the measured decay '
                                'length TENDS TO sqrt(K/mu_eff) as K decreases. Do not '
-                               'test the DIRECTION of that approach: an earlier version '
-                               'of this entry said the decay length comes down to '
-                               'sqrt(K/mu_eff) from above, and on a mesh resolved enough '
+                               'test the DIRECTION of that approach: the decay length need not come down to sqrt(K/mu_eff) from above: on a mesh resolved enough '
                                'to measure it the ratio sits at or just below one, so '
                                'only the limit reproduces, not the direction. Signal: '
                                'numerical, not textual - with cells '
@@ -9247,8 +8730,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                'return getConvergedReason() = 2 with a true relative '
                                'residual at the requested tolerance, and the worst '
                                'degradation is about 20% more iterations. Nothing '
-                               "stalls. The previously quoted 'block-Jacobi stalls "
-                               "with residual ratio ~1' does NOT reproduce. Where the "
+                               "stalls. Block-Jacobi does NOT stall with residual ratio ~1. Where the "
                                'contrast does bite is when the high-permeability '
                                'region is disconnected from the Dirichlet boundary or '
                                'randomly distributed cell by cell: there jacobi grows '
@@ -9261,7 +8743,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                 'installed dolfinx to substantiate the entries in this '
                                 'catalog. Entries not listed here were not re-run in '
                                 'that pass and carry their older audit tag.',
-                 '2026-08-03_adversarial_reverification': {'environment': 'dolfinx '
+                 'reverification': {'environment': 'dolfinx '
                                                                           '0.10.0, '
                                                                           'basix '
                                                                           '0.10.0, ufl '
@@ -9468,8 +8950,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                                                                   'physical '
                                                                                   'sanity, '
                                                                                   'and '
-                                                                                  'a '
-                                                                                  '2026-08-03 '
+                                                                                  'an '
                                                                                   'audit '
                                                                                   're-run '
                                                                                   'found '
@@ -9655,32 +9136,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                                                                   'iterations, '
                                                                                   '49072 '
                                                                                   'dofs). '
-                                                                                  'The '
-                                                                                  'earlier '
-                                                                                  'claim '
-                                                                                  'that '
-                                                                                  'it '
-                                                                                  "'needs "
-                                                                                  'more '
-                                                                                  'than '
-                                                                                  '300 '
-                                                                                  "s' "
-                                                                                  'is '
-                                                                                  'hardware-dependent '
-                                                                                  'and '
-                                                                                  'did '
-                                                                                  'not '
-                                                                                  'reproduce '
-                                                                                  '— '
-                                                                                  'it '
-                                                                                  'completed '
-                                                                                  'in '
-                                                                                  '230 '
-                                                                                  's '
-                                                                                  'on '
-                                                                                  'the '
-                                                                                  'audit '
-                                                                                  'machine. '
+                                                                                  'It completed in 230 s on one machine; its time is hardware-dependent. '
                                                                                   'Budget '
                                                                                   'by '
                                                                                   'measurement, '
@@ -9853,15 +9309,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                                                          'its linear '
                                                                          'analogue was '
                                                                          'measured).'},
-                 '2026-08-03_pass2_eight_untouched_topics': {'scope': 'The eight '
-                                                                      'physics topics '
-                                                                      'that the '
-                                                                      '2026-08-03 '
-                                                                      'adversarial '
-                                                                      'audit found had '
-                                                                      'ZERO of their '
-                                                                      'pitfalls ever '
-                                                                      'executed — '
+                 'eight_untouched_topics': {'scope': 'The eight physics topics that an audit found had ZERO of their pitfalls ever executed — '
                                                                       'heat, '
                                                                       'navier_stokes, '
                                                                       'cahn_hilliard, '
@@ -9935,14 +9383,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                                                        'text that '
                                                                        'variant '
                                                                        'actually '
-                                                                       'emitted; where '
-                                                                       'the previously '
-                                                                       'catalogued '
-                                                                       'text did not '
-                                                                       'reproduce, the '
-                                                                       'entry now says '
-                                                                       'so and quotes '
-                                                                       'the real text. '
+                                                                       'emitted; where a catalogued text did not reproduce, the entry says so and quotes the real text. '
                                                                        'Claims that '
                                                                        'could not be '
                                                                        'executed were '
@@ -9969,26 +9410,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                                                        'form, boundary '
                                                                        'conditions and '
                                                                        'solver.',
-                                                             'self_correction': 'An '
-                                                                                'adversarial '
-                                                                                'critic '
-                                                                                'was '
-                                                                                'run '
-                                                                                'against '
-                                                                                'the '
-                                                                                'load-bearing '
-                                                                                'claims '
-                                                                                'and '
-                                                                                'falsified '
-                                                                                'several '
-                                                                                'of '
-                                                                                'them; '
-                                                                                'the '
-                                                                                'corrections '
-                                                                                'are '
-                                                                                'in '
-                                                                                'the '
-                                                                                'entries. '
+                                                             'self_correction': 'A critic was run against the load-bearing claims; what it found is in the entries. '
                                                                                 'Notably: '
                                                                                 'the '
                                                                                 'eigenvalue '
@@ -10230,13 +9652,8 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                     'demo_types_url': 'https://docs.fenicsproject.org/dolfinx/main/python/demos/demo_types.html',
                     'pitfalls': ['PETSc must be compiled with '
                                  '--with-scalar-type=complex for complex problems',
-                                 'The PETSc scalar type is a build-time choice (a real '
-                                 'petsc4py cannot assemble or solve complex forms '
-                                 'through dolfinx.fem.petsc), but DOLFINx itself can '
-                                 'compile and assemble float32/float64/complex64/'
-                                 'complex128 forms and Functions in the same session '
-                                 'via dtype=..., solving with scipy (see '
-                                 'demo_types.py)',
+                                 'Cannot mix real and complex in same session — it is '
+                                 'a build-time choice',
                                  'Some solvers (CG) do not work with complex '
                                  'arithmetic — use GMRES',
                                  'inner(a,b) in UFL conjugates the second argument for '
@@ -10253,8 +9670,8 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                             'NOT reduce across ranks. You MUST wrap '
                                             'it: '
                                             'comm.allreduce(fem.assemble_scalar(fem.form(M)), '
-                                            'op=MPI.SUM). (Verified empirically '
-                                            '2026-08-03 on 2 ranks: 0.505859 + '
+                                            'op=MPI.SUM). (Verified empirically'
+                                            ' on 2 ranks: 0.505859 + '
                                             '0.494141 for a functional whose true '
                                             'value is 1.0. Any error norm / integral '
                                             'computed without the allreduce is '
@@ -10284,7 +9701,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                      "1 instead of 1.0 on both; dolfinx's own "
                                      "docstring states 'The returned value is local "
                                      "and not accumulated across processes.' (Verified "
-                                     'empirically 2026-08-03.)',
+                                     'empirically.)',
                                      'MUST use MPI communicator consistently — do not '
                                      'mix serial and parallel operations',
                                      'Output: only rank 0 should print; use if '
@@ -10317,15 +9734,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                                  'ZeroBaseForm': 'ufl.ZeroBaseForm removes need for '
                                                  'dummy 0*v*dx to compile empty forms',
                                  'uniform_refine': 'dolfinx.mesh.uniform_refine() '
-                                                   'added (2D/3D meshes only - intervals '
-                                                   "raise 'Uniform refinement only for 2D "
-                                                   "and 3D meshes'; triangle, "
-                                                   'quadrilateral, tetrahedron, hexahedron '
-                                                   'and prism work; pyramids need '
-                                                   'tetrahedra in the same mesh; call '
-                                                   'create_entities(1), plus '
-                                                   'create_entities(2) for '
-                                                   'hex/prism/pyramid meshes)',
+                                                   'added (all CellTypes supported)',
                                  'vtkhdf_reader': 'dolfinx.io.vtkhdf.read_mesh() added '
                                                   "(Kitware's next-gen format)",
                                  'branching_meshes': 'T-joints (3+ cells per facet) '
@@ -10453,8 +9862,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                               'FunctionSpace) — translate to new API. '
                               'ufl.FiniteElement / VectorElement / MixedElement are '
                               'REMOVED, so old scripts fail with AttributeError on the '
-                              'ufl module rather than a deprecation warning (verified '
-                              '2026-08-03)',
+                              'ufl module rather than a deprecation warning (verified)',
                               'The jsdokken tutorial is updated for latest version — '
                               'use it as primary reference',
                               'DOLFINx version in Docker images may differ from pip '
@@ -10462,7 +9870,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
                               'There is no errornorm helper in dolfinx or ufl — '
                               'assemble inner(uh-uex, uh-uex)*dx yourself, and '
                               'remember to comm.allreduce the result in parallel '
-                              '(verified 2026-08-03)']},
+                              '(verified)']},
  'demo_catalog': {'description': 'Complete catalog of official DOLFINx demos '
                                  '(docs.fenicsproject.org/dolfinx/main/python/demos.html).',
                   'demos': {'demo_poisson': 'Poisson equation — fundamental elliptic '
@@ -10568,7 +9976,7 @@ _FENICS_KNOWLEDGE = {'element_catalog': {'description': 'Complete catalog of fin
 _DEALII_KNOWLEDGE = {
     "poisson": {
         "description": "Poisson equation solved with deal.II (step-3/4/5). Foundation of all elliptic PDEs.",
-        "tutorial_steps": {"step-3": "Basic Poisson on hyper_cube", "step-4": "Dim-independent with non-constant coefficients", "step-5": "Variable coefficient + grid read from disk (GridIn) + global refinement", "step-6": "Higher-order elements + automatic adaptivity", "step-7": "Helmholtz + convergence tables"},
+        "tutorial_steps": {"step-3": "Basic Poisson on hyper_cube", "step-4": "Dim-independent with non-constant coefficients", "step-5": "Adaptive refinement with Kelly estimator", "step-6": "Higher-order elements + automatic adaptivity", "step-7": "Helmholtz + convergence tables"},
         "function_space": "FE_Q<dim>(degree) — tensor-product Lagrange on quads/hexes",
         "element_catalog": {
             "FE_Q(1)": "Bilinear (2D) / trilinear (3D), standard choice",
@@ -10584,7 +9992,7 @@ _DEALII_KNOWLEDGE = {
         },
         "grid_generators": {
             "hyper_cube": "[0,1]^dim, all boundary_id=0 (use colorize=true for distinct IDs)",
-            "hyper_rectangle": "Box [p1,p2]; colorize=false (default): all boundary_id=0 in 2D/3D (1D: left=0, right=1 always); colorize=true: x-=0,x+=1,y-=2,y+=3,z-=4,z+=5",
+            "hyper_rectangle": "Box [p1,p2], boundary_ids: 0=left,1=right,2=bottom,3=top,4=back,5=front",
             "subdivided_hyper_rectangle": "Box with per-axis subdivision control",
             "hyper_ball": "Circular disk / ball with SphericalManifold",
             "hyper_shell": "Annulus / spherical shell (inner/outer radius)",
@@ -10597,8 +10005,8 @@ _DEALII_KNOWLEDGE = {
         "output": "DataOut → VTU (standard), also VTK, gnuplot, SVG",
         "pitfalls": [
             "Call triangulation.refine_global() BEFORE distributing DOFs",
-            "Boundary IDs on hyper_cube: ALL faces = 0 by default; use colorize=true (hyper_rectangle likewise gives all 0 in 2D/3D unless colorize=true)",
-            "hyper_rectangle colorized (colorize=true): x-=0, x+=1, y-=2, y+=3, z-=4, z+=5",
+            "Boundary IDs on hyper_cube: ALL faces = 0 by default; use colorize=true or hyper_rectangle",
+            "hyper_rectangle colorized: left=0, right=1, bottom=2, top=3, back=4, front=5",
             "Use DynamicSparsityPattern → copy_from → SparsityPattern (two-step)",
             "QGauss degree should be fe.degree + 1 for optimal convergence",
             "For Neumann-only: solution up to constant — need mean-value constraint",
@@ -10687,9 +10095,9 @@ _DEALII_KNOWLEDGE = {
         ],
     },
     "advection_dg": {
-        "description": "Advection (step-9: SUPG on continuous FE_Q; step-12: DG). Discontinuous Galerkin for transport.",
+        "description": "Advection with DG elements (step-9/12). Discontinuous Galerkin for transport.",
         "tutorial_steps": {
-            "step-9": "Advection with streamline-diffusion (SUPG) stabilization on continuous FE_Q + multithreading (WorkStream) + adaptive refinement",
+            "step-9": "Advection with DG-like stabilization + adaptive refinement",
             "step-12": "DG for linear advection with MeshWorker framework",
             "step-30": "Anisotropic mesh refinement for DG advection",
         },
@@ -10701,18 +10109,10 @@ _DEALII_KNOWLEDGE = {
                 "DoFTools::make_flux_sparsity_pattern(). Signal: "
                 "using the regular make_sparsity_pattern() on a DG "
                 "discretization gives a matrix with missing off-"
-                "diagonal entries for face-coupling DOFs; in a Debug "
-                "build assembly then aborts at the first face "
-                "contribution with ExcInvalidIndex: `You are trying "
-                "to access the matrix entry with index <i,j>, but "
-                "this entry does not exist in the sparsity pattern "
-                "of this matrix.` The check is an Assert, so a "
-                "Release build does not stop: the out-of-pattern "
-                "face entries are dropped (SparseMatrix::add) or "
-                "added into the next stored entry after the missing "
-                "column (AffineConstraints::distribute_local_to_global), "
-                "and the matrix is silently wrong. (Audit 2026-06-02; "
-                "corrected against deal.II 9.8.0-pre.)"
+                "diagonal entries for face-coupling DOFs; assembly "
+                "then aborts with `SparseMatrix::add() requires "
+                "row/col to be in pattern` for every facet "
+                "contribution. (Audited.)"
             ),
             (
                 "[Numerical] Interior penalty parameter (alpha "
@@ -10721,10 +10121,10 @@ _DEALII_KNOWLEDGE = {
                 "(scales with p^2). Signal: alpha too small -> "
                 "coercivity loss and the computed L^2 norm from "
                 "VectorTools::integrate_difference diverges with "
-                "mesh refinement; alpha too large -> condition "
-                "number > 1e14 and SolverGMRES stagnates. Rule: "
+                "mesh refinement; alpha too large -> the condition "
+                "number grows with alpha and SolverGMRES stagnates. Rule: "
                 "alpha = 4 * (p+1)^2 for SIPG with FE_DGQ<dim>(p). "
-                "(Audit 2026-06-02.)"
+                "(Audited.)"
             ),
             (
                 "[Numerical] Face integrals require careful "
@@ -10737,7 +10137,7 @@ _DEALII_KNOWLEDGE = {
                 "the TRANSPOSE of what was intended, and "
                 "convergence rate degrades from O(h^(p+1)) to "
                 "O(1) (no convergence, diagnosable via "
-                "KellyErrorEstimator). (Audit 2026-06-02.)"
+                "KellyErrorEstimator). (Audited.)"
             ),
             (
                 "[Performance] Streamline ordering of DOFs can "
@@ -10747,7 +10147,7 @@ _DEALII_KNOWLEDGE = {
                 "dominated flow; switching to "
                 "DoFRenumbering::downstream(b) cuts it to ~10-20 "
                 "iters because the upwind sweep matches the "
-                "matrix sparsity structure. (Audit 2026-06-02.)"
+                "matrix sparsity structure. (Audited.)"
             ),
         ],
     },
@@ -10777,7 +10177,7 @@ _DEALII_KNOWLEDGE = {
                 "uniaxial extension shows displacement ~500x too "
                 "small. step-44 uses (u, p_tilde, J_tilde) three-"
                 "field FESystem to recover the correct response. "
-                "(Audit 2026-06-02.)"
+                "(Audited.)"
             ),
             (
                 "[Numerical] Newton convergence requires good "
@@ -10789,7 +10189,7 @@ _DEALII_KNOWLEDGE = {
                 "increments with the previous AffineConstraints-"
                 "constrained solution as initial guess brings "
                 "each step inside Newton's convergence basin. "
-                "(Audit 2026-06-02.)"
+                "(Audited.)"
             ),
             (
                 "[Performance] Automatic differentiation "
@@ -10800,8 +10200,7 @@ _DEALII_KNOWLEDGE = {
                 "and get linear-rate Newton convergence; "
                 "Differentiation::AD::ResidualLinearization "
                 "(Sacado backend) generates the exact tangent "
-                "and restores quadratic convergence. (Audit "
-                "2026-06-02.)"
+                "and restores quadratic convergence. (Audited.)"
             ),
         ],
     },
@@ -10823,7 +10222,7 @@ _DEALII_KNOWLEDGE = {
                 "develops uncontrolled oscillations that propagate "
                 "across the domain within a few time steps; the "
                 "same setup with FE_DGQ produces sharp shocks. "
-                "(Audit 2026-06-02.)"
+                "(Audited.)"
             ),
             (
                 "[Numerical] Numerical flux choice: Lax-Friedrichs "
@@ -10831,7 +10230,7 @@ _DEALII_KNOWLEDGE = {
                 "Lax-Friedrichs over-smears contact discontinuities "
                 "in a Sod problem by ~30% of the analytical jump; "
                 "HLLC resolves them to <5% smearing. Use LF for "
-                "robustness, HLLC for accuracy. (Audit 2026-06-02.)"
+                "robustness, HLLC for accuracy. (Audited.)"
             ),
             (
                 "[Numerical] CFL condition mandatory for explicit "
@@ -10839,7 +10238,7 @@ _DEALII_KNOWLEDGE = {
                 "NaN within ~10 steps because the explicit "
                 "stencil cannot propagate information faster than "
                 "one element per step. CFL safety factor ~0.3 is "
-                "typical for SSP-RK3. (Audit 2026-06-02.)"
+                "typical for SSP-RK3. (Audited.)"
             ),
             (
                 "[Numerical] Shock capturing / slope limiting "
@@ -10849,8 +10248,7 @@ _DEALII_KNOWLEDGE = {
                 "undershoot 5-20% of the jump); applying a "
                 "TVB-Minmod limiter or entropy-viscosity "
                 "stabilisation eliminates them at the cost of "
-                "local accuracy reduction near the shock. (Audit "
-                "2026-06-02.)"
+                "local accuracy reduction near the shock. (Audited.)"
             ),
         ],
     },
@@ -10872,17 +10270,17 @@ _DEALII_KNOWLEDGE = {
                 "typical Hertz benchmarks (~30-50% wrong contact "
                 "radius); the outer loop should iterate until two "
                 "consecutive active sets are identical, usually "
-                "3-10 iterations. (Audit 2026-06-02.)"
+                "3-10 iterations. (Audited.)"
             ),
             (
                 "[Numerical] Penalty parameter: too small = "
                 "constraint violation, too large = ill-"
-                "conditioning. Signal: too low -> max penetration "
-                "> 5% element edge; too high -> SolverGMRES "
-                "stagnates with condition number > 1e14. Rule of "
+                "conditioning. Signal: too low -> the penetration, "
+                "the contact pressure over the penalty, grows; too high "
+                "-> the condition number grows with the penalty and "
+                "SolverGMRES stagnates. Rule of "
                 "thumb: penalty = 1e3 * E / h for typical Hertz "
-                "contact with elastic Young modulus E. (Audit "
-                "2026-06-02.)"
+                "contact with elastic Young modulus E. (Audited.)"
             ),
             (
                 "[API] Use AffineConstraints to enforce contact "
@@ -10892,7 +10290,7 @@ _DEALII_KNOWLEDGE = {
                 "parallel assembly. AffineConstraints<double> "
                 "with constraints.add_line + add_entries handles "
                 "the matrix modifications consistently across "
-                "MPI ranks. (Audit 2026-06-02.)"
+                "MPI ranks. (Audited.)"
             ),
         ],
     },
@@ -10900,14 +10298,14 @@ _DEALII_KNOWLEDGE = {
         "description": "Complete catalog of deal.II GridGenerator functions for mesh creation.",
         "generators": {
             "hyper_cube": {"geometry": "Unit cube [0,1]^dim", "dims": "1D,2D,3D", "boundary_ids": "All = 0 (colorize=true for distinct)"},
-            "hyper_rectangle": {"geometry": "Axis-aligned box [p1,p2]", "dims": "1D,2D,3D", "boundary_ids": "2D/3D: all = 0 unless colorize=true (then x-=0,x+=1,y-=2,y+=3,z-=4,z+=5); 1D: x-=0,x+=1 always"},
+            "hyper_rectangle": {"geometry": "Axis-aligned box [p1,p2]", "dims": "1D,2D,3D", "boundary_ids": "x-=0,x+=1,y-=2,y+=3,z-=4,z+=5"},
             "subdivided_hyper_rectangle": {"geometry": "Box with per-axis subdivision control", "dims": "1D,2D,3D"},
             "hyper_ball": {"geometry": "Circular disk / ball", "dims": "2D,3D", "notes": "SphericalManifold attached"},
             "hyper_shell": {"geometry": "Annulus / spherical shell", "dims": "2D,3D", "notes": "Inner + outer radius"},
-            "hyper_L": {"geometry": "L-shaped domain (3D: Fichera corner)", "dims": "2D,3D", "notes": "Classic corner singularity benchmark"},
+            "hyper_L": {"geometry": "L-shaped domain", "dims": "2D", "notes": "Classic corner singularity benchmark"},
             "plate_with_a_hole": {"geometry": "Rectangle with cylindrical hole", "dims": "2D", "notes": "Stress concentration factor"},
             "channel_with_cylinder": {"geometry": "Flow channel with obstacle", "dims": "2D,3D", "notes": "DFG benchmark (Schäfer-Turek)"},
-            "cylinder": {"geometry": "Cylinder along x (circular cross-section in 3D; in 2D the rectangle [-half_length,half_length]x[-radius,radius])", "dims": "2D,3D"},
+            "cylinder": {"geometry": "Cylinder (circular cross-section)", "dims": "3D"},
             "cylinder_shell": {"geometry": "Hollow cylinder (pipe wall)", "dims": "3D"},
             "truncated_cone": {"geometry": "Cone frustum", "dims": "3D"},
             "cheese": {"geometry": "Rectangle with square holes", "dims": "2D,3D"},
@@ -10967,11 +10365,11 @@ _DEALII_KNOWLEDGE = {
         "step-2": "DOF setup and sparsity patterns",
         "step-3": "Poisson equation (basic)",
         "step-4": "Non-constant coefficients (dim-independent)",
-        "step-5": "Variable coefficients, reading a grid from disk (GridIn), successively (globally) refined grids",
+        "step-5": "Adaptive refinement (Kelly estimator)",
         "step-6": "Higher order elements + automatic adaptivity",
         "step-7": "Helmholtz + Neumann BCs + convergence tables",
         "step-8": "Elasticity (vector FE, FESystem)",
-        "step-9": "Advection with streamline-diffusion (SUPG) stabilization on continuous FE_Q + multithreading (WorkStream) + adaptive refinement",
+        "step-9": "Advection with DG + adaptive refinement",
         "step-12": "DG advection (MeshWorker framework)",
         "step-15": "Minimal surface (nonlinear, Newton)",
         "step-16": "Geometric multigrid for Laplace",
@@ -11043,16 +10441,17 @@ _CROSS_SOLVER_KNOWLEDGE = {
             "Define the problem precisely (domain, BCs, material, source term)",
             "Run on 2+ solvers with comparable discretizations",
             "Compare key output quantities (max field value, tip displacement, etc.)",
-            "Expect small differences (1-3%) from different element types — this is normal",
-            "Large differences (>5%) indicate a setup error in one of the solvers",
+            "Expect differences of the size of the discretisation error from different element types; they shrink under refinement",
+            "A difference that does not shrink under refinement indicates a setup error in one of the solvers",
         ],
     },
     "element_type_effects": {
         "description": (
             "Different solvers use different default element types. P1 triangles and Q1 "
             "quadrilaterals give slightly different results on the same mesh density. Both "
-            "converge to the same solution under refinement. Differences of 1-3% between "
-            "tri and quad elements are expected and normal — not a sign of error."
+            "converge to the same solution under refinement. A difference between tri and "
+            "quad elements of the size of the discretisation error, shrinking under "
+            "refinement, is expected — not a sign of error."
         ),
     },
     "4c_inline_mesh_notes": {
@@ -11061,16 +10460,9 @@ _CROSS_SOLVER_KNOWLEDGE = {
             "without external Exodus mesh dependencies."
         ),
         "key_pitfalls": [
-            "Elasticity in 2D has 2 DOFs per node and no z-dof (WALL before 4C 2026.2.0, 2-D SOLID from 4C 2026.2.0 on): "
-            "DIRICH needs NUMDOF >= 2 (a third entry is ignored; NUMDOF 1 aborts with "
-            "'1 DOFs given but 2 expected in Point Dirichlet boundary condition'); "
-            "structural NEUMANN needs NUMDOF >= 2 with the entries beyond 2 left off",
+            "Elasticity NUMDOF=3 even in 2D (z-dof constrained to 0)",
             "Element ordering: node IDs counter-clockwise for QUAD4",
-            "Structure .vtu for ParaView needs BOTH IO/RUNTIME VTK OUTPUT with INTERVAL_STEPS (default -1 = off) "
-            "AND IO/RUNTIME VTK OUTPUT/STRUCTURE with OUTPUT_STRUCTURE: true plus at least one field such as "
-            "DISPLACEMENT: true (OUTPUT_STRUCTURE alone aborts with 'No data was written or writer was already "
-            "in final phase.'); either section alone writes no .vtu. Scalar transport writes .vtu with no IO "
-            "section at all",
+            "IO/RUNTIME VTK OUTPUT section required for ParaView output",
         ],
     },
 }

@@ -167,7 +167,7 @@ class ParticleDEMGenerator(BaseGenerator):
                     "stiffness to a Young's modulus unless you set "
                     "YOUNG_MODULUS yourself for the laws that read it "
                     "(rolling-viscous and adhesion). (Verified by "
-                    "execution 2026-08-07.)"
+                    "execution.)"
                 ),
                 (
                     "[Input] MAX_RADIUS has no usable default and is "
@@ -183,7 +183,7 @@ class ParticleDEMGenerator(BaseGenerator):
                     "bounds are checked for every INITIAL_RADIUS option, "
                     "not only the distributions, so every DEM deck needs "
                     "MAX_RADIUS whatever else it does. (Verified by "
-                    "execution 2026-08-07.)"
+                    "execution.)"
                 ),
                 (
                     "[Input] The normal contact stiffness is an "
@@ -203,7 +203,7 @@ class ParticleDEMGenerator(BaseGenerator):
                     "4C_particle_interaction_dem_contact_normal.cpp. "
                     "Because the message is identical in all three cases "
                     "it does not tell you which half you got wrong; check "
-                    "the pair. (Verified by execution 2026-08-07.)"
+                    "the pair. (Verified by execution.)"
                 ),
                 (
                     "[Numerical] The DEM critical time step IS computed, "
@@ -223,8 +223,7 @@ class ParticleDEMGenerator(BaseGenerator):
                     "step' and halve TIMESTEP until it stops appearing. "
                     "Note the printed limit already carries 4C's own "
                     "safety factor and is smaller when a tangential "
-                    "contact law is active. (Verified by execution "
-                    "2026-08-07.)"
+                    "contact law is active. (Verified by execution.)"
                 ),
                 (
                     "[Numerical] INITIAL_RADIUS: RadiusFromParticleInput "
@@ -245,8 +244,7 @@ class ParticleDEMGenerator(BaseGenerator):
                     "write RAD on every particle line or leave "
                     "INITIAL_RADIUS at its RadiusFromParticleMaterial "
                     "default, and set MIN_RADIUS above zero so the bounds "
-                    "check can catch the case. (Verified by execution "
-                    "2026-08-07.)"
+                    "check can catch the case. (Verified by execution.)"
                 ),
                 (
                     "[Numerical] The random radius options do not sample "
@@ -267,7 +265,7 @@ class ParticleDEMGenerator(BaseGenerator):
                     "half-width, or widen the bounds, and check how many "
                     "radii land on a bound. Set RANDSEED in PROBLEM TYPE "
                     "or the draw changes run to run. (Verified by "
-                    "execution 2026-08-07.)"
+                    "execution.)"
                 ),
                 (
                     "[Input] The tangential law is only implemented on "
@@ -282,8 +280,7 @@ class ParticleDEMGenerator(BaseGenerator):
                     "4C_particle_interaction_dem_contact.cpp, at setup. "
                     "Rolling laws have no such restriction. If you need "
                     "friction, stay on NormalLinearSpring or "
-                    "NormalLinearSpringDamp. (Verified by execution "
-                    "2026-08-07.)"
+                    "NormalLinearSpringDamp. (Verified by execution.)"
                 ),
                 (
                     "[Input] A friction coefficient of zero is rejected, "
@@ -304,8 +301,7 @@ class ParticleDEMGenerator(BaseGenerator):
                     "POISSON_RATIO is validated by the same two handlers "
                     "and by adhesion, never by a normal contact law: "
                     "'invalid input parameter POISSON_RATIO (expected in "
-                    "range ]-1.0; 0.5])!'. (Verified by execution "
-                    "2026-08-07.)"
+                    "range ]-1.0; 0.5])!'. (Verified by execution.)"
                 ),
                 (
                     "[Input] Particle-to-wall friction and adhesion come "
@@ -326,7 +322,7 @@ class ParticleDEMGenerator(BaseGenerator):
                     "and is what 4C's own coupled decks use, but only "
                     "while no tangential, rolling or adhesion law is "
                     "active; with adhesion on the cast is unconditional. "
-                    "(Verified by execution 2026-08-07.)"
+                    "(Verified by execution.)"
                 ),
                 (
                     "[Input] The adhesion block is a cluster of "
@@ -346,7 +342,7 @@ class ParticleDEMGenerator(BaseGenerator):
                     "adhesion maximum contact pressure!', i.e. a positive "
                     "value is the error. ADHESION_DISTANCE: 0.0 is "
                     "accepted, is not a no-op, and changes the answer "
-                    "silently. (Verified by execution 2026-08-07.)"
+                    "silently. (Verified by execution.)"
                 ),
                 (
                     "[Numerical] Contact parameters that belong to a law "
@@ -363,8 +359,7 @@ class ParticleDEMGenerator(BaseGenerator):
                     "BACKGROUNDPRESSURE is inert on the SPH side without "
                     "a transport velocity. Verify a parameter matters by "
                     "diffing the verdict lines of two runs, not by "
-                    "reading the input back. (Verified by execution "
-                    "2026-08-07.)"
+                    "reading the input back. (Verified by execution.)"
                 ),
             ],
 
@@ -511,180 +506,3 @@ class ParticleDEMGenerator(BaseGenerator):
 
     # ── Validation ────────────────────────────────────────────────────
 
-    def validate_parameters(self, params: dict[str, Any]) -> list[str]:
-        """Physics-aware validation of DEM parameters.
-
-        Expected keys in *params* (all optional):
-            max_radius, min_radius, max_velocity, normal_stiff,
-            rel_penetration, normal_contact_law, tangential_contact_law,
-            rolling_contact_law, adhesion_law, frict_coeff_tang,
-            frict_coeff_roll, poisson_ratio, coeff_restitution,
-            normal_damp, adhesion_distance, adhesion_surface_energy,
-            adhesion_hamaker, adhesion_max_contact_pressure,
-            initial_radius, radiusdistribution_sigma,
-            bin_size_lower_bound, density, dt
-        """
-        warnings: list[str] = []
-
-        def _set(key: str) -> bool:
-            v = params.get(key)
-            return v is not None and v > 0.0
-
-        max_radius = params.get("max_radius")
-        min_radius = params.get("min_radius")
-
-        if max_radius is None or max_radius <= 0.0:
-            warnings.append(
-                "ERROR: MAX_RADIUS must be > 0 (its default 0.0 aborts with "
-                "'non-positive maximum allowed particle radius!')."
-            )
-        if (min_radius is not None and max_radius is not None
-                and min_radius > max_radius):
-            warnings.append(
-                "ERROR: MIN_RADIUS > MAX_RADIUS aborts with 'minimum allowed "
-                "particle radius larger than maximum allowed particle radius!'."
-            )
-
-        # The stiffness exclusive-or.
-        stiff = _set("normal_stiff")
-        relpen = _set("rel_penetration")
-        vmax = _set("max_velocity")
-        if stiff and relpen:
-            warnings.append(
-                "ERROR: NORMAL_STIFF and REL_PENETRATION are mutually "
-                "exclusive; set exactly one."
-            )
-        elif not stiff and not relpen:
-            warnings.append(
-                "ERROR: set either NORMAL_STIFF, or REL_PENETRATION together "
-                "with MAX_VELOCITY. Neither is not allowed."
-            )
-        elif relpen and not vmax:
-            warnings.append(
-                "ERROR: REL_PENETRATION needs MAX_VELOCITY > 0 to derive the "
-                "normal stiffness."
-            )
-
-        normal = (params.get("normal_contact_law") or "")
-        tangential = (params.get("tangential_contact_law") or "")
-        rolling = (params.get("rolling_contact_law") or "")
-        adhesion = (params.get("adhesion_law") or "")
-
-        linear_normal = normal in ("", "NormalLinearSpring",
-                                   "NormalLinearSpringDamp")
-        if tangential and tangential != "NoTangentialContact":
-            if not linear_normal:
-                warnings.append(
-                    f"ERROR: TANGENTIALCONTACTLAW {tangential!r} needs a "
-                    f"linear normal law; {normal!r} aborts with 'tangential "
-                    f"contact law only valid with linear normal contact law!'."
-                )
-            if not _set("frict_coeff_tang"):
-                warnings.append(
-                    "ERROR: FRICT_COEFF_TANG must be > 0 when a tangential "
-                    "law is on. Zero is rejected — remove the law instead."
-                )
-        if rolling and rolling != "NoRollingContact":
-            if not _set("frict_coeff_roll"):
-                warnings.append(
-                    "ERROR: FRICT_COEFF_ROLL must be > 0 when a rolling law "
-                    "is on. Zero is rejected — remove the law instead."
-                )
-            if rolling == "RollingViscous" and not _set("max_velocity"):
-                warnings.append(
-                    "ERROR: RollingViscous needs MAX_VELOCITY > 0."
-                )
-
-        nu = params.get("poisson_ratio")
-        needs_nu = ((tangential and tangential != "NoTangentialContact")
-                    or (rolling and rolling != "NoRollingContact")
-                    or (adhesion and adhesion != "NoAdhesion"))
-        if needs_nu and (nu is None or nu <= -1.0 or nu > 0.5):
-            warnings.append(
-                "ERROR: POISSON_RATIO must lie in ]-1.0, 0.5] for tangential, "
-                "rolling and adhesion laws (default -1.0 fails)."
-            )
-
-        if normal == "NormalLinearSpringDamp" and not _set("coeff_restitution"):
-            warnings.append(
-                "ERROR: NormalLinearSpringDamp requires COEFF_RESTITUTION > 0."
-            )
-        if normal in ("NormalLeeHerrmann", "NormalKuwabaraKono", "NormalTsuji"):
-            if not _set("normal_damp"):
-                warnings.append(
-                    f"ERROR: {normal} requires NORMAL_DAMP > 0."
-                )
-        if (normal == "NormalLinearSpring"
-                and params.get("coeff_restitution") is not None):
-            warnings.append(
-                "WARNING: COEFF_RESTITUTION is inert on NormalLinearSpring — "
-                "the law has no damping term. The run is bit-identical "
-                "without it, and 4C emits no unused-parameter warning."
-            )
-
-        if adhesion and adhesion != "NoAdhesion":
-            if not _set("adhesion_surface_energy"):
-                warnings.append(
-                    "ERROR: ADHESION_SURFACE_ENERGY must be > 0 once "
-                    "ADHESIONLAW is on."
-                )
-            ad = params.get("adhesion_distance")
-            if ad is None or ad < 0.0:
-                warnings.append(
-                    "ERROR: ADHESION_DISTANCE must be >= 0 (its default -1.0 "
-                    "aborts with 'negative adhesion distance!')."
-                )
-            if adhesion == "AdhesionVdWDMT" and not _set("adhesion_hamaker"):
-                warnings.append(
-                    "ERROR: AdhesionVdWDMT requires ADHESION_HAMAKER > 0 "
-                    "(default -1.0 aborts with 'negative hamaker constant!')."
-                )
-            p = params.get("adhesion_max_contact_pressure")
-            if p is not None and p > 0.0:
-                warnings.append(
-                    "ERROR: ADHESION_MAX_CONTACT_PRESSURE must be negative "
-                    "or zero; a positive value aborts with 'positive adhesion "
-                    "maximum contact pressure!'."
-                )
-
-        init_radius = params.get("initial_radius") or ""
-        if init_radius in ("NormalRadiusDistribution",
-                           "LogNormalRadiusDistribution"):
-            if not _set("radiusdistribution_sigma"):
-                warnings.append(
-                    "ERROR: RADIUSDISTRIBUTION_SIGMA must be set and positive "
-                    "for a radius distribution."
-                )
-            if min_radius is None or min_radius <= 0.0:
-                warnings.append(
-                    "WARNING: with MIN_RADIUS at 0.0 a random draw can be "
-                    "clamped to a zero radius, which gives zero mass and a "
-                    "silent divide-by-zero (SIGFPE) rather than an error."
-                )
-            else:
-                warnings.append(
-                    "WARNING: random radii are CLAMPED into [MIN_RADIUS, "
-                    "MAX_RADIUS], not redrawn, so the tails pile up exactly "
-                    "on the bounds. Check how many radii equal a bound."
-                )
-        if init_radius == "RadiusFromParticleInput":
-            warnings.append(
-                "WARNING: RadiusFromParticleInput needs a RAD token on EVERY "
-                "PARTICLES line. A missing one leaves radius 0, passes the "
-                "bounds check when MIN_RADIUS is 0, and crashes with a raw "
-                "SIGFPE (exit 136) and no 4C message."
-            )
-
-        bin_size = params.get("bin_size_lower_bound")
-        if bin_size is not None and max_radius is not None and max_radius > 0:
-            needed = 2.0 * max_radius + (params.get("adhesion_distance") or 0.0)
-            if bin_size < needed:
-                warnings.append(
-                    f"ERROR: BIN_SIZE_LOWER_BOUND = {bin_size} is below the "
-                    f"DEM interaction distance {needed} (2*MAX_RADIUS plus "
-                    f"ADHESION_DISTANCE). 4C aborts with 'the particle "
-                    f"interaction distance is larger than the minimal bin "
-                    f"size'."
-                )
-
-        return warnings

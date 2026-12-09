@@ -1,6 +1,8 @@
+# Settings kept as written (not problem values; each decides how 4C solves, never the problem): DYNAMICTYPE Statics with TOLDISP, MAXITER, MINITER and DIVERCONT continue (the Newton stop, its caps and what a non-converged step does); PREDICT ConstVel (the Newton predictor); STRATEGY Ehl, FRLESS_FIRST, SEMI_SMOOTH_CN and SEMI_SMOOTH_CT (the contact method and its semi-smooth Newton constants); SEARCH_PARAM, INTTYPE Elements_BS, NUMGP_PER_DIM and TRIANGULATION (the mortar search and integration); CALCERRORNO, ABSTOLRES and CONVTOL (the lubrication solve's stops); RESTARTEVERYTIME, ITEMAX, CONVTOL, TOLINC, NORMCOMBI_RESFINC and ITERNORM (the coupled Newton); SOLVER 1 UMFPACK (a direct solve).
+# Structure, not problem values: a Dirichlet VAL on a component with FUNCT k scales FUNCTk, the time profile; the DESIGN SURF DIRICH entry E 4 has ONOFF 0: it prescribes nothing.
 TITLE:
-  - "Elastohydrodynamic lubrication (EHL): a soft hyperelastic curved pad is"
-  - "pressed onto a rigid plate that slides underneath it. A 2-D Reynolds"
+  - "Elastohydrodynamic lubrication (EHL): a hyperelastic curved pad is"
+  - "pressed onto a plate that slides underneath it. A 2-D Reynolds"
   - "lubrication film (LUBRICATION QUAD4 elements) lives on the contact"
   - "surface and is coupled monolithically to the 3-D solid mechanics through"
   - "a mortar EHL interface, so film pressure and gap solve together."
@@ -14,11 +16,11 @@ IO:
   STRUCT_DISP: false
 STRUCTURAL DYNAMIC:
   DYNAMICTYPE: "Statics"
-  NUMSTEP: 5000000
-  MAXTIME: 1000
+  NUMSTEP: <structure_number_of_steps>
+  MAXTIME: <structure_end_time>
   DAMPING: "Rayleigh"
-  M_DAMP: 1e-05
-  K_DAMP: 1e-05
+  M_DAMP: <rayleigh_mass_coefficient>
+  K_DAMP: <rayleigh_stiffness_coefficient>
   TOLDISP: 1e-08
   MAXITER: 100
   MINITER: 2
@@ -33,8 +35,8 @@ CONTACT DYNAMIC:
   SEMI_SMOOTH_CN: 10
   SEMI_SMOOTH_CT: 10
   REGULARIZED_NORMAL_CONTACT: true
-  REGULARIZATION_THICKNESS: 0.0025
-  REGULARIZATION_STIFFNESS: 0.1
+  REGULARIZATION_THICKNESS: <contact_regularization_thickness>
+  REGULARIZATION_STIFFNESS: <contact_regularization_stiffness>
 MORTAR COUPLING:
   SEARCH_PARAM: 10000
   INTTYPE: "Elements_BS"
@@ -43,21 +45,21 @@ MORTAR COUPLING:
 MORTAR COUPLING/PARALLEL REDISTRIBUTION:
   PARALLEL_REDIST: "None"
 LUBRICATION DYNAMIC:
-  MAXTIME: 100
-  NUMSTEP: 3000
-  TIMESTEP: 0.001
+  MAXTIME: <lubrication_end_time>
+  NUMSTEP: <lubrication_number_of_steps>
+  TIMESTEP: <lubrication_timestep>
   CALCERRORNO: 2
   LINEAR_SOLVER: 1
   ABSTOLRES: 1e-08
   CONVTOL: 1e-06
-  PENALTY_CAVITATION: 1e+08
-  GAP_OFFSET: 0.0025
+  PENALTY_CAVITATION: <cavitation_penalty>
+  GAP_OFFSET: <gap_offset>
   ADD_SQUEEZE_TERM: true
 ELASTO HYDRO DYNAMIC:
   RESTARTEVERYTIME: 1
-  NUMSTEP: 20
-  MAXTIME: 10
-  TIMESTEP: 0.5
+  NUMSTEP: <number_of_steps>
+  MAXTIME: <end_time>
+  TIMESTEP: <timestep>
   ITEMAX: 200
   UNPROJ_ZERO_DBC: true
   DRY_CONTACT_MODEL: true
@@ -74,57 +76,57 @@ MATERIALS:
     MAT_ElastHyper:
       NUMMAT: 1
       MATIDS: [10]
-      DENS: 1
+      DENS: <pad_dens>
   - MAT: 10
     ELAST_CoupNeoHooke:
-      YOUNG: 0.01
+      YOUNG: <pad_young>
   - MAT: 2
     MAT_ElastHyper:
       NUMMAT: 1
       MATIDS: [20]
-      DENS: 1
+      DENS: <plate_dens>
   - MAT: 20
     ELAST_CoupNeoHooke:
-      YOUNG: 0.01
+      YOUNG: <plate_young>
   - MAT: 3
     MAT_lubrication:
       LUBRICATIONLAWID: 30
-      DENSITY: 1
+      DENSITY: <lubricant_density>
   - MAT: 30
     MAT_lubrication_law_constant:
-      VISCOSITY: 4e-08
-# FUNCT1 drives the sliding velocity of the rigid plate, FUNCT2 the normal
-# squeeze motion of the pad. Edit these to change the loading history.
+      VISCOSITY: <lubricant_viscosity>
+# FUNCT1 drives the sliding velocity of the plate, FUNCT2 the normal
+# squeeze motion of the pad: the loading history.
 FUNCT1:
   - COMPONENT: 0
     SYMBOLIC_FUNCTION_OF_SPACE_TIME: "a"
   - VARIABLE: 0
     NAME: "a"
     TYPE: "multifunction"
-    NUMPOINTS: 4
-    TIMES: [0, 1, 5, 100000]
-    DESCRIPTION: ["0", "0", "0.005*(t-5)*(t-5)"]
+    NUMPOINTS: <funct1_number_of_points>
+    TIMES: <funct1_times>
+    DESCRIPTION: <funct1_pieces>
 FUNCT2:
   - COMPONENT: 0
     SYMBOLIC_FUNCTION_OF_SPACE_TIME: "b"
   - VARIABLE: 0
     NAME: "b"
     TYPE: "multifunction"
-    NUMPOINTS: 4
-    TIMES: [0, 1, 5, 100000]
-    DESCRIPTION: ["0.05*t", "0.05*1", "0.05*1"]
-# Zero film pressure at the two open ends of the lubrication film.
+    NUMPOINTS: <funct2_number_of_points>
+    TIMES: <funct2_times>
+    DESCRIPTION: <funct2_pieces>
+# The film pressure at the two open ends of the lubrication film.
 DESIGN LINE DIRICH CONDITIONS:
   - E: 1
     NUMDOF: 1
     ONOFF: [1]
-    VAL: [0]
+    VAL: [<film_end_pressure>]
     FUNCT: [0]
 DESIGN SURF DIRICH CONDITIONS:
   - E: 1
     NUMDOF: 3
     ONOFF: [1, 1, 1]
-    VAL: [0, -1, 0]
+    VAL: [<pad_top_displacement_x>, <pad_top_displacement_y>, <pad_top_displacement_z>]
     FUNCT: [0, 2, 0]
   - E: 4
     NUMDOF: 1
@@ -135,7 +137,7 @@ DESIGN VOL DIRICH CONDITIONS:
   - E: 1
     NUMDOF: 3
     ONOFF: [1, 1, 1]
-    VAL: [1, 0, 0]
+    VAL: [<plate_displacement_x>, <plate_displacement_y>, <plate_displacement_z>]
     FUNCT: [1, 0, 0]
 # The EHL mortar interface: slave = pad underside, master = rigid plate top.
 DESIGN SURF EHL MORTAR COUPLING CONDITIONS 3D:
@@ -143,191 +145,28 @@ DESIGN SURF EHL MORTAR COUPLING CONDITIONS 3D:
     InterfaceID: 1
     Side: "Slave"
     Initialization: "Inactive"
-    FrCoeffOrBound: 0.3
+    FrCoeffOrBound: <friction_coefficient>
   - E: 3
     InterfaceID: 1
     Side: "Master"
     Initialization: "Inactive"
-    FrCoeffOrBound: 0.3
+    FrCoeffOrBound: <friction_coefficient>
 
 DLINE-NODE TOPOLOGY:
-  - "NODE 63 DLINE 1"
-  - "NODE 64 DLINE 1"
-  - "NODE 79 DLINE 1"
-  - "NODE 80 DLINE 1"
+  # one line per node of each set, "NODE i DLINE k"
+  <dline_topology>
 DSURF-NODE TOPOLOGY:
-  - "NODE 1 DSURFACE 1"
-  - "NODE 2 DSURFACE 1"
-  - "NODE 3 DSURFACE 1"
-  - "NODE 4 DSURFACE 1"
-  - "NODE 5 DSURFACE 1"
-  - "NODE 6 DSURFACE 1"
-  - "NODE 7 DSURFACE 1"
-  - "NODE 8 DSURFACE 1"
-  - "NODE 9 DSURFACE 1"
-  - "NODE 10 DSURFACE 1"
-  - "NODE 11 DSURFACE 1"
-  - "NODE 12 DSURFACE 1"
-  - "NODE 13 DSURFACE 1"
-  - "NODE 14 DSURFACE 1"
-  - "NODE 15 DSURFACE 1"
-  - "NODE 16 DSURFACE 1"
-  - "NODE 17 DSURFACE 1"
-  - "NODE 18 DSURFACE 1"
-  - "NODE 37 DSURFACE 2"
-  - "NODE 38 DSURFACE 2"
-  - "NODE 39 DSURFACE 2"
-  - "NODE 40 DSURFACE 2"
-  - "NODE 41 DSURFACE 2"
-  - "NODE 42 DSURFACE 2"
-  - "NODE 43 DSURFACE 2"
-  - "NODE 44 DSURFACE 2"
-  - "NODE 45 DSURFACE 2"
-  - "NODE 46 DSURFACE 2"
-  - "NODE 47 DSURFACE 2"
-  - "NODE 48 DSURFACE 2"
-  - "NODE 49 DSURFACE 2"
-  - "NODE 50 DSURFACE 2"
-  - "NODE 51 DSURFACE 2"
-  - "NODE 52 DSURFACE 2"
-  - "NODE 53 DSURFACE 2"
-  - "NODE 54 DSURFACE 2"
-  - "NODE 57 DSURFACE 3"
-  - "NODE 58 DSURFACE 3"
-  - "NODE 61 DSURFACE 3"
-  - "NODE 62 DSURFACE 3"
-  - "NODE 63 DSURFACE 4"
-  - "NODE 64 DSURFACE 4"
-  - "NODE 65 DSURFACE 4"
-  - "NODE 66 DSURFACE 4"
-  - "NODE 67 DSURFACE 4"
-  - "NODE 68 DSURFACE 4"
-  - "NODE 69 DSURFACE 4"
-  - "NODE 70 DSURFACE 4"
-  - "NODE 71 DSURFACE 4"
-  - "NODE 72 DSURFACE 4"
-  - "NODE 73 DSURFACE 4"
-  - "NODE 74 DSURFACE 4"
-  - "NODE 75 DSURFACE 4"
-  - "NODE 76 DSURFACE 4"
-  - "NODE 77 DSURFACE 4"
-  - "NODE 78 DSURFACE 4"
-  - "NODE 79 DSURFACE 4"
-  - "NODE 80 DSURFACE 4"
+  # one line per node of each set, "NODE i DSURFACE k"
+  <dsurf_topology>
 DVOL-NODE TOPOLOGY:
-  - "NODE 55 DVOL 1"
-  - "NODE 56 DVOL 1"
-  - "NODE 57 DVOL 1"
-  - "NODE 58 DVOL 1"
-  - "NODE 59 DVOL 1"
-  - "NODE 60 DVOL 1"
-  - "NODE 61 DVOL 1"
-  - "NODE 62 DVOL 1"
+  # one line per node of each set, "NODE i DVOL k"
+  <dvol_topology>
 NODE COORDS:
-  - "NODE 1 COORD -0.5 0.5 0.5"
-  - "NODE 2 COORD -0.5 0.5 -0.5"
-  - "NODE 3 COORD -0.375 0.5 0.5"
-  - "NODE 4 COORD -0.375 0.5 -0.5"
-  - "NODE 5 COORD -0.25 0.5 0.5"
-  - "NODE 6 COORD -0.25 0.5 -0.5"
-  - "NODE 7 COORD -0.125 0.5 0.5"
-  - "NODE 8 COORD -0.125 0.5 -0.5"
-  - "NODE 9 COORD 0 0.5 0.5"
-  - "NODE 10 COORD 0 0.5 -0.5"
-  - "NODE 11 COORD 0.125 0.5 0.5"
-  - "NODE 12 COORD 0.125 0.5 -0.5"
-  - "NODE 13 COORD 0.25 0.5 0.5"
-  - "NODE 14 COORD 0.25 0.5 -0.5"
-  - "NODE 15 COORD 0.375 0.5 0.5"
-  - "NODE 16 COORD 0.375 0.5 -0.5"
-  - "NODE 17 COORD 0.5 0.5 0.5"
-  - "NODE 18 COORD 0.5 0.5 -0.5"
-  - "NODE 19 COORD -0.5 0.0428932188 0.5"
-  - "NODE 20 COORD -0.5 0.0428932188 -0.5"
-  - "NODE 21 COORD -0.376595283 0.0242293931 0.5"
-  - "NODE 22 COORD -0.376595283 0.0242293931 -0.5"
-  - "NODE 23 COORD -0.251826484 0.0108010803 0.5"
-  - "NODE 24 COORD -0.251826484 0.0108010803 -0.5"
-  - "NODE 25 COORD -0.126142793 0.00270514862 0.5"
-  - "NODE 26 COORD -0.126142793 0.00270514862 -0.5"
-  - "NODE 27 COORD 0 0 0.5"
-  - "NODE 28 COORD 0 0 -0.5"
-  - "NODE 29 COORD 0.126142793 0.00270514862 0.5"
-  - "NODE 30 COORD 0.126142793 0.00270514862 -0.5"
-  - "NODE 31 COORD 0.251826484 0.0108010803 0.5"
-  - "NODE 32 COORD 0.251826484 0.0108010803 -0.5"
-  - "NODE 33 COORD 0.376595283 0.0242293931 0.5"
-  - "NODE 34 COORD 0.376595283 0.0242293931 -0.5"
-  - "NODE 35 COORD 0.5 0.0428932188 0.5"
-  - "NODE 36 COORD 0.5 0.0428932188 -0.5"
-  - "NODE 37 COORD -0.5 -0.414213562 0.5"
-  - "NODE 38 COORD -0.5 -0.414213562 -0.5"
-  - "NODE 39 COORD -0.378190566 -0.451541214 0.5"
-  - "NODE 40 COORD -0.378190566 -0.451541214 -0.5"
-  - "NODE 41 COORD -0.253652968 -0.478397839 0.5"
-  - "NODE 42 COORD -0.253652968 -0.478397839 -0.5"
-  - "NODE 43 COORD -0.127285586 -0.494589703 0.5"
-  - "NODE 44 COORD -0.127285586 -0.494589703 -0.5"
-  - "NODE 45 COORD 0 -0.5 0.5"
-  - "NODE 46 COORD 0 -0.5 -0.5"
-  - "NODE 47 COORD 0.127285586 -0.494589703 0.5"
-  - "NODE 48 COORD 0.127285586 -0.494589703 -0.5"
-  - "NODE 49 COORD 0.253652968 -0.478397839 0.5"
-  - "NODE 50 COORD 0.253652968 -0.478397839 -0.5"
-  - "NODE 51 COORD 0.378190566 -0.451541214 0.5"
-  - "NODE 52 COORD 0.378190566 -0.451541214 -0.5"
-  - "NODE 53 COORD 0.5 -0.414213562 0.5"
-  - "NODE 54 COORD 0.5 -0.414213562 -0.5"
-  - "NODE 55 COORD -49 -1.5 1"
-  - "NODE 56 COORD -49 -1.5 -1"
-  - "NODE 57 COORD -49 -0.5 -1"
-  - "NODE 58 COORD -49 -0.5 1"
-  - "NODE 59 COORD 1 -1.5 1"
-  - "NODE 60 COORD 1 -1.5 -1"
-  - "NODE 61 COORD 1 -0.5 -1"
-  - "NODE 62 COORD 1 -0.5 1"
-  - "NODE 63 COORD -0.5 -0.414213562 0.5"
-  - "NODE 64 COORD -0.5 -0.414213562 -0.5"
-  - "NODE 65 COORD -0.378190566 -0.451541214 0.5"
-  - "NODE 66 COORD -0.378190566 -0.451541214 -0.5"
-  - "NODE 67 COORD -0.253652968 -0.478397839 0.5"
-  - "NODE 68 COORD -0.253652968 -0.478397839 -0.5"
-  - "NODE 69 COORD -0.127285586 -0.494589703 0.5"
-  - "NODE 70 COORD -0.127285586 -0.494589703 -0.5"
-  - "NODE 71 COORD 0 -0.5 0.5"
-  - "NODE 72 COORD 0 -0.5 -0.5"
-  - "NODE 73 COORD 0.127285586 -0.494589703 0.5"
-  - "NODE 74 COORD 0.127285586 -0.494589703 -0.5"
-  - "NODE 75 COORD 0.253652968 -0.478397839 0.5"
-  - "NODE 76 COORD 0.253652968 -0.478397839 -0.5"
-  - "NODE 77 COORD 0.378190566 -0.451541214 0.5"
-  - "NODE 78 COORD 0.378190566 -0.451541214 -0.5"
-  - "NODE 79 COORD 0.5 -0.414213562 0.5"
-  - "NODE 80 COORD 0.5 -0.414213562 -0.5"
+  # one line per node, "NODE i COORD x y z"
+  <node_coordinates>
 STRUCTURE ELEMENTS:
-  - "1 SOLID HEX8 1 2 4 3 19 20 22 21 MAT 1 KINEM nonlinear"
-  - "2 SOLID HEX8 3 4 6 5 21 22 24 23 MAT 1 KINEM nonlinear"
-  - "3 SOLID HEX8 5 6 8 7 23 24 26 25 MAT 1 KINEM nonlinear"
-  - "4 SOLID HEX8 7 8 10 9 25 26 28 27 MAT 1 KINEM nonlinear"
-  - "5 SOLID HEX8 9 10 12 11 27 28 30 29 MAT 1 KINEM nonlinear"
-  - "6 SOLID HEX8 11 12 14 13 29 30 32 31 MAT 1 KINEM nonlinear"
-  - "7 SOLID HEX8 13 14 16 15 31 32 34 33 MAT 1 KINEM nonlinear"
-  - "8 SOLID HEX8 15 16 18 17 33 34 36 35 MAT 1 KINEM nonlinear"
-  - "9 SOLID HEX8 19 20 22 21 37 38 40 39 MAT 1 KINEM nonlinear"
-  - "10 SOLID HEX8 21 22 24 23 39 40 42 41 MAT 1 KINEM nonlinear"
-  - "11 SOLID HEX8 23 24 26 25 41 42 44 43 MAT 1 KINEM nonlinear"
-  - "12 SOLID HEX8 25 26 28 27 43 44 46 45 MAT 1 KINEM nonlinear"
-  - "13 SOLID HEX8 27 28 30 29 45 46 48 47 MAT 1 KINEM nonlinear"
-  - "14 SOLID HEX8 29 30 32 31 47 48 50 49 MAT 1 KINEM nonlinear"
-  - "15 SOLID HEX8 31 32 34 33 49 50 52 51 MAT 1 KINEM nonlinear"
-  - "16 SOLID HEX8 33 34 36 35 51 52 54 53 MAT 1 KINEM nonlinear"
-  - "17 SOLID HEX8 55 56 57 58 59 60 61 62 MAT 1 KINEM nonlinear"
+  # one line per element, "e SOLID HEX8 n1 .. n8 MAT m KINEM nonlinear"
+  <structure_elements>
 LUBRICATION ELEMENTS:
-  - "18 LUBRICATION QUAD4 64 66 65 63 MAT 3"
-  - "19 LUBRICATION QUAD4 66 68 67 65 MAT 3"
-  - "20 LUBRICATION QUAD4 68 70 69 67 MAT 3"
-  - "21 LUBRICATION QUAD4 70 72 71 69 MAT 3"
-  - "22 LUBRICATION QUAD4 72 74 73 71 MAT 3"
-  - "23 LUBRICATION QUAD4 74 76 75 73 MAT 3"
-  - "24 LUBRICATION QUAD4 76 78 77 75 MAT 3"
-  - "25 LUBRICATION QUAD4 78 80 79 77 MAT 3"
+  # one line per element, "e LUBRICATION QUAD4 n1 n2 n3 n4 MAT 3"
+  <lubrication_elements>

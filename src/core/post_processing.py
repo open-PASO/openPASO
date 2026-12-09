@@ -99,15 +99,12 @@ def read_mesh(file_path: Path):
     if suffix in (".vtu", ".vtk", ".pvd", ".pvtu"):
         return pv.read(str(file_path))
     elif suffix == ".xdmf":
-        # Try direct read first, fall back to conversion
-        try:
-            reader = pv.get_reader(str(file_path))
-            return reader.read()
-        except Exception:
-            # Try meshio fallback
-            import meshio
-            m = meshio.read(str(file_path))
-            return pv.wrap(m)
+        # AN XDMF FILE IS READ BY MESHIO, NEVER BY VTK'S READER (core.meshio_reader): VTK's XDMF reader ends the
+        # process with a segmentation fault on the XDMF dolfinx writes, and it was tried first here. A file meshio
+        # cannot read is said as that, with meshio's own reason (MeshioCannotRead, a ValueError); meshio answered
+        # such a file by printing the reason and exiting.
+        from core.meshio_reader import read as meshio_read
+        return pv.wrap(meshio_read(file_path))
     else:
         raise ValueError(f"Unsupported file format: {suffix}")
 

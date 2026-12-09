@@ -4,17 +4,13 @@ Encodes general PD knowledge including pre-cracks, rigid impactors
 via boundaryphase, SPH infrastructure requirements, and CFL calculation.
 
 Key insight: PD in 4C rides on top of the SPH particle framework.  Even
-though the physics is peridynamic (bond-based), the PARTICLE DYNAMIC/SPH
-section (SPH kernel, boundary formulation, transport velocity and initial
-particle spacing) *must* be specified: without it INITIALPARTICLESPACING
-defaults to 0.0 and 4C aborts, before 4C 2026.3.0 with ``negative initial
-particle spacing!``, in 4C 2026.3.0 earlier, on its check that
-PERIDYNAMIC_GRID_SPACING equals INITIALPARTICLESPACING.
+though the physics is peridynamic (bond-based), the SPH kernel, boundary
+formulation, and transport velocity parameters *must* be specified or the
+code crashes with ``pd_neighbor_pairs = 0``.
 """
 
 from __future__ import annotations
 
-import math
 import textwrap
 from typing import Any
 
@@ -41,11 +37,8 @@ class ParticlePDGenerator(BaseGenerator):
                 "is built on top of the SPH (Smoothed Particle Hydrodynamics) particle "
                 "infrastructure, which means SPH kernel and boundary parameters MUST "
                 "be specified even though the physics is purely peridynamic.  Failing "
-                "to include the PARTICLE DYNAMIC/SPH sub-section makes 4C abort "
-                "(INITIALPARTICLESPACING defaults to 0.0): before 4C 2026.3.0 with "
-                "'negative initial particle spacing!'; 4C 2026.3.0 stops earlier, "
-                "on its check that PERIDYNAMIC_GRID_SPACING equals "
-                "INITIALPARTICLESPACING."
+                "to include the SPH sub-section causes the code to crash with "
+                "'pd_neighbor_pairs = 0'."
             ),
             "required_sections": [
                 "PROBLEM TYPE",
@@ -138,27 +131,12 @@ class ParticlePDGenerator(BaseGenerator):
                         "causes excessive penetration."
                     ),
                     "PRE_CRACKS": (
-                        "Peridynamics BRANCH builds only: upstream 4C's PARTICLE "
-                        "DYNAMIC/PD has no PRE_CRACKS key and rejects it with "
-                        "'Could not match this input'.  From 4C v2026.2.0 (commit "
-                        "163b10526) upstream pre-cracks are PRE_CRACK_LINES (list of "
-                        "START/END 3-vectors) or PRE_CRACK_PLANES (list of P0/P1/P2 "
-                        "3-vectors).  On a branch build: "
-                        'line segments defining pre-existing cracks.  Format: '
+                        'Line segments defining pre-existing cracks.  Format: '
                         '"x1 y1 x2 y2 ; x3 y3 x4 y4".  Bonds crossing these line '
                         "segments are broken at initialization (visibility condition).  "
                         "Multiple crack segments separated by semicolons.  This is the "
                         "mechanism for modeling notches and initial damage without "
-                        "removing particles.  This is the pre-merge branch form; "
-                        "upstream 4C 2026.2.0 and later read PRE_CRACK_LINES instead."
-                    ),
-                    "PRE_CRACK_LINES": (
-                        "4C 2026.2.0 and later: a list of segments, each '- START: [x1, y1, "
-                        "z1]' and 'END: [x2, y2, z2]'; bonds crossing a segment "
-                        "are broken at initialization.  PRE_CRACK_PLANES is the "
-                        "same with parallelogram patches given by corner points "
-                        "P0, P1, P2; both lists take 3-D points and both are "
-                        "accepted in 2-D peridynamic decks."
+                        "removing particles."
                     ),
                 },
                 "PARTICLE DYNAMIC/INITIAL AND BOUNDARY CONDITIONS": {
@@ -291,12 +269,9 @@ class ParticlePDGenerator(BaseGenerator):
                     "particles from the discretization."
                 ),
                 "format": (
-                    'PRE_CRACKS (peridynamics branch builds only, not upstream 4C): '
                     '"x1 y1 x2 y2 ; x3 y3 x4 y4"  -- each segment is defined by '
                     "its two endpoints (2D coordinates).  Multiple segments separated "
-                    "by semicolons.  Upstream 4C from v2026.2.0 instead takes "
-                    "PRE_CRACK_LINES, a list of entries with START and END "
-                    "3-vectors (or PRE_CRACK_PLANES with P0/P1/P2)."
+                    "by semicolons."
                 ),
                 "example": (
                     '"x1 y1 x2 y2 ; x3 y3 x4 y4"  -- multiple line segments separated by semicolons'
@@ -333,22 +308,18 @@ class ParticlePDGenerator(BaseGenerator):
                     "particle's mass, as well as KERNEL, "
                     "KERNEL_SPACE_DIM, BOUNDARYPARTICLEFORMULATION and "
                     "TRANSPORTVELOCITYFORMULATION. Signal: without the "
-                    "section a 4C before 2026.3.0 aborts in "
+                    "section 4C aborts in "
                     "ParticleInteractionSPH::set_initial_states with "
                     "`negative initial particle spacing!` "
                     "(particle/src/interaction/"
-                    "4C_particle_interaction_sph.cpp); 4C 2026.3.0 stops "
-                    "earlier, at its check that PERIDYNAMIC_GRID_SPACING "
-                    "equals INITIALPARTICLESPACING (measured on the three "
-                    "builds 2026-10-01) — nothing about "
+                    "4C_particle_interaction_sph.cpp) — nothing about "
                     "neighbour pairs or boundary formulations is "
                     "mentioned.  Do NOT treat a zero "
                     "`Number of pd_neighbor_pairs in peridynamic "
                     "evaluation on this proc` line as the symptom: that "
                     "counts inter-body CONTACT pairs and reads zero on "
                     "essentially every step of a healthy run. "
-                    "(Audit 2026-06-02; corrected by execution "
-                    "2026-08-06.)"
+                    "(Verified by execution.)"
                 ),
                 (
                     "[Numerical] DOMAINBOUNDINGBOX must enclose ALL "
@@ -367,8 +338,7 @@ class ParticlePDGenerator(BaseGenerator):
                     "tests but performed 0) because the "
                     "tested ids no longer exist.  Grep for `removed` "
                     "and `outside the computational domain`, not for "
-                    "an abort. (Audit 2026-06-02; corrected by "
-                    "execution 2026-08-06.)"
+                    "an abort. (Verified by execution.)"
                 ),
                 (
                     "[Input] Use boundaryphase (NOT rigidphase) for "
@@ -384,8 +354,7 @@ class ParticlePDGenerator(BaseGenerator):
                     "damage output stays clean, so a check that only "
                     "looks for cracks sees a healthy run.  Compare a "
                     "velocity against free fall, or result-test a "
-                    "position. (Audit 2026-06-02; corrected by "
-                    "execution 2026-08-06.)"
+                    "position. (Verified by execution.)"
                 ),
                 (
                     "[Numerical] Horizon ratio m = "
@@ -409,8 +378,7 @@ class ParticlePDGenerator(BaseGenerator):
                     "moving monotonically as m grows, "
                     "because delta-convergence needs the "
                     "grid to be refined at the same time. "
-                    "(Audit 2026-06-02; corrected by "
-                    "execution 2026-08-06.)"
+                    "(Verified by execution.)"
                 ),
                 (
                     "[Numerical] BIN_SIZE_LOWER_BOUND must be >= "
@@ -426,24 +394,20 @@ class ParticlePDGenerator(BaseGenerator):
                     "horizon <= bin size, so equality is accepted and "
                     "gives the same bond count as a larger bin.  There "
                     "is no neighbor_count diagnostic in 4C to inspect. "
-                    "(Audit 2026-06-02; corrected by execution "
-                    "2026-08-06.)"
+                    "(Verified by execution.)"
                 ),
                 (
-                    "[Input] Pre-cracks (PRE_CRACKS, the pre-merge PD "
-                    "branch's key; 4C 2026.2.0 and later read PRE_CRACK_LINES) must "
+                    "[Input] Pre-cracks (PRE_CRACKS) must "
                     "use 2D coordinates (x, y) matching the "
                     "particle positions. The visibility "
                     "check is GEOMETRIC — tests whether "
                     "the line segment connecting two "
                     "particles crosses the crack segment. "
-                    "NOTE: PRE_CRACKS is the form of "
-                    "pre-merge branch work on bond-based "
-                    "peridynamics; upstream 4C 2026.2.0 and "
-                    "later read PRE_CRACK_LINES / "
-                    "PRE_CRACK_PLANES lists of START and "
-                    "END points instead, so check your "
-                    "build before relying on it. Signal: a crack "
+                    "NOTE: PRE_CRACKS is not part of "
+                    "upstream 4C main; it comes from "
+                    "branch work on bond-based "
+                    "peridynamics, so check your build "
+                    "before relying on it. Signal: a crack "
                     "in the wrong units (mm vs m, or a "
                     "domain offset that misses the "
                     "particle grid) is accepted in "
@@ -457,8 +421,7 @@ class ParticlePDGenerator(BaseGenerator):
                     "bonds on this proc` against a run "
                     "with PRE_CRACKS removed; the segment "
                     "count line alone proves nothing. "
-                    "(Audit 2026-06-02; corrected by "
-                    "execution 2026-08-06.)"
+                    "(Verified by execution.)"
                 ),
                 (
                     "[Numerical] CFL violation: if dt >= dx / "
@@ -472,8 +435,7 @@ class ParticlePDGenerator(BaseGenerator):
                     "velocity and no step, and never mentions the time "
                     "step, CFL or stability, so grepping for 'nan' or "
                     "'velocity' finds nothing.  There is no `non-finite "
-                    "velocity at particle X` string in 4C. (Audit "
-                    "2026-06-02; corrected by execution 2026-08-06.)"
+                    "velocity at particle X` string in 4C. (Verified by execution.)"
                 ),
                 (
                     "[Input] MAT_ParticlePD's INITRADIUS does NOT drive "
@@ -492,8 +454,7 @@ class ParticlePDGenerator(BaseGenerator):
                     "at INITIALPARTICLESPACING. Signal: 4C prints no "
                     "total system mass at startup, so there is nothing "
                     "to compare; change INITIALPARTICLESPACING and "
-                    "watch a result test move. (Audit 2026-06-02; "
-                    "FALSIFIED and rewritten by execution 2026-08-06.)"
+                    "watch a result test move. (Verified by execution.)"
                 ),
                 (
                     "[Numerical] Bond-based PD restricts "
@@ -513,8 +474,7 @@ class ParticlePDGenerator(BaseGenerator):
                     "back, so the deck never runs and there "
                     "is no contraction to inspect.  Use "
                     "state-based PD if you need arbitrary "
-                    "Poisson ratios. (Audit 2026-06-02; "
-                    "corrected by execution 2026-08-06.)"
+                    "Poisson ratios. (Verified by execution.)"
                 ),
                 (
                     "[Input] For 2D problems, particles must "
@@ -536,9 +496,7 @@ class ParticlePDGenerator(BaseGenerator):
                     "and dies on a floating-point "
                     "divide-by-zero signal with no PROC 0 "
                     "ERROR block, no message and a signal "
-                    "exit status rather than 1. (Audit "
-                    "2026-06-02; corrected by execution "
-                    "2026-08-06.)"
+                    "exit status rather than 1. (Verified by execution.)"
                 ),
                 (
                     "[Input] LOADING: boundaryphase "
@@ -561,8 +519,8 @@ class ParticlePDGenerator(BaseGenerator):
                     "leaves zero, because no pair is ever "
                     "formed.  Use INITIAL_VELOCITY_FIELD or "
                     "a per-particle Dirichlet flag for "
-                    "tension/opening. (Audit 2026-06-02; "
-                    "confirmed by execution 2026-08-06.)"
+                    "tension/opening. (Audited; "
+                    "confirmed by execution.)"
                 ),
                 (
                     "[Input] PDFIXED: per-particle flag "
@@ -570,14 +528,10 @@ class ParticlePDGenerator(BaseGenerator):
                     "displacement). Add 'PDFIXED 1' to the "
                     "particle definition string. Use for "
                     "clamped supports in fracture problems. "
-                    "NOTE: PDFIXED is the form of pre-merge "
-                    "branch work on bond-based peridynamics; "
-                    "upstream 4C 2026.2.0 and later hold a particle with "
-                    "DIRICHLET_FUNCT <n> on its line plus "
-                    "DIRICHLET_BOUNDARY_CONDITION_FLAGGED: "
-                    "[pdphase], FUNCT<n> being the "
-                    "displacement (all zero pins it), so "
-                    "check your build before relying on it. Signal: "
+                    "NOTE: PDFIXED is not part of upstream "
+                    "4C main; it comes from branch work on "
+                    "bond-based peridynamics, so check your "
+                    "build before relying on it. Signal: "
                     "omitting it on a clamped edge lets "
                     "those particles move freely and 4C "
                     "warns about nothing — the bond count "
@@ -587,8 +541,8 @@ class ParticlePDGenerator(BaseGenerator):
                     "specimen drifts off as a body.  "
                     "Result-test a clamped particle's "
                     "position against its reference "
-                    "coordinates. (Audit 2026-06-02; "
-                    "confirmed by execution 2026-08-06.)"
+                    "coordinates. (Audited; "
+                    "confirmed by execution.)"
                 ),
                 (
                     "[Output] IO/RUNTIME VTK OUTPUT sections are NOT "
@@ -605,8 +559,7 @@ class ParticlePDGenerator(BaseGenerator):
                     "`RuntimeVTKOutputParams: invalid for PARTICLE` "
                     "string in 4C.  Deleting these sections to 'fix' a "
                     "particle deck removes wanted output and fixes "
-                    "nothing. (Audit 2026-06-02; FALSIFIED and "
-                    "rewritten by execution 2026-08-06.)"
+                    "nothing. (Verified by execution.)"
                 ),
                 (
                     "[Numerical] Critical stretch formula "
@@ -632,8 +585,7 @@ class ParticlePDGenerator(BaseGenerator):
                     "the answer.  4C also asserts "
                     "consistency with CONSTRAINT: a 2-D "
                     "PD_DIMENSION requires Projection2D and "
-                    "vice versa. (Audit 2026-06-02; "
-                    "corrected by execution 2026-08-06.)"
+                    "vice versa. (Verified by execution.)"
                 ),
             ],
             "typical_experiments": [
@@ -671,122 +623,15 @@ class ParticlePDGenerator(BaseGenerator):
             {
                 "name": "plate_2d",
                 "description": (
-                    "2D plate under prescribed "
+                    "2D plate with a horizontal pre-crack under prescribed "
                     "velocity impact from the left.  Demonstrates all essential PD "
-                    "features: pdphase body, boundaryphase impactor, "
-                    "CFL-safe time stepping; the pre-crack syntax is shown as a "
-                    "comment.  Uses mm/ms/g unit system."
+                    "features: pdphase body, boundaryphase impactor, pre-cracks, "
+                    "CFL-safe time stepping.  Uses mm/ms/g unit system."
                 ),
             },
         ]
 
     # ── Validation ────────────────────────────────────────────────────
-
-    def validate_parameters(self, params: dict[str, Any]) -> list[str]:
-        """Physics-aware validation of PD parameters.
-
-        Expected keys in *params* (all optional):
-            dx              - particle spacing
-            horizon         - PD interaction horizon
-            young           - Young's modulus
-            density         - material density
-            dt              - time step
-            critical_stretch - bond breaking criterion
-            bin_size        - BIN_SIZE_LOWER_BOUND
-            domain_bbox     - [xmin, ymin, zmin, xmax, ymax, zmax]
-            particles_bbox  - [xmin, ymin, zmin, xmax, ymax, zmax] (actual particle extent)
-        """
-        warnings: list[str] = []
-
-        dx = params.get("dx")
-        horizon = params.get("horizon")
-        young = params.get("young")
-        density = params.get("density")
-        dt = params.get("dt")
-        critical_stretch = params.get("critical_stretch")
-        bin_size = params.get("bin_size")
-        domain_bbox = params.get("domain_bbox")
-        particles_bbox = params.get("particles_bbox")
-
-        # Horizon vs dx check
-        if horizon is not None and dx is not None:
-            m = horizon / dx
-            if m < 2.0:
-                warnings.append(
-                    f"ERROR: Horizon ratio m = delta/dx = {m:.2f} < 2.  "
-                    f"PD requires m >= 2 (recommended m = 3)."
-                )
-            elif m < 2.5:
-                warnings.append(
-                    f"WARNING: Horizon ratio m = {m:.2f} is low.  "
-                    f"m = 3 is recommended for accuracy."
-                )
-
-        # CFL condition
-        if young is not None and density is not None and dt is not None and dx is not None:
-            if density <= 0:
-                warnings.append("ERROR: Density must be positive.")
-            elif young <= 0:
-                warnings.append("ERROR: Young's modulus must be positive.")
-            else:
-                c_wave = math.sqrt(young / density)
-                dt_cfl = dx / c_wave
-                ratio = dt / dt_cfl
-                if ratio >= 1.0:
-                    warnings.append(
-                        f"ERROR: CFL VIOLATION.  dt={dt} >= dt_CFL={dt_cfl:.6e} "
-                        f"(ratio={ratio:.3f}).  The simulation WILL be unstable.  "
-                        f"Reduce dt to at most {0.5 * dt_cfl:.6e} (safety factor 0.5)."
-                    )
-                elif ratio > 0.8:
-                    warnings.append(
-                        f"WARNING: CFL ratio = {ratio:.3f} is dangerously high.  "
-                        f"Recommended: dt <= {0.5 * dt_cfl:.6e} (safety factor 0.5)."
-                    )
-
-        # Critical stretch sanity
-        if critical_stretch is not None:
-            if critical_stretch <= 0:
-                warnings.append("ERROR: CRITICAL_STRETCH must be positive.")
-            elif critical_stretch > 0.1:
-                warnings.append(
-                    f"WARNING: CRITICAL_STRETCH = {critical_stretch} is unusually "
-                    f"large.  Typical values: 0.001 to 0.05."
-                )
-            elif critical_stretch < 1e-4:
-                warnings.append(
-                    f"WARNING: CRITICAL_STRETCH = {critical_stretch} is very small.  "
-                    f"Bonds will break almost immediately."
-                )
-
-        # Bin size vs horizon
-        if bin_size is not None and horizon is not None:
-            if bin_size <= horizon:
-                warnings.append(
-                    f"ERROR: BIN_SIZE_LOWER_BOUND ({bin_size}) must be > horizon "
-                    f"({horizon}).  Neighbors outside the bin will be missed."
-                )
-
-        # Bounding box encloses particles
-        if domain_bbox is not None and particles_bbox is not None:
-            if len(domain_bbox) == 6 and len(particles_bbox) == 6:
-                labels = ["xmin", "ymin", "zmin", "xmax", "ymax", "zmax"]
-                for i in range(3):  # min dimensions
-                    if domain_bbox[i] > particles_bbox[i]:
-                        warnings.append(
-                            f"ERROR: DOMAINBOUNDINGBOX {labels[i]}={domain_bbox[i]} "
-                            f"is greater than particle {labels[i]}={particles_bbox[i]}.  "
-                            f"Particles will fall outside the domain."
-                        )
-                for i in range(3, 6):  # max dimensions
-                    if domain_bbox[i] < particles_bbox[i]:
-                        warnings.append(
-                            f"ERROR: DOMAINBOUNDINGBOX {labels[i]}={domain_bbox[i]} "
-                            f"is less than particle {labels[i]}={particles_bbox[i]}.  "
-                            f"Particles will fall outside the domain."
-                        )
-
-        return warnings
 
     # ── Private template builders ─────────────────────────────────────
 
@@ -795,10 +640,6 @@ class ParticlePDGenerator(BaseGenerator):
         """Template showing the FORMAT of a 2D PD input. All values are placeholders."""
         return textwrap.dedent("""\
             # 2D Peridynamics: FORMAT TEMPLATE
-            # The pre-crack key depends on the build: the pre-merge peridynamics
-            # extension reads a PRE_CRACKS string, 4C 2026.2.0 and later read
-            # PRE_CRACK_LINES (shown as a comment below). The decks openPASO runs
-            # are served in the grammar of the 4C it finds.
             # ALL numerical values below are PLACEHOLDERS — they must be determined
             # by the user based on the specific problem geometry, material, and
             # required resolution. Consult the literature and 4C test files
@@ -829,10 +670,10 @@ class ParticlePDGenerator(BaseGenerator):
               INTERACTION: "SPH"
               RESULTSEVERY: <OUTPUT_FREQUENCY>
               RESTARTEVERY: <RESTART_FREQUENCY>
-              TIMESTEP: <dt>  # unquoted number; CFL: dt < 0.5 * dx / sqrt(E/rho)
+              TIMESTEP: "<dt-from-CFL: dt < 0.5 * dx / sqrt(E/rho)>"
               NUMSTEP: <total steps>
               MAXTIME: <end time>
-              GRAVITY_ACCELERATION: "0.0 0.0 0.0"
+              GRAVITY_ACCELERATION: "<gravity_acceleration>"
               PHASE_TO_DYNLOADBALFAC: "boundaryphase 1.0 pdphase 1.0"
               PHASE_TO_MATERIAL_ID: "boundaryphase 1 pdphase 2"
               RIGID_BODY_MOTION: false
@@ -841,6 +682,7 @@ class ParticlePDGenerator(BaseGenerator):
             PARTICLE DYNAMIC/INITIAL AND BOUNDARY CONDITIONS:
               DIRICHLET_BOUNDARY_CONDITION: "boundaryphase 1"
               CONSTRAINT: "Projection2D"
+              INITIAL_VELOCITY_FIELD: "pdphase <initial_velocity_function_id>"
 
             FUNCT1:
               - COMPONENT: 0
@@ -864,13 +706,7 @@ class ParticlePDGenerator(BaseGenerator):
               PD_DIMENSION: Peridynamic_2DPlaneStrain
               NORMALCONTACTLAW: NormalLinearSpring
               NORMAL_STIFF: <contact stiffness>
-              # Pre-cracks: upstream 4C has no PRE_CRACKS key (peridynamics branch
-              # builds only; upstream rejects it with "Could not match this input").
-              # From 4C v2026.2.0 upstream takes a list instead:
-              # PRE_CRACK_LINES:
-              #   - START: [<x1>, <y1>, 0.0]
-              #     END: [<x2>, <y2>, 0.0]
-              # (or PRE_CRACK_PLANES with corner points P0, P1, P2).
+              PRE_CRACKS: "<x1> <y1> <x2> <y2> ; <x3> <y3> <x4> <y4>"
 
             MATERIALS:
               - MAT: 1

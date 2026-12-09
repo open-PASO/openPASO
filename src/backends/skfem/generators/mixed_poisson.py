@@ -1,12 +1,17 @@
 """scikit-fem mixed Poisson generators and knowledge."""
 
 
+from ..._placeholders import as_float, expression, is_placeholder, setting, value as _v
+
+
 def _mixed_poisson_2d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values for your specific problem.
+    """FORMAT TEMPLATE — every problem value is a SET_<name> placeholder unless params give it; determine each one for your specific problem.
 
     Mixed Poisson with Raviart-Thomas + piecewise constant."""
-    nx = params.get("nx", 16)
-    refine_level = params.get("refine_level", 4)
+    refine_level = _v(params, "refine_level")             # the mesh: refine_level refinements (no nx is used)
+    source = _v(params, "source")
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # the rectangle [0, lx] x [0, ly]
+    u_boundary = _v(params, "u_boundary")                # the Dirichlet value of u on the boundary
     return f'''\
 """Mixed Poisson: RT0 + P0 — scikit-fem"""
 from skfem import *
@@ -21,7 +26,7 @@ from skfem.helpers import div
 import numpy as np
 import json
 
-m = MeshTri.init_symmetric().refined({refine_level})
+m = MeshTri.init_symmetric().scaled(({lx}, {ly})).refined({refine_level})
 e_rt = ElementTriRT0()
 e_dg = ElementTriP0()
 
@@ -47,9 +52,17 @@ f = np.zeros(K.shape[0])
 # carries quadrature-point metadata (w.x, w.h, ...).
 @LinearForm
 def source(v, w):
-    return 1.0 * v
+    return {source} * v
 
 f[A.shape[0]:] = -1.0 * asm(source, ib_dg)
+
+# Dirichlet value u = {u_boundary}: in the mixed form it is natural, the
+# boundary term (u, tau.n) in the flux rows
+@LinearForm
+def dirichlet(tau, w):
+    return {u_boundary} * (tau[0] * w.n[0] + tau[1] * w.n[1])
+
+f[:A.shape[0]] = asm(dirichlet, FacetBasis(m, e_rt))
 
 u = np.linalg.lstsq(K.toarray(), f, rcond=None)[0]
 print(f"Mixed Poisson: {{K.shape[0]}} DOFs")
@@ -76,9 +89,7 @@ KNOWLEDGE = {
             "for moderate sizes; iterative solvers need Schur "
             "complement preconditioning. Signal: scipy.sparse."
             "linalg.cg on the block matrix diverges immediately "
-            "(indefinite system); spsolve succeeds. (Claim "
-            "inherited; verified empirically 2026-08-30 on "
-            "RT1/P0, refine(3): the 336x336 block has 128 "
+            "(indefinite system); spsolve succeeds. (Verified empirically on RT1/P0, refine(3): the 336x336 block has 128 "
             "negative and 208 positive eigenvalues, spsolve "
             "leaves residual 1.9e-14, and cg breaks down to a "
             "NaN residual at maxiter.)",
@@ -92,8 +103,7 @@ KNOWLEDGE = {
             "'ElementTriRT0') is True; Basis(MeshTri(), "
             "ElementTriRT0()).Nbfun == 3 (matches the 3-edge "
             "count of a triangle); the long-form attribute lookup "
-            "raises AttributeError. (Verified empirically "
-            "2026-06-01.)",
+            "raises AttributeError. (Verified empirically.)",
             "[API] Use skfem.helpers.div(sigma) inside a "
             "BilinearForm to take the divergence of an RT vector "
             "field. The legacy element-wise pattern "
@@ -106,7 +116,7 @@ KNOWLEDGE = {
             "'grad'\" emitted from a BilinearForm kernel that "
             "indexes sigma[0].grad[0]; the same form rewritten as "
             "div(sigma) * v assembles cleanly. (Verified "
-            "empirically 2026-06-01 — Layer F catch.)",
+            "empirically.)",
             "[API] The @LinearForm decorator on a plain Python "
             "function is the canonical skfem pattern, but "
             "LinearForm(lambda v, w: ...) is EQUIVALENT, not a "
@@ -123,10 +133,8 @@ KNOWLEDGE = {
             "positional argument but 2 were given' AT THE CALL "
             "SITE — a plain signature error, nothing deep. If "
             "you want to verify the equivalence, assemble both "
-            "spellings and compare the vectors. (Verified "
-            "2026-08-06 on skfem 12.0.1 — the "
-            "'mis-resolves the kwargs adapter' claim is "
-            "falsified.)",
+            "spellings and compare the vectors. (Verified"
+            " on skfem 12.0.1 : it does not mis-resolve the kwargs adapter.)",
             "[Numerical] THE MIXED FORMULATION INVERTS WHICH "
             "BOUNDARY CONDITION IS ESSENTIAL. In the primal form "
             "a prescribed value is essential and a prescribed "
@@ -145,28 +153,23 @@ KNOWLEDGE = {
             "boundary integral for NEUMANN data both injects a "
             "spurious Dirichlet contribution and leaves the flux "
             "condition unimposed, with no error raised. "
-            "(Verified empirically 2026-08-30, skfem 12.0.1. "
-            "This entry previously said the flux trace was the "
-            "natural BC — inherited, and backwards.)",
+            "(Verified empirically on skfem 12.0.1. "
+            ")",
             "[API] OrientedBoundary is NOT exposed at top level — "
-            "skfem.OrientedBoundary raises AttributeError. Import "
-            "it from the submodule: `from skfem.generic_utils import "
+            "skfem.OrientedBoundary raises AttributeError. To tag "
+            "boundary facets with signed normal direction (needed "
+            "for RT/BDM/N1 flux assembly and any FacetBasis usage "
+            "that depends on outward normal sign), import from the "
+            "submodule: `from skfem.generic_utils import "
             "OrientedBoundary`. The class is a subclass of "
-            "numpy.ndarray of facet indices carrying an `ori` "
-            "attribute: an int array of 0/1 per facet that picks "
-            "the row of mesh.f2t (which of the two adjacent "
-            "elements) used for traces and normals. Build it with "
-            "mesh.facets_around(...) or mesh.facets_satisfying("
-            "..., normal=...), not by hand; a hand-made ±1 array "
-            "indexes f2t row 1, which is -1 on exterior facets. "
-            "FacetBasis branches on "
-            "`isinstance(self.find, OrientedBoundary)` — a plain "
-            "ndarray uses f2t row 0, which is sufficient on the "
-            "exterior boundary but gives an arbitrary side on "
-            "interior or subdomain facets. "
+            "numpy.ndarray carrying an `ori` attribute "
+            "(int array of ±1 per facet). FacetBasis branches on "
+            "`isinstance(self.find, OrientedBoundary)` to decide "
+            "whether to apply orientation — passing a plain "
+            "ndarray silently disables orientation handling. "
             "Signal: hasattr(skfem, 'OrientedBoundary') is False; "
             "the import succeeds from skfem.generic_utils. (File "
-            "walk skfem/generic_utils.py 2026-06-02; verified live "
+            "walk skfem/generic_utils.py; verified live "
             "in skfem 12.0.1.)",
             "[API] Refdom.normals attribute is NOT unit-length on "
             "slanted reference-domain facets. Source: "
@@ -192,7 +195,7 @@ KNOWLEDGE = {
             "RefWedge.brefdom is None (uniquely among the 3D refdoms) "
             "so FacetBasis on wedges is unsupported — RefTri/RefTet/"
             "RefHex/RefQuad/RefLine all have proper brefdoms. (File "
-            "walk skfem/refdom.py 2026-06-02; verified live in "
+            "walk skfem/refdom.py; verified live in "
             "skfem 12.0.1.)",
         ],
     },

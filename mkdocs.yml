@@ -90,8 +90,9 @@ nav:
           - check_input: tools/check_input.md
           - generate_mesh: tools/generate_mesh.md
           - visualize: tools/visualize.md
+          - write_fourc_deck: tools/write_fourc_deck.md
+          - probe_field: tools/probe_field.md
       - Check the answer:
-          - verify_mesh_independence: tools/verify_mesh_independence.md
           - verify_pde_consistency: tools/verify_pde_consistency.md
           - verify_interface_flux: tools/verify_interface_flux.md
           - audit_results: tools/audit_results.md
@@ -103,6 +104,8 @@ nav:
           - couple_precice: tools/couple_precice.md
           - transfer_field: tools/transfer_field.md
           - write_participant_contract: tools/write_participant_contract.md
+          - prepare_coupling: tools/prepare_coupling.md
+          - fill_hole: tools/fill_hole.md
       - Set up and develop:
           - setup_backend: tools/setup_backend.md
           - rediscover_backends: tools/rediscover_backends.md

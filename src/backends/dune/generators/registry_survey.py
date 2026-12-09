@@ -59,6 +59,11 @@ first call therefore looks exactly like a hang, and an agent that kills it
 loses the compile it already paid for.
 """
 
+# The survey's PASS/FAIL bounds are derived (batch 10G item 4), no number of its own: an exact identity holds
+# within the rounding bound of the sums it compares (Higham 2002, eq. 3.5, with openPASO's stated floating-point
+# zero REL_FLOOR in place of gamma_n), a count exactly, a measured order at least the prediction less
+# openPASO's order tolerance TAU_P (one-sided, openPASO's one order rule: a higher order is no defect). Its probe
+# meshes and test problems are the survey's design, not a problem to copy.
 _SURVEY_PY = r'''"""DUNE-fem registry survey: what this install can BUILD, what it COSTS, and
 whether each piece reproduces a field it is guaranteed to represent exactly.
 
@@ -128,17 +133,24 @@ grid = structuredGrid([0, 0], [1, 1], [N, N])
 gv = grid
 gv2 = structuredGrid([0, 0], [1, 1], [2*N, 2*N])   # one refinement of gv, for the order measurements
 
-# One VERDICT line per check that has an independent reference, in the coverage
-# harness's grammar (scripts/coverage_harness/definitions.py, VERDICT_RE):
+# One VERDICT line per check that has an independent reference:
 #   VERDICT dune <axis:entry> <kind> ref=<v> got=<v> tol=<v> PASS|FAIL
-EXACT_TOL = 1e-10     # the harness's ceiling for an exact identity
-ORDER_BAND = 0.15     # the harness's band for a measured order
+# THE BOUNDS ARE DERIVED (no number of the survey's own). A value computed as a sum is exact within the rounding
+# bound of that sum, REL_FLOOR x the magnitudes it adds (Higham 2002, Accuracy and Stability of Numerical
+# Algorithms, eq. 3.5, with openPASO's stated floating-point zero REL_FLOOR in place of gamma_n); a count is an
+# integer and exact (bound 0); a measured order passes when it is at least the prediction less openPASO's order
+# tolerance TAU_P (one-sided: a higher order is no defect).
+REL_FLOOR = 1e-14
+TAU_P = 0.4
 CURRENT = ""          # the axis:entry being recorded, set by record()
 REFINED = 0           # global refinements applied to `grid` so far (function:levels adds one)
 def verdict(kind, ref, got, tol):
-    ok = abs(got - ref) <= tol
+    # an order is one-sided (got >= ref - tol: a higher order is no defect); an identity or a count is two-sided
+    one_sided = kind == "mms_order"
+    ok = (got >= ref - tol) if one_sided else (abs(got - ref) <= tol)
     ref_s = "%d" % ref if isinstance(ref, int) else "%.6e" % ref
-    print("VERDICT dune %s %s ref=%s got=%.6e tol=%.6e %s" % (CURRENT, kind, ref_s, got, tol, "PASS" if ok else "FAIL"), flush=True)
+    tf = " tol_from=tau_p;one_sided:got>=ref-tol" if one_sided else ""
+    print("VERDICT dune %s %s ref=%s got=%.6e tol=%.6e%s %s" % (CURRENT, kind, ref_s, got, tol, tf, "PASS" if ok else "FAIL"), flush=True)
     return ok
 # p1Bubble is the one space here that refuses a cube grid: the surfaced error
 # is a bare "CompileError: In file included from ...", and the actual cause is
@@ -178,7 +190,9 @@ def constant_check(sp):
     uh = sp.interpolate(field, name="c")
     d = uh - c
     err = float(fem.integrate(dot(d, d) if dr > 1 else d*d, gridView=gv, order=8))**0.5
-    verdict("exact_identity", 0.0, err, EXACT_TOL)
+    nrm = (float(fem.integrate(dot(uh, uh) if dr > 1 else uh*uh, gridView=gv, order=8))**0.5
+           + (dr * float(fem.integrate(1, gridView=gv, order=2)))**0.5)   # ||Pi(c)|| + ||c||, c = 1
+    verdict("exact_identity", 0.0, err, REL_FLOOR * nrm)
     return "size=%d dimRange=%d  L2|Pi(1)-1|=%.2e" % (sp.size, dr, err)
 
 # ---- space axis: 16 literal constructors --------------------------------
@@ -196,7 +210,9 @@ def sp_p1bubble():
     uh = sp.interpolate(1.0, name="c")
     d = uh - 1.0
     err = float(fem.integrate(d*d, gridView=simplex_gv, order=8))**0.5
-    verdict("exact_identity", 0.0, err, EXACT_TOL)
+    nrm = (float(fem.integrate(uh*uh, gridView=simplex_gv, order=8))**0.5
+           + float(fem.integrate(1, gridView=simplex_gv, order=2))**0.5)     # ||Pi(1)|| + ||1||
+    verdict("exact_identity", 0.0, err, REL_FLOOR * nrm)
     return "size=%d (SIMPLEX grid, %d elements)  L2|Pi(1)-1|=%.2e" % (
         sp.size, simplex_gv.size(0), err)
 record("space", "p1bubble", sp_p1bubble)
@@ -234,7 +250,7 @@ def mms_order(space_of, scheme_of, expected=3):
         d = uh - sin(pi*x[0])*sin(pi*x[1])
         errs.append(float(fem.integrate(d*d, gridView=view, order=8))**0.5)
     order = math.log(errs[0]/errs[1])/math.log(2.0) if errs[0] > 0 and errs[1] > 0 else float("nan")
-    verdict("mms_order", expected, order, ORDER_BAND)
+    verdict("mms_order", expected, order, TAU_P)
     return "L2 err = %.3e / %.3e, order %.2f, linear iterations %d / %d" % (errs[0], errs[1], order, its[0], its[1])
 
 def sc_galerkin():
@@ -314,20 +330,25 @@ def op(kind):
     import numpy as np
     got = float(np.abs(np.array(dst.as_numpy)).max())
     exact = 1.0/(N*N)      # the interior entry of the Q1 load vector on an N x N grid is h^2
-    verdict("exact_identity", exact, got, EXACT_TOL)
+    # each entry of A(1) sums a stiffness row times 1 and the load: its rounding bound is REL_FLOOR x
+    # (sum_j |K_ij| + |b_i|), the magnitudes it adds
+    K = fem.assemble(inner(grad(u), grad(v))*dx).as_numpy
+    bl = np.abs(np.array(fem.assemble(1*v*dx).as_numpy))
+    mags = float((abs(K) @ np.ones(K.shape[1]) + bl).max())
+    verdict("exact_identity", exact, got, REL_FLOOR * mags)
     return "max|A(1)| = %.6e, h^2 = %.6e, ratio %.9f" % (got, exact, got/exact)
 record("operator", "galerkin", lambda: op("galerkin"))
 
 # ---- function axis ------------------------------------------------------
 def fn_discrete():
     size = function.discreteFunction(lagrange(gv, order=1), name="df").size
-    verdict("exact_identity", (N+1)*(N+1), float(size), EXACT_TOL)   # P1 on N x N cells: (N+1)^2 dofs
+    verdict("exact_identity", (N+1)*(N+1), float(size), 0.0)   # P1 on N x N cells: (N+1)^2 dofs; a count: exact
     return "size=%d (exact %d)" % (size, (N+1)*(N+1))
 def fn_grid():
     x = SpatialCoordinate(lagrange(gv, order=1))
     f = function.gridFunction(x[0]*x[1], gridView=gv, order=2, name="xy")
     got = float(fem.integrate(f, gridView=gv, order=6))
-    verdict("exact_identity", 0.25, got, EXACT_TOL)
+    verdict("exact_identity", 0.25, got, REL_FLOOR * (abs(got) + 0.25))   # the integrand xy >= 0: |sum| = sum
     return "int(xy)=%.12f (exact 0.25)" % got
 def fn_levels():
     global REFINED
@@ -336,7 +357,7 @@ def fn_levels():
     REFINED += 1
     lf = function.levelFunction(av)
     got = float(fem.integrate(lf, gridView=av, order=1))
-    verdict("exact_identity", 1.0, got, EXACT_TOL)
+    verdict("exact_identity", 1.0, got, REL_FLOOR * (abs(got) + 1.0))     # the level function is >= 0
     return "elements=%d int(level)=%.9f (exact 1.0 after one refinement)" % (av.size(0), got)
 def fn_partitions():
     # integrate() refuses this one ("could not generate ufl grid function from
@@ -344,7 +365,7 @@ def fn_partitions():
     # expression. Read the view it wraps instead.
     pf = function.partitionFunction(gv)
     # the leaf count of the N x N grid after every global refinement so far
-    verdict("exact_identity", N*N*4**REFINED, float(pf.gridView.size(0)), EXACT_TOL)
+    verdict("exact_identity", N*N*4**REFINED, float(pf.gridView.size(0)), 0.0)   # a count: exact
     return "type=%s  elements=%d (exact %d after %d refinement(s); one rank: serial run)" % (
         type(pf).__name__, pf.gridView.size(0), N*N*4**REFINED, REFINED)
 record("function", "discrete",     fn_discrete)
@@ -355,7 +376,7 @@ record("function", "partitions",   fn_partitions)
 # ---- view axis ----------------------------------------------------------
 def v_adaptive():
     n = view.adaptiveLeafGridView(grid).size(0)
-    verdict("exact_identity", N*N*4**REFINED, float(n), EXACT_TOL)
+    verdict("exact_identity", N*N*4**REFINED, float(n), 0.0)   # a count: exact
     return "elements=%d (exact %d after %d refinement(s))" % (n, N*N*4**REFINED, REFINED)
 def v_filtered():
     # useFilteredIndexSet defaults to False, which leaves the HOST index set in
@@ -364,14 +385,14 @@ def v_filtered():
     fv = view.filteredGridView(gv, lambda e: e.geometry.center[0] < 0.5,
                                domainId=1, useFilteredIndexSet=True)
     got = float(fem.integrate(1, gridView=fv, order=2))
-    verdict("exact_identity", 0.5, got, EXACT_TOL)
+    verdict("exact_identity", 0.5, got, REL_FLOOR * (abs(got) + 0.5))     # a measure: a sum of cell volumes
     return "elements=%d of %d, measure=%.12f (exact 0.5)" % (fv.size(0), gv.size(0), got)
 def v_geometry():
     vsp = lagrange(gv, dimRange=2, order=1)
     x = SpatialCoordinate(vsp)
     gvw = view.geometryGridView(vsp.interpolate(as_vector([2*x[0], x[1]]), name="stretch"))
     got = float(fem.integrate(1, gridView=gvw, order=2))
-    verdict("exact_identity", 2.0, got, EXACT_TOL)
+    verdict("exact_identity", 2.0, got, REL_FLOOR * (abs(got) + 2.0))     # a measure: a sum of cell volumes
     return "measure=%.12f (exact 2.0)" % got
 record("view", "adaptive", v_adaptive)
 record("view", "filtered", v_filtered)
@@ -458,8 +479,8 @@ KNOWLEDGE = {
             "(order-2 Lagrange) for every scheme and solver -- with each "
             "solver's own linear iteration count beside it -- and the "
             "closed-form load entry h^2, integrals, measures and element "
-            "counts for the operator, function and view axes. Measured "
-            "2026-09-23: 38 of 38 live entries built, 36 verdicts, all PASS. "
+            "counts for the operator, function and view axes. Measured:"
+            " 38 of 38 live entries built, 36 verdicts, all PASS. "
             "SURVEY_MUTATE=1 interpolates 1 + 1e-6 x instead of the constant "
             "in the space axis and SURVEY_MUTATE=2 scales the source by 1.01 "
             "in the solver axis: the planted failures. SURVEY_ONLY=a,b "

@@ -52,8 +52,11 @@ def _obstacle_inside(x0, y0, x1, y1, cx, cy, r, what):
 
 def _name_curves_by_position(gmsh, x0, y0, x1, y1, obstacle):
     """Curve tags per name: a curve on x = x0 is "left", x = x1 "right", y = y0 "bottom",
-    y = y1 "top", and the one curve off the outer boundary is the obstacle."""
-    tol = 1e-6 * max(x1 - x0, y1 - y0)
+    y = y1 "top", and the one curve off the outer boundary is the obstacle. "On" is the
+    coordinate identity (tools.interface_stats.coord_tol, the one definition) of the
+    rectangle's own numbers, given exactly: full precision, its largest side the extent."""
+    from tools.interface_stats import coord_tol
+    tol = coord_tol(None, max(x1 - x0, y1 - y0), [(x0, y0), (x1, y1)])
     found = {"left": [], "right": [], "bottom": [], "top": [], obstacle: []}
     for dim, tag in gmsh.model.getEntities(1):
         x, y, _ = gmsh.model.occ.getCenterOfMass(dim, tag)
@@ -101,8 +104,7 @@ def _generate_l_domain_2d(mesh_size: float = 0.05, output_path: Path = None) -> 
     gmsh.option.setNumber("General.Terminal", 0)
     gmsh.model.add("L-domain")
 
-    # L-domain: [-1,1]^2 minus [0,1]x[-1,0]. NOT identical to deal.II
-    # hyper_L(-1,1), which removes [0,1]^2 (the mirror image in y).
+    # L-domain: [-1,1]^2 minus [0,1]x[-1,0] — matches deal.II hyper_L(-1,1)
     # Points (counterclockwise)
     p1 = gmsh.model.geo.addPoint(-1, -1, 0, mesh_size)
     p2 = gmsh.model.geo.addPoint(0, -1, 0, mesh_size)
@@ -334,11 +336,8 @@ def register_mesh_tools(mcp: FastMCP):
                 "mesh_size": mesh_size,
                 "xdmf": xdmf_msg,
                 "usage": {
-                    "fenics": f"from mpi4py import MPI; from dolfinx.io import gmsh as gmshio; mesh = gmshio.read_from_msh('{msh_path}', MPI.COMM_WORLD, 0, gdim=2).mesh",
-                    "dealii": "Use GridIn to read .msh" + (
-                        "; GridGenerator::hyper_L() is NOT this domain: it removes [0,1]^2, the "
-                        "mirror image in y of this L-domain, which removes [0,1]x[-1,0]"
-                        if geometry.lower() == "l_domain" else ""),
+                    "fenics": f"mesh = meshio.read('{msh_path}') or gmsh.read('{msh_path}')",
+                    "dealii": "Use GridIn to read .msh, or use built-in GridGenerator::hyper_L()",
                     "fourc": "Convert to Exodus (.e) via meshio for 4C",
                 },
             }, indent=2)

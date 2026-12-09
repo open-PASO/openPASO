@@ -1,12 +1,16 @@
 """scikit-fem eigenvalue problem generators and knowledge."""
 
 
-def _eigenvalue_2d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values for your specific problem.
+from ..._placeholders import as_float, expression, is_placeholder, setting, value as _v
 
-    Eigenvalue problem: Laplace on unit square."""
-    nx = params.get("nx", 32)
-    n_eigs = params.get("n_eigenvalues", 5)
+
+def _eigenvalue_2d(params: dict) -> str:
+    """FORMAT TEMPLATE — every problem value is a SET_<name> placeholder unless params give it; determine each one for your specific problem.
+
+    Eigenvalue problem: Dirichlet Laplace on the rectangle [0, lx] x [0, ly]."""
+    nx = _v(params, "nx")
+    n_eigs = _v(params, "n_eigenvalues")                 # number of eigenpairs the problem asks for
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # the square [0,lx] x [0,ly]
     return f'''\
 """Eigenvalue problem: Laplace eigenvalues — scikit-fem"""
 from skfem import *
@@ -15,7 +19,7 @@ import numpy as np
 from scipy.sparse.linalg import eigsh
 import json, math
 
-m = MeshQuad.init_tensor(np.linspace(0, 1, {nx+1}), np.linspace(0, 1, {nx+1}))
+m = MeshQuad.init_tensor(np.linspace(0, {lx}, {nx+1}), np.linspace(0, {ly}, {nx+1}))
 e = ElementQuad1()
 ib = Basis(m, e)
 
@@ -28,8 +32,9 @@ I = ib.complement_dofs(D)
 # Solve generalized eigenvalue: K*x = lambda*M*x (restrict to interior DOFs)
 eigenvalues, eigenvectors = eigsh(K[I][:, I], k={n_eigs}, M=M[I][:, I], sigma=0, which='LM')
 
-# Exact eigenvalues: pi^2*(m^2+n^2)
-exact = sorted([math.pi**2*(i**2+j**2) for i in range(1,6) for j in range(1,6)])[:{n_eigs}]
+# Exact eigenvalues of [0, {lx}] x [0, {ly}]: pi^2*(m^2/{lx}^2+n^2/{ly}^2); the first k of them
+# have m, n <= k (each larger index has k smaller ones below it)
+exact = sorted([math.pi**2*(i**2/{lx}**2+j**2/{ly}**2) for i in range(1,{n_eigs}+1) for j in range(1,{n_eigs}+1)])[:{n_eigs}]
 
 print(f"Computed eigenvalues: {{eigenvalues}}")
 print(f"Exact eigenvalues:    {{exact}}")
@@ -43,8 +48,8 @@ with open("results_summary.json", "w") as _f:
 
 # Write the first eigenmode so the run has attestable output — without a
 # result file the verification gate correctly reports completed_unverified
-# ("produced NO output files") and the physics can never be VERIFIED
-# (Mac stress audit 2026-07-18).
+# ("produced NO output files") and none of its checks can look at a result
+# (observed in a stress audit on macOS).
 mode = np.zeros(K.shape[0])
 mode[I] = eigenvectors[:, 0]
 import meshio
@@ -57,7 +62,7 @@ print("Eigenvalue solve complete.")
 
 KNOWLEDGE = {
     "eigenvalue": {
-        "description": "Eigenvalue problems — Laplace, elasticity vibration (examples 03, 16, 21, 31)",
+        "description": "Eigenvalue problems — Laplace, elasticity vibration (examples 02, 03, 16, 21)",
         "solver": "scipy.sparse.linalg.eigsh (Lanczos for symmetric generalized eigenvalue)",
         "pitfalls": [
             "[API] For Dirichlet eigenvalue problems, restrict "
@@ -69,7 +74,7 @@ KNOWLEDGE = {
             "back wrong. Signal: len(I) + len(D.nodal['u']) == "
             "basis.N (verified empirically — N=25 on MeshTri."
             "refined(2) splits as 16 boundary + 9 interior). "
-            "(Verified empirically 2026-06-01.)",
+            "(Verified empirically.)",
             "[Numerical] scipy.sparse.linalg.eigsh with sigma=0 "
             "uses shift-and-invert targeting the SMALLEST "
             "eigenvalues. For a Dirichlet-restricted Laplacian "
@@ -95,8 +100,7 @@ KNOWLEDGE = {
             "the first and the fifth computed eigenvalue, so "
             "one relative tolerance passes mode 1 and fails "
             "mode 5. "
-            "(Verified empirically 2026-06-01; re-measured "
-            "2026-08-03.)",
+            "(Verified empirically; re-measured.)",
             "[Numerical] Structural vibration eigenproblem "
             "K*x = omega^2*M*x — eigenvalues are squared "
             "angular frequencies. Take omega = sqrt(eig) to get "
@@ -106,12 +110,11 @@ KNOWLEDGE = {
             "solves the standard problem (against identity), "
             "giving wrong frequency values that get WORSE under "
             "refinement rather than better, because without M the "
-            "result carries the mesh scale. (Verified empirically "
-            "2026-08-30 on the unit-square Dirichlet Laplacian, "
-            "first eigenvalue, exact 2*pi^2 = 19.739: generalised "
-            "gives 19.930 / 19.787 / 19.751 at refine 4 / 5 / 6, "
-            "converging at order 2; K alone gives 0.077 / 0.019 / "
-            "0.005, i.e. 99.6% / 99.9% / 100.0% error.)",
+            "result carries the mesh scale. (Verified empirically"
+            " on the unit-square Dirichlet Laplacian, "
+            "first eigenvalue, exact 2*pi^2: the generalised problem "
+            "converges to it at order 2 over refine 4 / 5 / 6; K alone "
+            "is off by 99.6% / 99.9% / 100.0%.)",
         ],
     },
 }

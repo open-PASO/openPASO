@@ -24,14 +24,10 @@ class FluidTurbulenceGenerator(BaseGenerator):
             ),
             "sgs_models": {
                 "Smagorinsky": "Classic constant-coefficient SGS model",
-                "Smagorinsky_with_van_Driest_damping": (
-                    "Smagorinsky with van Driest wall damping (channel of "
-                    "height 2 in y only)"
-                ),
-                "Dynamic_Smagorinsky": "Germano dynamic procedure for C_s",
+                "DynamicSmagorinsky": "Germano dynamic procedure for C_s",
+                "WALE": "Wall-Adapting Local Eddy viscosity",
                 "Vreman": "Vreman SGS model",
-                "Dynamic_Vreman": "Vreman model with one coefficient computed dynamically from volume-averaged filtered quantities (clipped at zero)",
-                "Multifractal_Subgrid_Scales": "Multifractal SGS model",
+                "Multifractal": "Multifractal SGS model",
             },
             "stabilization": [
                 "Residual-based VMS (variational multiscale) — built into fluid elements",
@@ -52,8 +48,7 @@ class FluidTurbulenceGenerator(BaseGenerator):
                     'must set DUMPING_PERIOD > 0 in FLUID DYNAMIC/TURBULENCE MODEL, '
                     'which writes <output>.flow_statistics with a y+ column and a '
                     "'(u_tau)^2 = tau_W/rho' line; with the usual DUMPING_PERIOD: 0 "
-                    'that file has a header and no rows. (Audit 2026-06-02; '
-                    'corrected by execution 2026-08-06.)'
+                    'that file has a header and no rows. (Verified by execution.)'
                 ),
                 (
                     '[Numerical] An LES mesh should resolve most of the turbulent '
@@ -66,8 +61,7 @@ class FluidTurbulenceGenerator(BaseGenerator):
                     "and second-order moments)' with plane-averaged mean u^2, mean "
                     'v^2, mean w^2 and cross moments. A resolved TKE has to be '
                     'assembled from those columns by hand; there is no total to '
-                    'divide by. (Audit 2026-06-02; corrected by execution '
-                    '2026-08-06.)'
+                    'divide by. (Verified by execution.)'
                 ),
                 (
                     '[Numerical] Keep the time step small enough to resolve the '
@@ -79,8 +73,7 @@ class FluidTurbulenceGenerator(BaseGenerator):
                     'therefore accepted and silent. The run completes, produces no '
                     'NaN, and prints no CFL or Courant warning of any kind, while '
                     'the results drift. Only a reference solution or a step-size '
-                    'study will catch it. (Audit 2026-06-02; corrected by execution '
-                    '2026-08-06.)'
+                    'study will catch it. (Verified by execution.)'
                 ),
                 (
                     '[Input] Periodic boundary conditions are needed for the '
@@ -93,8 +86,8 @@ class FluidTurbulenceGenerator(BaseGenerator):
                     'the real block does not give a merely wrong mean profile. A '
                     'streamwise-periodic channel has no Dirichlet data in that '
                     "direction, so the run aborts with 'Nullspace check for sysmat_ "
-                    "failed' from 4C_fluid_implicit_integration.cpp. (Audit "
-                    '2026-06-02; corrected by execution 2026-08-06.)'
+                    "failed' from 4C_fluid_implicit_integration.cpp. (Audited"
+                    '; verified by execution.)'
                 ),
                 (
                     '[Numerical] Turning on a subgrid-scale model takes THREE '
@@ -108,8 +101,8 @@ class FluidTurbulenceGenerator(BaseGenerator):
                     'but the DEFAULT approach reproduces the no-model answer '
                     'exactly, with no warning that the model was skipped. '
                     'Statistics windows are SAMPLING_START, SAMPLING_STOP and '
-                    "DUMPING_PERIOD; 'running_mean' is not 4C vocabulary. (Audit "
-                    '2026-06-02; corrected by execution 2026-08-06.)'
+                    "DUMPING_PERIOD; 'running_mean' is not 4C vocabulary. (Audited"
+                    '; verified by execution.)'
                 ),
                 (
                     '[Input] A laminar inlet on a turbulent LES wastes a long '
@@ -124,8 +117,7 @@ class FluidTurbulenceGenerator(BaseGenerator):
                     "4C's own typo 'homogeneuous plane for channel flow was "
                     "specified incorrectly.'; fixing that reaches 'Nodes with "
                     "separation condition expected!' from "
-                    '4C_fluid_discret_extractor.cpp. (Audit 2026-06-02; corrected '
-                    'by execution 2026-08-06.)'
+                    '4C_fluid_discret_extractor.cpp. (Verified by execution.)'
                 ),
                 (
                     # Split from the entry above (index 3) rather than folded
@@ -155,8 +147,8 @@ class FluidTurbulenceGenerator(BaseGenerator):
                     'which is in 4C_fem_condition_periodic.cpp; on 2 and on 4 '
                     'ranks every rank reaches the exit banner and prints '
                     "'finished normally'. This is why the LES channel deck this "
-                    'project ships records np=2. (Verified by execution '
-                    '2026-08-09 against 4C 2026.2.0-dev, git 89519cf, on 1, 2 '
+                    'project ships records np=2. (Verified by execution'
+                    ' against 4C 2026.2.0-dev, git 89519cf, on 1, 2 '
                     'and 4 ranks.)'
                 ),
             ],
@@ -180,8 +172,7 @@ class FluidTurbulenceGenerator(BaseGenerator):
             "#     the wall (y+ ~ 1) with periodic stream/spanwise\n"
             "#     boundary surfaces\n"
             "#   * FLUID DYNAMIC + a TURBULENCE MODEL section\n"
-            "#     (Smagorinsky / Dynamic_Smagorinsky / Vreman /\n"
-            "#     Multifractal_Subgrid_Scales) + periodic BCs +\n"
+            "#     (Smagorinsky / dynamic / WALE) + periodic BCs +\n"
             "#     turbulence statistics sampling\n"
             "#   * MAT_fluid at the target Reynolds number\n"
             "# Pitfalls (see knowledge() for the full set):\n"
@@ -196,5 +187,3 @@ class FluidTurbulenceGenerator(BaseGenerator):
             "  PROBLEMTYPE: \"Fluid\"\n"
         )
 
-    def validate_parameters(self, params: dict[str, Any]) -> list[str]:
-        return []

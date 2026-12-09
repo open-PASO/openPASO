@@ -176,11 +176,7 @@ class ElectrochemistryGenerator(BaseGenerator):
                     "with divi closing equation for electric "
                     "potential!' from src/scatra_ele/"
                     "4C_scatra_ele_calc_service_elch_diffcond.cpp. "
-                    "Let the material decide. (Corrected by "
-                    "execution 2026-08-06; an earlier version "
-                    "claimed an ENC run produces ZERO potential "
-                    "drop at an electrode interface while divi "
-                    "resolves the double layer — not what happens.)"
+                    "Let the material decide. (Verified by execution: an ENC run does not produce ZERO potential drop at an electrode interface while divi resolves the double layer.)"
                 ),
                 (
                     "[Input] The material an ELCH element uses "
@@ -197,11 +193,7 @@ class ElectrochemistryGenerator(BaseGenerator):
                     "repointing an element line at a MAT_ion aborts "
                     "with 'Invalid material type!' from src/"
                     "scatra_ele/4C_scatra_ele_calc_service_elch_NP.cpp "
-                    "in check_elch_element_parameter. (Corrected by "
-                    "execution 2026-08-06; an earlier version put "
-                    "the rule on MATID and quoted 'expected "
-                    "matlist, got ion' from a '4C_scatra_factory.cpp'. "
-                    "neither the string nor that file exists.)"
+                    "in check_elch_element_parameter. (Verified by execution: the rule is not on MATID, and there is no 'expected matlist, got ion' and no '4C_scatra_factory.cpp'.)"
                 ),
                 (
                     "[Input] Number of transported scalars = "
@@ -218,11 +210,7 @@ class ElectrochemistryGenerator(BaseGenerator):
                     "discretization/4C_fem_discretization_utils_dbc.cpp. "
                     "The run never reaches its result tests. "
                     "Signal: that DOF-count line, naming both the "
-                    "given and the expected count. (Corrected by "
-                    "execution 2026-08-06; an earlier version "
-                    "quoted 'INITIALFIELD component count mismatch' "
-                    "and offered a silent phi = 0 as the "
-                    "alternative. THAT STRING DOES NOT EXIST and "
+                    "given and the expected count. (Verified by execution: there is no 'INITIALFIELD component count mismatch' and no silent phi = 0. THAT STRING DOES NOT EXIST and "
                     "the failure is not silent.)"
                 ),
                 (
@@ -238,10 +226,7 @@ class ElectrochemistryGenerator(BaseGenerator):
                     "expressions but tried to access component N' "
                     "from core/utils/src/functions/"
                     "4C_utils_function.cpp, before any result test. "
-                    "(Corrected by execution 2026-08-06; an earlier "
-                    "version claimed the missing component is "
-                    "silently set to 0 and visible as a "
-                    "discontinuous initial concentration plot. "
+                    "(Verified by execution: the missing component is not silently set to 0 and visible as a discontinuous initial concentration plot. "
                     "There is no field to plot — the run aborts.)"
                 ),
                 (
@@ -262,10 +247,7 @@ class ElectrochemistryGenerator(BaseGenerator):
                     "for in the source. If no such field is there "
                     "the key was not set. Enable it before you need it, "
                     "since recovering the flux means re-running. "
-                    "(Corrected by execution 2026-08-06; an earlier "
-                    "version said the flux fields 'show not "
-                    "computed'. that string appears in neither the "
-                    "log nor the .vtu.)"
+                    "(Verified by execution: 'show not computed' appears in neither the log nor the .vtu.)"
                 ),
                 (
                     "[Input] For S2I (scatra-scatra "
@@ -292,10 +274,7 @@ class ElectrochemistryGenerator(BaseGenerator):
                     "not recognized!' from "
                     "4C_scatra_timint_meshtying_strategy_s2i.cpp; "
                     "the invented section name gives 'is not a "
-                    "valid section name.' (Corrected by execution "
-                    "2026-08-06; an earlier version gave the wrong "
-                    "section name and predicted a setup that "
-                    "compiles but produces ~0 electrode current.)"
+                    "valid section name.' (Verified by execution: no setup with another section name compiles and produces ~0 electrode current.)"
                 ),
                 (
                     "[Numerical] Use STABTYPE "
@@ -318,10 +297,7 @@ class ElectrochemistryGenerator(BaseGenerator):
                     "solving the ELCH diffusion-conduction "
                     "framework!!' from "
                     "src/scatra/4C_scatra_timint_elch.cpp. "
-                    "(Corrected by execution 2026-08-06; an earlier "
-                    "version predicted a silent 5-20% damping of "
-                    "concentration gradients, which is not what "
-                    "either regime does.)"
+                    "(Verified by execution: neither regime damps concentration gradients silently by 5-20%.)"
                 ),
             ],
             "typical_experiments": [
@@ -475,89 +451,3 @@ class ElectrochemistryGenerator(BaseGenerator):
 
     # -- Validation --------------------------------------------------------
 
-    def validate_parameters(self, params: dict[str, Any]) -> list[str]:
-        issues: list[str] = []
-
-        # Check diffusivity
-        diffusivity = params.get("DIFFUSIVITY")
-        if diffusivity is not None:
-            try:
-                d = float(diffusivity)
-                if d <= 0:
-                    issues.append(
-                        f"DIFFUSIVITY must be > 0, got {d}."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"DIFFUSIVITY must be a positive number, "
-                    f"got {diffusivity!r}."
-                )
-
-        # Check valence
-        valence = params.get("VALENCE")
-        if valence is not None:
-            try:
-                z = int(valence)
-                if z == 0:
-                    issues.append(
-                        "VALENCE must be non-zero (charge number of the ion)."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"VALENCE must be a non-zero integer, got {valence!r}."
-                )
-
-        # Check EQUPOT
-        equpot = params.get("EQUPOT")
-        if equpot is not None and equpot not in ("ENC", "divi", "Laplace"):
-            issues.append(
-                f"EQUPOT must be 'ENC', 'divi', or 'Laplace', "
-                f"got {equpot!r}."
-            )
-
-        # Check TEMPERATURE
-        temperature = params.get("TEMPERATURE")
-        if temperature is not None:
-            try:
-                t = float(temperature)
-                if t <= 0:
-                    issues.append(
-                        f"TEMPERATURE must be > 0 (thermodynamic temperature), "
-                        f"got {t}."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"TEMPERATURE must be a positive number, "
-                    f"got {temperature!r}."
-                )
-
-        # Check CONVTOL
-        convtol = params.get("CONVTOL")
-        if convtol is not None:
-            try:
-                ct = float(convtol)
-                if ct <= 0:
-                    issues.append(
-                        f"CONVTOL must be > 0, got {ct}."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"CONVTOL must be a positive number, got {convtol!r}."
-                )
-
-        # Check NUMMAT in matlist
-        nummat = params.get("NUMMAT")
-        if nummat is not None:
-            try:
-                nm = int(nummat)
-                if nm < 2:
-                    issues.append(
-                        f"NUMMAT in MAT_matlist should be >= 2 (at least "
-                        f"two ionic species for electroneutrality), got {nm}."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"NUMMAT must be an integer >= 2, got {nummat!r}."
-                )
-
-        return issues

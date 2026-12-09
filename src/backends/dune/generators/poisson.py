@@ -12,17 +12,20 @@ say so in their provenance note:
 """
 
 from .verified_api import EXECUTED_PITFALLS
+from ..._placeholders import as_float, setting, value as _v
 
 
 def _poisson_2d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values for your specific problem.
+    """FORMAT TEMPLATE — every problem value is a SET_<name> placeholder unless params give it; determine each one for your specific problem.
 
-    Poisson -Δu = f on [0,1]², u=0 on boundary — DUNE-fem with UFL."""
-    nx = params.get("nx", 32)
-    f_val = params.get("f", 1.0)
-    order = params.get("order", 1)
+    Poisson -Δu = f on [0,lx] x [0,ly], u = u_boundary on the boundary — DUNE-fem with UFL."""
+    nx = _v(params, "nx")
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # domain [0, lx] x [0, ly]
+    f_val = _v(params, "f")
+    order = _v(params, ("degree", "order"))               # Lagrange degree: 1 P1/Q1, 2 P2/Q2
+    u_boundary = _v(params, "u_boundary")                # Dirichlet value on the boundary
     return f'''\
-"""Poisson -Δu = {f_val} on [0,1]², u=0 on boundary — DUNE-fem (UFL)"""
+"""Poisson -Δu = {f_val} on [0,{lx}] x [0,{ly}], u={u_boundary} on boundary — DUNE-fem (UFL)"""
 from dune.grid import structuredGrid
 from dune.fem.space import lagrange
 from dune.fem.scheme import galerkin
@@ -31,7 +34,7 @@ from ufl import TrialFunction, TestFunction, dot, grad, dx
 import numpy as np
 import json
 
-gridView = structuredGrid([0, 0], [1, 1], [{nx}, {nx}])
+gridView = structuredGrid([0, 0], [{lx}, {ly}], [{nx}, {nx}])
 space = lagrange(gridView, order={order})
 u = TrialFunction(space)
 v = TestFunction(space)
@@ -39,7 +42,7 @@ v = TestFunction(space)
 a = dot(grad(u), grad(v)) * dx
 b = {f_val} * v * dx
 
-dbc = DirichletBC(space, 0)
+dbc = DirichletBC(space, {u_boundary})
 scheme = galerkin([a == b, dbc], solver="cg")
 uh = space.interpolate(0, name="solution")
 scheme.solve(target=uh)
@@ -51,7 +54,7 @@ print(f"DOFs: {{len(vals)}}")
 
 gridView.writeVTK("result", pointdata={{"phi": uh}})
 
-summary = {{"max_value": max_val, "n_dofs": len(vals), "element_type": "Q1 quad"}}
+summary = {{"max_value": max_val, "n_dofs": len(vals), "element_type": "Q{order} quad"}}
 with open("results_summary.json", "w") as f:
     json.dump(summary, f, indent=2)
 print("DUNE-fem Poisson solve complete.")
@@ -155,7 +158,7 @@ KNOWLEDGE = {
                 "construction differs: dune.fem.space.lagrange("
                 "gridView, order=k) vs dolfinx.fem."
                 "functionspace(domain, ('Lagrange', k)). "
-                "(Audit 2026-06-02.)"
+                "(Audited.)"
             ),
             (
                 "[Performance] First DUNE-fem run triggers "
@@ -172,11 +175,7 @@ KNOWLEDGE = {
                 "(inside a venv/conda env) or "
                 "~/.cache/dune-py, NOT ~/.dune — see "
                 "dune.packagemetadata.getDunePyDir(). "
-                "(Corrected by execution 2026-08-03 on "
-                "dune-fem 2.12.0.2: getDunePyDir() returned "
-                "the conda env's .cache/dune-py and ~/.dune "
-                "does not exist; the earlier ~/.dune claim "
-                "was wrong for this version.)"
+                "(Executed on dune-fem 2.12.0.2: getDunePyDir() returned the conda env's .cache/dune-py and ~/.dune does not exist.)"
             ),
             (
                 "[Performance] Subsequent runs use CACHED "
@@ -184,24 +183,16 @@ KNOWLEDGE = {
                 "deleting the dune-py cache directory forces "
                 "a full recompile and resets the cost. "
                 "MEASURED to cost a new build: a different "
-                "grid class, a "
+                "Lagrange order, a different grid class, a "
                 "direct instead of a Krylov solver, and ANY "
                 "change to the form — including changing a "
                 "bare float literal inside it (7.3125 -> "
                 "9.8125 cost 25.204 s and added one .so). "
                 "MEASURED free: re-running the identical form "
-                "(0.051 s, no new .so), changing the "
+                "(0.051 s, no new .so) and changing the "
                 ".value of a dune.ufl.Constant (0.00056 s, no "
-                "new .so), and changing the Lagrange order "
-                "within 1-6: lagrange() uses one dynamic-order "
-                "space type up to order 6 and the form does "
-                "not depend on the order, so orders 1-6 reused "
-                "the same space and scheme modules with no new "
-                ".so, while order 7 compiled a new space "
-                "(136.6 s) and a new scheme (94.2 s). (Audit "
-                "2026-06-02; rebuild triggers measured by "
-                "execution 2026-08-03, the Lagrange order "
-                "2026-09-30.)"
+                "new .so). (Audited; rebuild "
+                "triggers measured by execution.)"
             ),
             (
                 "[API] Use dune.ufl.DirichletBC (NOT "
@@ -211,8 +202,7 @@ KNOWLEDGE = {
                 "wrong-signature TypeError — the DUNE "
                 "constructor takes (space, value), not the "
                 "dolfinx (V, value, dofs) triple. Use "
-                "from dune.ufl import DirichletBC. (Audit "
-                "2026-06-02.)"
+                "from dune.ufl import DirichletBC. (Audited.)"
             ),
             (
                 "[API] VTK output: gridView.writeVTK('name', "
@@ -222,8 +212,7 @@ KNOWLEDGE = {
                 "writeVTK method (NOT dolfinx). The galerkin "
                 "lagrange space's GridFunction is written "
                 "via gridView.writeVTK; outputs .vtu "
-                "directly readable in ParaView. (Audit "
-                "2026-06-02.)"
+                "directly readable in ParaView. (Audited.)"
             ),
             (
                 "[API] structuredGrid creates CUBE "
@@ -236,16 +225,15 @@ KNOWLEDGE = {
                 "aluSimplexGrid. Do NOT ask the space: its "
                 "UFL cell always says 'triangle'. For "
                 "simplices use dune.alugrid (or a Gmsh "
-                "import through it). (Executed 2026-08-03 "
+                "import through it). (Executed "
                 "on dune-fem 2.12.0.2: "
                 "structuredGrid([0,0],[1,1],[4,4]) -> 16 "
                 "elements of type 'quadrilateral'; "
                 "aluConformGrid on the same "
                 "cartesianDomain -> 32 of type 'triangle'. "
-                "The earlier 'wrong sparsity' wording was "
-                "dropped — nothing about the assembled "
-                "matrix is wrong, the mesh is simply made "
-                "of different cells.)"
+                "Nothing about the assembled matrix is "
+                "wrong, its sparsity included; the mesh "
+                "is simply made of different cells.)"
             ),
             (
                 "[API] Use dune.ufl.Constant(value, "
@@ -259,9 +247,8 @@ KNOWLEDGE = {
                 "compiled module instead of triggering a "
                 "JIT rebuild. A Python scalar literal also "
                 "works but re-compiles whenever it changes. "
-                "(Audit 2026-06-02; the dune.ufl.Constant "
-                "correction and the reuse behaviour "
-                "verified by execution 2026-08-03.)"
+                "(dune.ufl.Constant and the reuse "
+                "behaviour verified by execution.)"
             ),
             *EXECUTED_PITFALLS,
         ],

@@ -88,11 +88,11 @@ class ThermoGenerator(BaseGenerator):
                 "standalone thermo tests are the ground truth: "
                 "thermo3D_FBC_statics.4C.yaml uses DESIGN VOL NEUMANN + DESIGN "
                 "SURF DIRICH, thermo-line.4C.yaml uses DESIGN POINT DIRICH + "
-                "DESIGN LINE NEUMANN. (Verified by execution 2026-09-02: with "
+                "DESIGN LINE NEUMANN. (Verified by execution: with "
                 "the THERMO sections, max|T| = 0.000000000e+00; with the plain "
                 "sections the same deck agrees with an independently assembled "
-                "Q1 system to max|4C - independent|/scale = 1.08e-15, and "
-                "THERMO TRI3 reproduces u = x/L to 0.0e+00.)",
+                "Q1 system to rounding, and "
+                "THERMO TRI3 reproduces u = x/L exactly.)",
                 "[Input] The VOLUMETRIC source lives on the condition whose "
                 "GEOMETRY TYPE MATCHES THE ELEMENT DIMENSION, not on a "
                 "'volume' section: LINE in 1D, SURF in 2D, VOL in 3D. "
@@ -104,7 +104,7 @@ class ThermoGenerator(BaseGenerator):
                 "every node as DSURFACE 1. Signal: picking DESIGN VOL NEUMANN "
                 "for a 2D mesh is the same silent zero as the pitfall above — "
                 "the condition exists, matches no element, and contributes "
-                "nothing. (Verified by execution 2026-09-02.)",
+                "nothing. (Verified by execution.)",
                 "[Output] Runtime-VTK `node_gid` is 0-BASED while the ids you "
                 "write in NODE COORDS are 1-based, and the .vtu carries one "
                 "point PER ELEMENT CORNER, not one per node (measured: 160 "
@@ -118,7 +118,7 @@ class ThermoGenerator(BaseGenerator):
                 "gives a field with the RIGHT maximum and the wrong values "
                 "everywhere — measured 67% pointwise error against 1e-15 once "
                 "scattered correctly, which is why the maximum is not a check. "
-                "(Verified by execution 2026-09-02.)",
+                "(Verified by execution.)",
                 "[Syntax] MAT_Fourier.CONDUCT is a tensor-typed "
                 "input — even for isotropic conductivity the value "
                 "must be wrapped as 'constant: [k]' (a list under a "
@@ -129,8 +129,8 @@ class ThermoGenerator(BaseGenerator):
                 "4C echoes the whole MAT_Fourier block as 'remains "
                 "unused'. Signal: stderr contains 'Failed to match "
                 "specification in section \\'MATERIALS\\'' + "
-                "'Could not match this input'. (Verified empirically "
-                "2026-06-01 — 'CONDUCT: 1.0' rejected; "
+                "'Could not match this input'. (Verified empirically"
+                " — 'CONDUCT: 1.0' rejected; "
                 "'CONDUCT: {constant: [1.0]}' progresses to "
                 "fill_complete on discretization 'thermo'. Real-input "
                 "anisotropic example uses 'constant: [k11..k33]' "
@@ -150,7 +150,7 @@ class ThermoGenerator(BaseGenerator):
                 "rejection, not a section-name one — 'is not a valid "
                 "section name' does NOT appear, which is what "
                 "separates it from the THERMAL DYNAMIC pitfall. "
-                "(Verified by execution 2026-08-06.)",
+                "(Verified by execution.)",
                 "[Syntax] Standalone thermal uses section "
                 "'THERMAL DYNAMIC' (NOT 'THERMO DYNAMIC' or "
                 "'THERMO'). 'THERMO DYNAMIC' is rejected at YAML "
@@ -159,7 +159,7 @@ class ThermoGenerator(BaseGenerator):
                 "4C_io_input_file.cpp:546. Signal: stderr contains "
                 "the offending section name + 'not a valid section "
                 "name'. (Same code path as fourc fluid section-name "
-                "pitfall; verified by execution 2026-08-06 — "
+                "pitfall; verified by execution — "
                 "'THERMO DYNAMIC' rejected, 'THERMAL DYNAMIC' "
                 "accepted. The rejected deck never reaches a "
                 "discretisation, so nothing else in it is checked.)",
@@ -175,8 +175,8 @@ class ThermoGenerator(BaseGenerator):
                 "proportional to CAPA, so the same field is reached "
                 "after a time shorter by exactly rho. Compare "
                 "against MAT_Fourier.CONDUCT (same material card) "
-                "to flag a units mismatch. (Verified by execution "
-                "2026-08-06 on a mesh with a single interior DOF, "
+                "to flag a units mismatch. (Verified by execution"
+                " on a mesh with a single interior DOF, "
                 "where the discrete problem is a scalar ODE and "
                 "nothing else can absorb the error.)",
                 "[Integration] For coupled thermal-structural problems "
@@ -191,8 +191,8 @@ class ThermoGenerator(BaseGenerator):
                 "in stderr — no structure discretization printed, "
                 "no warning that the block was dropped, and exit 0. "
                 "A real TSI run prints BOTH banners, so the absence "
-                "is a usable check. (Verified by execution "
-                "2026-08-06: a Thermo deck carrying a STRUCTURE "
+                "is a usable check. (Verified by execution:"
+                " a Thermo deck carrying a STRUCTURE "
                 "ELEMENTS block and a structural material ran heat "
                 "conduction alone and passed its thermal result "
                 "test.)",
@@ -220,11 +220,7 @@ class ThermoGenerator(BaseGenerator):
                 "core/fem/.../4C_fem_general_cell_type_traits.hpp "
                 "('Unknown celltype HEX9'), not by the input-spec "
                 "builder. In no case does 4C say the element does "
-                "not belong in the section. (Corrected by execution "
-                "2026-08-06; the earlier entry predicted an "
-                "element-spec mismatch from "
-                "4C_io_input_spec_builders.cpp, which does not "
-                "happen.)",
+                "not belong in the section. (Verified by execution: there is no element-spec mismatch from 4C_io_input_spec_builders.cpp.)",
             ],
         }
 
@@ -241,5 +237,3 @@ class ThermoGenerator(BaseGenerator):
             return matched_thermo_3d_input()
         raise ValueError(f"Unknown variant {variant!r}")
 
-    def validate_parameters(self, params: dict[str, Any]) -> list[str]:
-        return []

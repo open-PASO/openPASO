@@ -24,117 +24,110 @@ KNOWLEDGE = {'description': 'Poisson problem -div(grad(u)) = f solved WITHOUT ev
                 'form ufl.action(a, ui) with ui holding the current trial vector. '
                 'Memory stays O(n_dofs) per process instead of O(nnz), which is what '
                 'makes very large 3D or high-order runs feasible.',
- 'minimal_working_example': '"""Matrix-free CG Poisson (dolfinx 0.10). Reference-free '
-                            'self-checks."""\n'
-                            'from mpi4py import MPI\n'
-                            'import numpy as np\n'
-                            'import dolfinx\n'
-                            'import ufl\n'
-                            'from dolfinx import fem, la, mesh\n'
-                            '\n'
-                            'dtype = dolfinx.default_scalar_type\n'
-                            'comm = MPI.COMM_WORLD\n'
-                            'msh = mesh.create_unit_square(comm, 24, 24)\n'
-                            'V = fem.functionspace(msh, ("Lagrange", 2))\n'
-                            '\n'
-                            'tdim = msh.topology.dim\n'
-                            'msh.topology.create_connectivity(tdim - 1, tdim)\n'
-                            'facets = mesh.exterior_facet_indices(msh.topology)\n'
-                            'bdofs = fem.locate_dofs_topological(V, tdim - 1, facets)\n'
-                            'uD = fem.Function(V, dtype=dtype)\n'
-                            'uD.interpolate(lambda x: 0.5 * x[0])            # '
-                            'inhomogeneous Dirichlet data\n'
-                            'bc = fem.dirichletbc(uD, bdofs)\n'
-                            '\n'
-                            'u, v = ufl.TrialFunction(V), ufl.TestFunction(V)\n'
-                            'x = ufl.SpatialCoordinate(msh)\n'
-                            'f = 10.0 * ufl.exp(-((x[0] - 0.5) ** 2 + (x[1] - 0.5) ** '
-                            '2) / 0.02)\n'
-                            'a = ufl.inner(ufl.grad(u), ufl.grad(v)) * ufl.dx\n'
-                            'L_fem = fem.form(ufl.inner(f, v) * ufl.dx, dtype=dtype)\n'
-                            '\n'
-                            'ui = fem.Function(V, dtype=dtype)\n'
-                            'M_fem = fem.form(ufl.action(a, ui), dtype=dtype)\n'
-                            '\n'
-                            'def action_A(xv, yv):\n'
-                            '    ui.x.array[:] = xv.array\n'
-                            '    ui.x.scatter_forward()\n'
-                            '    yv.array[:] = 0.0\n'
-                            '    fem.assemble_vector(yv.array, M_fem)\n'
-                            '    yv.scatter_reverse(la.InsertMode.add)\n'
-                            '    bc.set(yv.array, alpha=0.0)\n'
-                            '\n'
-                            'b = fem.assemble_vector(L_fem)\n'
-                            'ui.x.array[:] = 0.0\n'
-                            'bc.set(ui.x.array, alpha=-1.0)\n'
-                            'fem.assemble_vector(b.array, M_fem)\n'
-                            'b.scatter_reverse(la.InsertMode.add)\n'
-                            'bc.set(b.array, alpha=0.0)\n'
-                            'b.scatter_forward()\n'
-                            'nr = b.index_map.size_local\n'
-                            '\n'
-                            'def gdot(v0, v1):\n'
-                            '    return comm.allreduce(np.vdot(v0[:nr], v1[:nr]), '
-                            'MPI.SUM)\n'
-                            '\n'
-                            'def cg(xv, bv, max_iter=1000, rtol=1e-10):\n'
-                            '    yv = la.vector(bv.index_map, 1, dtype)\n'
-                            '    action_A(xv, yv)\n'
-                            '    r = bv.array - yv.array\n'
-                            '    p = la.vector(bv.index_map, 1, dtype)\n'
-                            '    p.array[:] = r\n'
-                            '    rn0 = rn = gdot(r, r)\n'
-                            '    for k in range(max_iter):\n'
-                            '        action_A(p, yv)\n'
-                            '        alpha = rn / gdot(p.array, yv.array)\n'
-                            '        xv.array[:] += alpha * p.array\n'
-                            '        r -= alpha * yv.array\n'
-                            '        rn, rn_old = gdot(r, r), rn\n'
-                            '        if rn / rn0 < rtol ** 2:\n'
-                            '            xv.scatter_forward()\n'
-                            '            return k + 1, True\n'
-                            '        p.array[:] = (rn / rn_old) * p.array + r\n'
-                            '    xv.scatter_forward()\n'
-                            '    return max_iter, False\n'
-                            '\n'
-                            'uh = fem.Function(V, dtype=dtype)\n'
-                            'its, converged = cg(uh.x, b)\n'
-                            'assert converged, "matrix-free CG hit max_iter without '
-                            'reaching rtol"\n'
-                            'bc.set(uh.x.array, alpha=1.0)\n'
-                            'uh.x.scatter_forward()\n'
-                            '\n'
-                            'ui.x.array[:] = uh.x.array\n'
-                            'ui.x.scatter_forward()\n'
-                            'res = la.vector(b.index_map, 1, dtype)\n'
-                            'res.array[:] = 0.0\n'
-                            'fem.assemble_vector(res.array, M_fem)\n'
-                            'res.scatter_reverse(la.InsertMode.add)\n'
-                            'rhs = fem.assemble_vector(L_fem)\n'
-                            'rhs.scatter_reverse(la.InsertMode.add)\n'
-                            'res.array[:] -= rhs.array\n'
-                            'bc.set(res.array, alpha=0.0)\n'
-                            'rel_res = float(np.sqrt(gdot(res.array, res.array) / '
-                            'gdot(rhs.array, rhs.array)))\n'
-                            'bc_err = comm.allreduce(\n'
-                            '    float(np.abs(uh.x.array[bdofs] - '
-                            'uD.x.array[bdofs]).max(initial=0.0)), MPI.MAX)\n'
-                            'gmin = comm.allreduce(float(uh.x.array[:nr].min()), '
-                            'MPI.MIN)\n'
-                            'gmax = comm.allreduce(float(uh.x.array[:nr].max()), '
-                            'MPI.MAX)\n'
-                            'if comm.rank == 0:\n'
-                            '    print(f"matrix-free CG: converged={converged} '
-                            'iterations={its} "\n'
-                            '          f"dofs={V.dofmap.index_map.size_global}")\n'
-                            '    print(f"relative Galerkin residual over free DOFs = '
-                            '{rel_res:.3e}")\n'
-                            '    print(f"max |u - u_D| on Dirichlet DOFs = '
-                            '{bc_err:.3e}")\n'
-                            '    print(f"global u range = [{gmin:.6f}, {gmax:.6f}] '
-                            'finite={np.isfinite(gmax)}")\n'
-                            'assert rel_res < 1e-6 and bc_err < 1e-12 and '
-                            'np.isfinite(gmax)\n',
+ # Settings of the served snippet below (not problem values): the bounds of its asserts decide only whether
+ # the snippet stops on its own self-check (a refusal of that run), never a verdict on an agent's result.
+ # Its problem values are named placeholders SET_<name> (D7, batch 10G item 3); set to
+ # its worked case, it prints what it printed before.
+ 'minimal_working_example': ('"""Matrix-free CG Poisson (dolfinx 0.10). Reference-free self-checks."""\n'
+                             '# Its problem values are named placeholders SET_<name>: set each one for your problem, then run it\n'
+                             '# (a placeholder left unset stops it with a NameError that names it).\n'
+                             'from mpi4py import MPI\n'
+                             'import numpy as np\n'
+                             'import dolfinx\n'
+                             'import ufl\n'
+                             'from dolfinx import fem, la, mesh\n'
+                             '\n'
+                             'dtype = dolfinx.default_scalar_type\n'
+                             'comm = MPI.COMM_WORLD\n'
+                             'msh = mesh.create_rectangle(comm, [[0.0, 0.0], [SET_lx, SET_ly]], [SET_nx, SET_ny])\n'
+                             'V = fem.functionspace(msh, ("Lagrange", SET_degree))\n'
+                             '\n'
+                             'tdim = msh.topology.dim\n'
+                             'msh.topology.create_connectivity(tdim - 1, tdim)\n'
+                             'facets = mesh.exterior_facet_indices(msh.topology)\n'
+                             'bdofs = fem.locate_dofs_topological(V, tdim - 1, facets)\n'
+                             'uD = fem.Function(V, dtype=dtype)\n'
+                             'uD.interpolate(lambda x: SET_g_slope * x[0])    # inhomogeneous Dirichlet data, g = slope * x\n'
+                             'bc = fem.dirichletbc(uD, bdofs)\n'
+                             '\n'
+                             'u, v = ufl.TrialFunction(V), ufl.TestFunction(V)\n'
+                             'x = ufl.SpatialCoordinate(msh)\n'
+                             'f = SET_f_amp * ufl.exp(-((x[0] - SET_f_xc) ** 2 + (x[1] - SET_f_yc) ** 2) / SET_f_w)\n'
+                             'a = ufl.inner(ufl.grad(u), ufl.grad(v)) * ufl.dx\n'
+                             'L_fem = fem.form(ufl.inner(f, v) * ufl.dx, dtype=dtype)\n'
+                             '\n'
+                             'ui = fem.Function(V, dtype=dtype)\n'
+                             'M_fem = fem.form(ufl.action(a, ui), dtype=dtype)\n'
+                             '\n'
+                             'def action_A(xv, yv):\n'
+                             '    ui.x.array[:] = xv.array\n'
+                             '    ui.x.scatter_forward()\n'
+                             '    yv.array[:] = 0.0\n'
+                             '    fem.assemble_vector(yv.array, M_fem)\n'
+                             '    yv.scatter_reverse(la.InsertMode.add)\n'
+                             '    bc.set(yv.array, alpha=0.0)\n'
+                             '\n'
+                             'b = fem.assemble_vector(L_fem)\n'
+                             'ui.x.array[:] = 0.0\n'
+                             'bc.set(ui.x.array, alpha=-1.0)\n'
+                             'fem.assemble_vector(b.array, M_fem)\n'
+                             'b.scatter_reverse(la.InsertMode.add)\n'
+                             'bc.set(b.array, alpha=0.0)\n'
+                             'b.scatter_forward()\n'
+                             'nr = b.index_map.size_local\n'
+                             '\n'
+                             'def gdot(v0, v1):\n'
+                             '    return comm.allreduce(np.vdot(v0[:nr], v1[:nr]), MPI.SUM)\n'
+                             '\n'
+                             'def cg(xv, bv, max_iter=1000, rtol=1e-10):\n'
+                             '    yv = la.vector(bv.index_map, 1, dtype)\n'
+                             '    action_A(xv, yv)\n'
+                             '    r = bv.array - yv.array\n'
+                             '    p = la.vector(bv.index_map, 1, dtype)\n'
+                             '    p.array[:] = r\n'
+                             '    rn0 = rn = gdot(r, r)\n'
+                             '    for k in range(max_iter):\n'
+                             '        action_A(p, yv)\n'
+                             '        alpha = rn / gdot(p.array, yv.array)\n'
+                             '        xv.array[:] += alpha * p.array\n'
+                             '        r -= alpha * yv.array\n'
+                             '        rn, rn_old = gdot(r, r), rn\n'
+                             '        if rn / rn0 < rtol ** 2:\n'
+                             '            xv.scatter_forward()\n'
+                             '            return k + 1, True\n'
+                             '        p.array[:] = (rn / rn_old) * p.array + r\n'
+                             '    xv.scatter_forward()\n'
+                             '    return max_iter, False\n'
+                             '\n'
+                             'uh = fem.Function(V, dtype=dtype)\n'
+                             'its, converged = cg(uh.x, b)\n'
+                             'assert converged, "matrix-free CG hit max_iter without reaching rtol"\n'
+                             'bc.set(uh.x.array, alpha=1.0)\n'
+                             'uh.x.scatter_forward()\n'
+                             '\n'
+                             'ui.x.array[:] = uh.x.array\n'
+                             'ui.x.scatter_forward()\n'
+                             'res = la.vector(b.index_map, 1, dtype)\n'
+                             'res.array[:] = 0.0\n'
+                             'fem.assemble_vector(res.array, M_fem)\n'
+                             'res.scatter_reverse(la.InsertMode.add)\n'
+                             'rhs = fem.assemble_vector(L_fem)\n'
+                             'rhs.scatter_reverse(la.InsertMode.add)\n'
+                             'res.array[:] -= rhs.array\n'
+                             'bc.set(res.array, alpha=0.0)\n'
+                             'rel_res = float(np.sqrt(gdot(res.array, res.array) / gdot(rhs.array, rhs.array)))\n'
+                             'bc_err = comm.allreduce(\n'
+                             '    float(np.abs(uh.x.array[bdofs] - uD.x.array[bdofs]).max(initial=0.0)), MPI.MAX)\n'
+                             'gmin = comm.allreduce(float(uh.x.array[:nr].min()), MPI.MIN)\n'
+                             'gmax = comm.allreduce(float(uh.x.array[:nr].max()), MPI.MAX)\n'
+                             'if comm.rank == 0:\n'
+                             '    print(f"matrix-free CG: converged={converged} iterations={its} "\n'
+                             '          f"dofs={V.dofmap.index_map.size_global}")\n'
+                             '    print(f"relative Galerkin residual over free DOFs = {rel_res:.3e}")\n'
+                             '    print(f"max |u - u_D| on Dirichlet DOFs = {bc_err:.3e}")\n'
+                             '    print(f"global u range = [{gmin:.6f}, {gmax:.6f}] finite={np.isfinite(gmax)}")\n'
+                             '# SETTINGS: the numbers in the asserts below decide only whether this example stops (a refusal to finish), never a verdict.\n'
+                             'assert rel_res < 1e-6 and bc_err < 1e-12 and np.isfinite(gmax)\n'),
  'function_space': {'REQUIRED': 'V = fem.functionspace(msh, ("Lagrange", degree))\n'
                                 'ui = fem.Function(V, '
                                 'dtype=dolfinx.default_scalar_type)   # holds the '
@@ -275,14 +268,12 @@ KNOWLEDGE = {'description': 'Poisson problem -div(grad(u)) = f solved WITHOUT ev
               'CG iteration - recompiling inside the loop is the single biggest '
               "avoidable cost. Signal: `AttributeError: 'Form' object has no attribute "
               "'action'` raised at the line that builds M. If you skip fem.form and "
-              'hand the raw UFL form to fem.assemble_vector, the previously quoted '
-              'message "RuntimeError: cannot assemble: form has not been compiled" '
-              'does NOT appear, and WHICH AttributeError you get depends on the call '
+              'hand the raw UFL form to fem.assemble_vector, the message "RuntimeError: cannot assemble: form has not been compiled" does NOT appear, and WHICH AttributeError you get depends on the call '
               "form: the two-argument in-place call fem.assemble_vector(y.array, M) "
               "gives `AttributeError: 'Form' object has no attribute '_cpp_object'`, "
               "while the one-argument fem.assemble_vector(M) gives `AttributeError: "
               "'Form' object has no attribute 'function_spaces'` instead. Match on the "
-              "AttributeError, not on one of the two attribute names. (Verified by execution on dolfinx 0.10.0, 2026-08-06.)",
+              "AttributeError, not on one of the two attribute names. (Verified by execution on dolfinx 0.10.0.)",
               '[API] The in-place assembly entry point is '
               '`fem.assemble_vector(b.array, M_fem)` - first argument is the numpy '
               'ARRAY, not the la.Vector. The one-argument call `b = '
@@ -290,9 +281,7 @@ KNOWLEDGE = {'description': 'Poisson problem -div(grad(u)) = f solved WITHOUT ev
               '`dolfinx.la.Vector`, which is how you create b in the first place. '
               'Signal: passing the la.Vector as the first argument of the two-argument '
               "form gives `AttributeError: 'Vector' object has no attribute "
-              '\'function_spaces\'`. The previously quoted messages "TypeError: '
-              'assemble_vector() takes positional argument" and "expected ndarray, got '
-              'Vector" do NOT reproduce on dolfinx 0.10.0.',
+              '\'function_spaces\'`. The messages "TypeError: assemble_vector() takes positional argument" and "expected ndarray, got Vector" do NOT appear on dolfinx 0.10.0.',
               '[Numerical] Zero the Dirichlet entries of the output of EVERY operator '
               'application (`bc.set(y.array, alpha=0.0)` at the end of action_A). '
               'Without it the constrained rows feed the unconstrained ones and CG has '
@@ -300,8 +289,7 @@ KNOWLEDGE = {'description': 'Poisson problem -div(grad(u)) = f solved WITHOUT ev
               'iteration 100, 3.4e+30 at iteration 160 - and the returned field '
               'reaches max(u) = 1.7e+31 while min(u) still equals the boundary value, '
               'so a min-only sanity print looks innocent. This is a SERIAL failure; it '
-              'does not need MPI to show up. The previously quoted signal ("CG '
-              'iteration count balloons (>200) ... final L2 error ~1e-1 instead of '
+              'does not need MPI to show up. Reading it as ("CG iteration count balloons (>200) ... final L2 error ~1e-1 instead of '
               '~1e-6") understates it by thirty orders of magnitude.',
               '[Integration] After the CG loop, `bc.set(u.x.array, alpha=1.0)` writes '
               'the prescribed Dirichlet values into the solution. From that moment on, '
@@ -378,6 +366,9 @@ KNOWLEDGE = {'description': 'Poisson problem -div(grad(u)) = f solved WITHOUT ev
               'solution.']}
 
 
+from ..._placeholders import as_float, is_placeholder, setting, value as _v
+
+
 def generate(variant: str, params: dict) -> str:
     if variant not in VARIANTS:
         raise ValueError(
@@ -387,17 +378,19 @@ def generate(variant: str, params: dict) -> str:
 
 
 def _matrix_free_poisson_2d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate
-    values for your specific problem.
+    """FORMAT TEMPLATE — every problem value is a SET_<name> placeholder
+    unless params give it; determine each one for your specific problem.
 
-    Matrix-free CG Poisson on a unit-square mesh. Default exact
+    Matrix-free CG Poisson on a rectangle mesh. The template's exact
     solution: u_D = 1 + x^2 + 2*y^2 with f = -6 (so -Δu = f and
     u|_∂Ω = u_D). The L2 error is reported."""
-    nx = params.get("nx", 12)
-    ny = params.get("ny", 12)
-    degree = params.get("degree", 2)
-    rtol = params.get("rtol", 1e-6)
-    max_iter = params.get("max_iter", 200)
+    nx = _v(params, "nx")
+    ny = _v(params, "ny")
+    degree = _v(params, "degree")
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # the rectangle [0,lx] x [0,ly]
+    # settings (not problem values): the CG stop, relative residual rtol, and its iteration cap
+    rtol = setting(params, "rtol", 1e-6)
+    max_iter = setting(params, "max_iter", 200)
     return f'''\
 """Matrix-free conjugate-gradient Poisson — FEniCSx/dolfinx
 Mirrors upstream demo_poisson_matrix_free.py.
@@ -413,7 +406,7 @@ dtype = dolfinx.default_scalar_type
 real_type = np.real(dtype(0.0)).dtype
 comm = MPI.COMM_WORLD
 mesh = dolfinx.mesh.create_rectangle(
-    comm, [[0.0, 0.0], [1.0, 1.0]], ({nx}, {ny}),
+    comm, [[0.0, 0.0], [{lx}, {ly}]], ({nx}, {ny}),
     dtype=real_type,
 )
 degree = {degree}
@@ -507,7 +500,7 @@ err = L2Norm(u - uD)
 print(f"Matrix-free CG: iters={{iters}} rtol={rtol} "
       f"L2_error={{err:.4e}}")
 
-# Output: ADIOS2 .bp directory via dolfinx VTXWriter (Lagrange OK); dolfinx.io.VTKFile writes .pvd/.vtu.
+# Output: .vtu via dolfinx VTXWriter (Lagrange OK).
 with dolfinx.io.VTXWriter(mesh.comm, "result.bp", [u], "BP4") as vtx:
     vtx.write(0.0)
 

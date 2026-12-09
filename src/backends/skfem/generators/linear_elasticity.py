@@ -1,16 +1,21 @@
 """scikit-fem linear elasticity generators and knowledge."""
 
 
+from ..._placeholders import as_float, expression, is_placeholder, setting, value as _v
+
+
 def _elasticity_2d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values for your specific problem.
+    """FORMAT TEMPLATE — every problem value is a SET_<name> placeholder unless params give it; determine each one for your specific problem.
 
     Linear elasticity on rectangular domain, fixed left edge, body force."""
-    nx = params.get("nx", 40)
-    ny = params.get("ny", 4)
-    lx = params.get("lx", 10.0)
-    ly = params.get("ly", 1.0)
-    E = params.get("E", 1000.0)
-    nu = params.get("nu", 0.3)
+    nx = _v(params, "nx")
+    ny = _v(params, "ny")
+    lx = _v(params, "lx")
+    ly = _v(params, "ly")
+    E = _v(params, "E")
+    nu = _v(params, "nu")
+    fx, fy = _v(params, "fx"), _v(params, "fy")          # the body force
+    u_left_x, u_left_y = _v(params, "u_left_x"), _v(params, "u_left_y")   # the support: the left edge's displacement
     return f'''\
 """Linear elasticity: rectangular domain, fixed left — scikit-fem"""
 from skfem import *
@@ -30,16 +35,19 @@ K = linear_elasticity(lam, mu).assemble(ib)
 # Body force — set for your problem
 @LinearForm
 def body_force(v, w):
-    return -1.0 * v[1]
+    return {fx} * v[0] + {fy} * v[1]
 
 f = body_force.assemble(ib)
 
-# Fix left edge.  In scikit-fem >= 8 the boundary lookup requires the
+# The support: the left edge, its displacement given.  In scikit-fem >= 8 the boundary lookup requires the
 # mesh to have been tagged via `with_boundaries({{...}})` (done above)
 # so `get_dofs("left")` resolves to the tagged facets.  Without the
 # tag the call raises because the mesh has no "left" facet group.
 D = ib.get_dofs("left").flatten()
-u = solve(*condense(K, f, D=D))
+x = ib.zeros()
+x[ib.get_dofs("left").all("u^1")] = {u_left_x}
+x[ib.get_dofs("left").all("u^2")] = {u_left_y}
+u = solve(*condense(K, f, x=x, D=D))
 
 # Tip displacement.  `ElementVector(ElementQuad1())` stores DOFs
 # *interleaved* (x0, y0, x1, y1, ...) — naively reshaping the flat
@@ -91,7 +99,7 @@ KNOWLEDGE = {
             "is exactly 2× Basis(mesh, ElementQuad1()).Nbfun "
             "(8 vs 4 in 2D); using the scalar basis in an "
             "elasticity assembly raises shape-mismatch from skfem "
-            "or numpy. (Verified empirically 2026-06-01: "
+            "or numpy. (Verified empirically: "
             "vector_Nbfun=8, scalar_Nbfun=4 for ElementQuad1.)",
             "[API] skfem.models.elasticity.lame_parameters(E, nu) "
             "returns (lam, mu) computed from engineering "
@@ -100,7 +108,7 @@ KNOWLEDGE = {
             "Signal: lame_parameters(E, nu) numerically equals "
             "the analytic (lam, mu) within float64 precision; "
             "math.isclose returns True on both. (Verified "
-            "empirically 2026-06-01.)",
+            "empirically.)",
             "[API] skfem.models.elasticity.linear_elasticity("
             "lam, mu) returns a BilinearForm directly, ready "
             "for asm(). The result IS callable as a form (not "
@@ -109,7 +117,7 @@ KNOWLEDGE = {
             "type(linear_elasticity(lam, mu)) is "
             "skfem.assembly.form.BilinearForm; asm() returns "
             "a scipy.sparse matrix of shape (basis.N, basis.N). "
-            "(Verified empirically 2026-08-30, skfem 12.0.1: the "
+            "(Verified empirically on skfem 12.0.1: the "
             "`is` check holds, and asm on ElementVector("
             "ElementQuad1()) over MeshQuad().refined(3) returns a "
             "sparse 162x162 matrix matching basis.N.)",
@@ -121,7 +129,7 @@ KNOWLEDGE = {
             "modes (ordered by frequency); omitting sigma "
             "returns the LARGEST eigenvalues, which for a "
             "structural stiffness K are unrelated to physical "
-            "vibration modes. Measured 2026-08-03 on skfem "
+            "vibration modes. Measured on skfem "
             "12.0.1 / scipy 1.15.3 with the scalar Dirichlet "
             "Laplacian on MeshTri().refined(4) (same generalised "
             "pencil structure): eigsh(K_I, M=M_I, k=5, sigma=0, "
@@ -134,22 +142,19 @@ KNOWLEDGE = {
             "numbers are meaningless. "
             "eigsh(..., which='SM') without sigma recovers the "
             "same small values as sigma=0 but is much slower. "
-            "(Verified empirically 2026-08-03.)",
+            "(Verified empirically.)",
             "[API] Boundary identification by name (e.g., "
-            "basis.get_dofs('left') or basis.get_dofs("
-            "facets='left')) requires that the mesh has had its "
-            "boundaries TAGGED explicitly. A bare mesh created "
-            "by MeshTri() / MeshQuad() carries no tags by "
-            "default — querying an unknown boundary name raises "
-            "ValueError 'Boundary \\'left\\' not found.' (catch "
-            "via try/except, or use skfem.Mesh.with_boundaries "
-            "to tag first). Note that get_dofs(elements='left') "
-            "is a SUBDOMAIN lookup (Mesh.with_subdomains) and "
-            "raises ValueError 'Subdomain \\'left\\' not found.', "
-            "even on a mesh tagged with with_boundaries. "
-            "Signal: a ValueError naming the missing tag. "
-            "(Verified empirically — see boundary_not_tagged "
-            "Tier-2 fixture.)",
+            "basis.get_dofs(elements='left')) requires that the "
+            "mesh has had subdomains and boundaries TAGGED "
+            "explicitly. A bare mesh created by MeshTri() / "
+            "MeshQuad() carries no tags by default — querying "
+            "with an unknown tag raises ValueError 'Boundary "
+            "\\'left\\' not found' (catch via try/except, or "
+            "use skfem.Mesh.with_boundaries to tag first). "
+            "Signal: get_dofs(elements='left') with no tagging "
+            "raises ValueError mentioning the missing tag "
+            "name. (Verified empirically — see "
+            "boundary_not_tagged fixture.)",
         ],
     },
 }

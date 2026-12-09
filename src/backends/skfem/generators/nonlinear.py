@@ -1,14 +1,20 @@
 """scikit-fem nonlinear PDE generators and knowledge."""
 
 
+from ..._placeholders import as_float, expression, is_placeholder, setting, value as _v
+
+
 def _nonlinear_2d_skfem(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values for your specific problem.
+    """FORMAT TEMPLATE — every problem value is a SET_<name> placeholder unless params give it; determine each one for your specific problem.
 
     Nonlinear PDE -div((1+u^2)*grad(u)) = f with manual Newton iteration."""
-    nx = params.get("nx", 32)
-    f_val = params.get("f", 1.0)
-    tol = params.get("newton_tol", 1e-10)
-    max_iter = params.get("max_iter", 50)
+    nx = _v(params, "nx")
+    f_val = _v(params, "f")
+    # settings (not problem values): the Newton stop and its iteration cap
+    tol = setting(params, "newton_tol", 1e-10)
+    max_iter = setting(params, "max_iter", 50)
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # the square [0,lx] x [0,ly]
+    u_boundary = _v(params, "u_boundary")                # the Dirichlet value on the boundary
     return f'''\
 """Nonlinear PDE: -div((1+u^2)*grad(u)) = f — Newton iteration — scikit-fem"""
 from skfem import *
@@ -18,7 +24,7 @@ from scipy.sparse.linalg import spsolve
 import json
 
 # Mesh: structured quad mesh
-m = MeshQuad.init_tensor(np.linspace(0, 1, {nx + 1}), np.linspace(0, 1, {nx + 1}))
+m = MeshQuad.init_tensor(np.linspace(0, {lx}, {nx + 1}), np.linspace(0, {ly}, {nx + 1}))
 e = ElementQuad1()
 ib = Basis(m, e)
 
@@ -45,8 +51,10 @@ def residual_form(v, w):
     u_prev = w["u_prev"]
     return (1 + u_prev ** 2) * (w["u_prev_grad"][0] * v.grad[0] + w["u_prev_grad"][1] * v.grad[1]) - {f_val} * v
 
-# Initial guess: zero
+# Initial guess: zero inside, the Dirichlet value u = {u_boundary} on the boundary dofs
+# (the Newton updates keep it there: du[D] = 0)
 u = ib.zeros()
+u[D] = {u_boundary}
 
 # Newton iteration
 for it in range({max_iter}):
@@ -110,7 +118,7 @@ KNOWLEDGE = {
             "* has any attribute matching 'newton' or 'nonlin' "
             "(verified via dir() inspection). Don't reach for a "
             "skfem.NewtonSolver — it doesn't exist. (Verified "
-            "empirically 2026-06-01.)",
+            "empirically.)",
             "[Numerical] The Newton-loop Jacobian is the "
             "linearisation of the nonlinear weak form with "
             "respect to the previous solution iterate. Assemble "
@@ -122,7 +130,7 @@ KNOWLEDGE = {
             "BilinearForm-assembled Jacobian matches the exact "
             "linearisation; using a Quasi-Newton secant "
             "Jacobian collapses to linear (constant-ratio) "
-            "convergence. (Verified empirically 2026-08-30 on "
+            "convergence. (Verified empirically on "
             "-div((1+u^2) grad u) = 1, P1, refine(4): the exact "
             "Jacobian gives residuals 5.9e-2, 1.2e-4, 1.4e-9, "
             "1.2e-16 — each roughly the square of the last — "
@@ -136,7 +144,7 @@ KNOWLEDGE = {
             "gradient. Signal: type(basis.interpolate(u_dof_vec))."
             "__name__ == 'DiscreteField'; hasattr(it, 'grad') "
             "is True; for u = constant, the .grad array is "
-            "uniformly zero. (Verified empirically 2026-06-01.)",
+            "uniformly zero. (Verified empirically.)",
             "[API] basis.interpolate(u).grad has shape "
             "(spatial_dim, n_elements, n_quad_points) in 2D. "
             "Indexing patterns like .grad[0] (x-component over "
@@ -146,7 +154,7 @@ KNOWLEDGE = {
             "(2, n_elements, n_quad_points_per_element) for a "
             "2D mesh with P1 elements (n_quad=3 per triangle "
             "by default); all values are 0 because the function "
-            "is constant. (Verified empirically 2026-06-01 with "
+            "is constant. (Verified empirically with "
             "MeshTri.refined(2).)",
             "[Numerical] Quadratic convergence diagnostic: "
             "scipy.sparse.linalg.norm(residual_vector) computed "
@@ -156,7 +164,7 @@ KNOWLEDGE = {
             "of log-residual vs iteration index doubles). Signal: "
             "if the ratio stays roughly constant across iterations "
             "the assembled skfem.BilinearForm Jacobian is wrong "
-            "or inexact. (Verified empirically 2026-08-30 — the "
+            "or inexact. (Verified empirically — the "
             "same measurement as the Newton-Jacobian entry above: "
             "a constant 0.006 ratio is exactly what a deliberately "
             "frozen Jacobian produces.)",
@@ -170,8 +178,7 @@ KNOWLEDGE = {
             "alpha*du is below the previous value. Signal: "
             "with alpha=1, the residual norm grows across "
             "iterations; with alpha=0.5 backtracking, the "
-            "residual decreases monotonically. (Claim "
-            "inherited.)",
+            "residual decreases monotonically. (Not verified by execution.)",
         ],
     },
 }

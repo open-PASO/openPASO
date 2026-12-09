@@ -1,0 +1,23 @@
+{
+  "id": "kratos-small-displacement-2d-setup",
+  "date": "2026-05-31",
+  "backend": "kratos",
+  "physics": "linear_elasticity",
+  "surface_symptom": "A Kratos plane-elasticity script that builds its ModelPart by hand stops at one of three points: the strategy's Check() raises 'Missing Degree of Freedom for DISPLACEMENT_Z in node <id>', Properties.SetValue refuses the constitutive law with a TypeError, or AddNodalSolutionStepVariable raises because nodes already exist.",
+  "root_cause": "Three invariants of Kratos's StructuralMechanicsApplication, measured on Kratos 10.3.0: (1) SmallDisplacementElement2D*N is checked by StructuralMechanicsElementUtilities::SolidElementCheck, which requires a DISPLACEMENT_Z degree of freedom on every node even in plane analyses (Kratos stores displacement as a 3-component vector); (2) the CONSTITUTIVE_LAW property takes an instance of a law, not its class; (3) a ModelPart's list of nodal solution-step variables is closed once its first node exists.",
+  "categories": ["Syntax", "API"],
+  "pitfall_db_entries": [
+    "[Syntax] SmallDisplacementElement2D*N (measured on 3N, 4N and 6N) is checked by SolidElementCheck, which requires a DISPLACEMENT_Z degree of freedom on every node even in plane analyses: add DISPLACEMENT_Z with REACTION_Z to every node and fix DISPLACEMENT_Z. Signal: strategy.Check() raises RuntimeError 'Missing Degree of Freedom for DISPLACEMENT_Z in node <id>' (structural_mechanics_element_utilities.cpp), before any solve. A strategy solved without calling Check() runs with the X and Y degrees of freedom alone and gives the same displacement.",
+    "[API] CONSTITUTIVE_LAW Properties binding takes an *instance*, not a class: `prop.SetValue(KM.CONSTITUTIVE_LAW, SMA.LinearElasticPlaneStrain2DLaw())`. Passing the class itself (no parentheses) is refused. Signal: TypeError 'SetValue(): incompatible function arguments. The following argument types are supported: ...'.",
+    "[API] Nodal solution-step variables (DISPLACEMENT, REACTION, VOLUME_ACCELERATION, LINE_LOAD, etc.) MUST be added via `mp.AddNodalSolutionStepVariable(v)` BEFORE the first node is created. Signal: added after a node exists, AddNodalSolutionStepVariable raises RuntimeError 'Attempting to add the variable \"DISPLACEMENT\" to the model part with name \"<name>\" which is not empty'; a variable never added raises RuntimeError 'This container only can store the variables specified in its variables list. The variables list doesn't have this variable: ...' at its first SetSolutionStepValue or GetSolutionStepValue."
+  ],
+  "agent_detection_after_fix": "knowledge(topic='postmortems', solver='kratos', signal=<a phrase of the error>) finds this record by any of the three signals; the Kratos linear_elasticity catalog carries the constitutive-law and variable-order entries as well (knowledge(topic='pitfalls', solver='kratos', signal=...)).",
+  "source_refs": [
+    "PR #24 (Hereon-InstituteMS/openPASO, then named Open-FEM-agent) — Kratos LE real-template + .vtk acceptance",
+    "openPASO design paper Section 3.2 — silent no-op pitfalls (FSI velocity-30x example)",
+    "openPASO design paper Table 1 — Syntax / API categories",
+    "task #46 — pitfall-DB-first merge discipline",
+    "earlier id: kratos-le-2d-stub-replacement",
+    "signals measured on Kratos 10.3.0 (the repository venv): Check() without DISPLACEMENT_Z on 2D3N, 2D4N and 2D6N; the law class; variables added after the nodes and never added; SetBufferSize before the variables changes nothing"
+  ]
+}

@@ -28,17 +28,9 @@ KNOWLEDGE = {
         "complex": "Same — complex PETSc build required",
     },
     "pitfalls": [
-        "[Numerical] System is INDEFINITE (once k^2 exceeds the lowest "
-        "Laplacian eigenvalue), so CG fails. Use GMRES or direct. "
-        "Signal: PETSc KSP 'cg' stops after a few iterations, usually with a "
-        "negative getConvergedReason(): -10 DIVERGED_INDEFINITE_MAT, or -8 "
-        "DIVERGED_INDEFINITE_PC with some preconditioners (seen with gamg). "
-        "LinearProblem.solve() does not raise unless "
-        "ksp_error_if_not_converged is set, and the returned field is "
-        "unconverged. With pc_type 'hypre' CG can instead report 2 "
-        "(CONVERGED_RTOL) after 1-2 iterations while the true residual "
-        "||b - A x|| / ||b|| stays near 1, and ksp_error_if_not_converged "
-        "does not fire then: check the true residual, not only the reason.",
+        "[Numerical] System is INDEFINITE — CG diverges. Use GMRES or direct. "
+        "Signal: SolverCG fails with 'breakdown' / 'NaN residual' after a "
+        "few iterations on a Helmholtz problem.",
         "[Numerical] Resolution rule: ~10 DOFs per wavelength minimum. "
         "Pollution effect grows with k — high-k problems need 20+ DOFs/wavelength. "
         "Signal: the dolfinx Function solution amplitude in the XDMFFile output "
@@ -51,18 +43,19 @@ KNOWLEDGE = {
         "unit in a form under a real build (the impedance term "
         "1j*k*inner(u, v)*ds) raises, at fem.form time, "
         "'ValueError: Unexpected complex value in real expression.' "
-        "from ufl/algorithms/remove_complex_nodes.py. The previously "
-        "quoted signal 'ScalarType is not complex' is emitted by "
-        "nothing in dolfinx, ufl, basix, ffcx, petsc4py or PETSc and "
+        "from ufl/algorithms/remove_complex_nodes.py. The message 'ScalarType is not complex' is emitted by nothing in dolfinx, ufl, basix, ffcx, petsc4py or PETSc and "
         "does not reproduce. The SAME form compiles without complaint "
         "in a complex build. Check the build before the form: assert "
         "np.issubdtype(dolfinx.default_scalar_type, np.complexfloating). "
-        "(Verified by execution 2026-08-07 in BOTH conda envs — real "
+        "(Verified by execution in BOTH conda envs — real "
         "`fenics` raises, complex `fenicsc` compiles; dolfinx 0.10.0.)",
     ],
 }
 
 VARIANTS = ["2d"]
+
+
+from ..._placeholders import as_float, setting, value as _v
 
 
 def generate(variant: str, params: dict) -> str:
@@ -79,13 +72,18 @@ def generate(variant: str, params: dict) -> str:
 
 
 def _helmholtz_2d(params: dict) -> str:
-    """FORMAT TEMPLATE — Helmholtz in a unit square with
-    homogeneous Dirichlet BC and a Gaussian source. Real-valued
+    """FORMAT TEMPLATE — Helmholtz on a rectangle [0, lx] x [0, ly] with
+    a constant Dirichlet value and a Gaussian source. Real-valued
     (no PML, no absorbing BC) — for a complex-valued absorbing-
     BC variant, switch scalar_type=np.complex128 and add an
     impedance term."""
-    nx = params.get("nx", 64)
-    k_val = params.get("k", 6.0)
+    nx = _v(params, "nx")
+    k_val = _v(params, "k")
+    degree = _v(params, "degree")
+    u_boundary = _v(params, "u_boundary")                # Dirichlet value on the boundary
+    # source: exp(-f_a * ((x - f_xc)^2 + (y - f_yc)^2))
+    f_a, f_xc, f_yc = _v(params, "f_a"), _v(params, "f_xc"), _v(params, "f_yc")
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # the rectangle [0, lx] x [0, ly]
     return f'''\
 """Helmholtz: -Δu - k²u = f — FEniCSx/dolfinx (real-valued, Dirichlet)"""
 from mpi4py import MPI
@@ -95,28 +93,28 @@ import basix.ufl
 import ufl
 import numpy as np
 
-domain = mesh.create_unit_square(MPI.COMM_WORLD, {nx}, {nx},
-                                 mesh.CellType.triangle)
+domain = mesh.create_rectangle(MPI.COMM_WORLD, [[0.0, 0.0], [{lx}, {ly}]], [{nx}, {nx}],
+                               mesh.CellType.triangle)
 V = fem.functionspace(domain,
                       basix.ufl.element("Lagrange",
-                                         domain.basix_cell(), 2))
+                                         domain.basix_cell(), {degree}))
 
 k = fem.Constant(domain, default_scalar_type({k_val}))
 
 u = ufl.TrialFunction(V)
 v = ufl.TestFunction(V)
 x = ufl.SpatialCoordinate(domain)
-f = ufl.exp(-50.0 * ((x[0] - 0.5)**2 + (x[1] - 0.5)**2))
+f = ufl.exp(-{f_a} * ((x[0] - {f_xc})**2 + (x[1] - {f_yc})**2))
 a = (ufl.inner(ufl.grad(u), ufl.grad(v)) * ufl.dx
      - k * k * ufl.inner(u, v) * ufl.dx)
 L = ufl.inner(f, v) * ufl.dx
 
-# Homogeneous Dirichlet on all boundaries
+# Dirichlet u = {u_boundary} on all boundaries
 def boundary(x):
-    return (np.isclose(x[0], 0.0) | np.isclose(x[0], 1.0)
-            | np.isclose(x[1], 0.0) | np.isclose(x[1], 1.0))
+    return (np.isclose(x[0], 0.0) | np.isclose(x[0], {as_float(lx)})
+            | np.isclose(x[1], 0.0) | np.isclose(x[1], {as_float(ly)}))
 dofs = fem.locate_dofs_geometrical(V, boundary)
-bc = fem.dirichletbc(default_scalar_type(0.0), dofs, V)
+bc = fem.dirichletbc(default_scalar_type({u_boundary}), dofs, V)
 
 # Helmholtz is INDEFINITE — direct solver (MUMPS) or GMRES
 problem = LinearProblem(

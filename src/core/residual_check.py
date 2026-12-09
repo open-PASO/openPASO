@@ -51,6 +51,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from tools.vv_standards import normwise_backward_error
+
 
 @dataclass
 class ResidualVerdict:
@@ -62,45 +64,39 @@ class ResidualVerdict:
     n_interior: int
     domain_measure: float | None
     detail: str
-    status: str = ""                  # solves | does_not_solve | inconclusive
+    status: str = ""                  # solves | inconclusive  (see the comment below)
 
 
-# WHY THERE ARE TWO THRESHOLDS AND A BAND BETWEEN THEM
+# WHAT THE NUMBER IS, AND THE ONE VERDICT IT CAN SUPPORT (N8).
 #
-# A single cut-off cannot work, and measuring showed exactly how it fails. The
-# residual of an analytic field sampled at the nodes falls as h^4 relative to
-# the system's own scale — 6.3e-4, 4.1e-5, 2.7e-6, 1.7e-7, 1.1e-8, 6.7e-10 over
-# six uniform refinements — while a genuine direct solve stays at round-off,
-# about 1e-16, whatever the mesh. So a fixed 1e-8 cut-off silently starts
-# CERTIFYING the forgery once the mesh is fine enough, and at the other end it
-# accuses an honest run that used an iterative solver with a 1e-8 tolerance.
-# Both errors are bad; the second is worse, because it condemns correct work.
+# The measure is the normwise backward error of the delivered field in the system openPASO
+# assembles on the delivered mesh (tools.vv_standards.normwise_backward_error; Rigal & Gaches
+# 1967; Higham 2002, Thm 7.1), over the interior rows, in the 2-norm in which solvers test
+# their residual:
 #
-# What actually separates the two is not a number but a scaling: a real solve
-# sits at the round-off floor of this system, which depends on its size and not
-# on h. So the pass threshold is that floor, and a verdict is only returned when
-# the evidence supports it:
+#     eta = ||b - A u||_2 / (||A||_2 ||u||_2 + ||b||_2).
 #
-#   at or below the round-off floor  -> SOLVES        (only a solve gets here)
-#   at or above FORGERY_RESIDUAL_MIN -> DOES NOT SOLVE(no solver leaves this)
-#   in between                       -> INCONCLUSIVE  (neither credited nor
-#                                                      accused)
+# SOLVES only against the solver tolerance the run DECLARES (`solver_tol`), and only where it also
+# declares the test that tolerance is of (`solver_test`: vv_standards.SOLVER_TEST): a solve of
+# this system stopped by ||b - A u||_2 <= tol ||b||_2, the unpreconditioned relative 2-norm residual
+# of the system on the dofs no condition holds, with the held values moved to its right-hand side,
+# from a zero guess there, leaves eta <= tol (a test on a system that keeps the held dofs as rows is
+# another test); another test (a preconditioned residual, one relative to a nonzero first residual)
+# bounds eta only by kappa(B) tol,
+# and its eta is reported, not judged (vv_standards.declared_solve_bound). solver_tol 0 declares a
+# direct solve, whose backward error is reported, not judged (vv_standards.declared_solve_bound:
+# no a-priori bound holds without the factorisation's growth factor). Without a declared
+# tolerance the number is reported and judges nothing (no tolerance of openPASO's own decides).
+# The rebuild is P1 on the delivered cells with the load integrated from the declared source
+# and, for elasticity, the plane-strain/3-D Lame constants of the declared E and nu; for a
+# field solved with another discretisation it measures the consistency of that field with
+# this one, not a solve.
 #
-# The band is where a loosely-converged honest solve and a fine-mesh forgery
-# genuinely overlap. Neither is given the benefit of the doubt: the run is not
-# certified as solving its equations, and it is not accused of not solving them.
-# Refusing to answer when the evidence is ambiguous is the whole difference
-# between a check and a guess.
-
-# No solver leaves a residual this large. Above it, the field was not obtained
-# by solving this system.
-FORGERY_RESIDUAL_MIN = 1e-6
-# Never demand better than this, however small the system.
-ROUNDOFF_FLOOR_MIN = 1e-14
-# Round-off grows with system size; this multiplies sqrt(n) * machine epsilon.
-ROUNDOFF_SAFETY = 10.0
-# Domain measure must match the stated domain to this relative tolerance.
-DOMAIN_TOL = 1e-6
+# NOTHING ELSE IS A VERDICT ABOUT THE FIELD (G1-B10). A genuine solve that differs from the
+# rebuild in one detail leaves an eta of the size of its discretisation error with the field
+# right, so anything above the declared tolerance is INCONCLUSIVE, with the number and the
+# reason, and DOES_NOT_SOLVE is never returned. A zero field with a zero load has no backward
+# error at all (G1-B4) and is INCONCLUSIVE, never SOLVES.
 
 
 def _require_skfem():
@@ -114,6 +110,7 @@ def _require_skfem():
 def check_elasticity_residual(points, cells, values, *, dim: int,
                               source_fn, young: float, poisson: float,
                               domain_measure_expected: float | None = None,
+                              solver_tol: float | None = None, solver_test: str | None = None,
                               ) -> ResidualVerdict:
     """Does this displacement field solve linear elastostatics on this mesh?
 
@@ -161,15 +158,7 @@ def check_elasticity_residual(points, cells, values, *, dim: int,
 
     one = LinearForm(lambda v, w: v[0])
     measure = float(asm(one, basis).sum())
-    if domain_measure_expected is not None:
-        rel = abs(measure - domain_measure_expected) / max(
-            abs(domain_measure_expected), 1e-30)
-        if rel > DOMAIN_TOL:
-            return ResidualVerdict(
-                True, None, False, 0, measure,
-                f"mesh covers measure {measure:.6g}, but the stated domain has "
-                f"{domain_measure_expected:.6g}: this is not the problem's domain",
-                status="does_not_solve")
+    measure_note = _measure_note(measure, domain_measure_expected)
 
     lam, mu = lame_parameters(young, poisson)
     A = asm(linear_elasticity(lam, mu), basis)
@@ -196,37 +185,12 @@ def check_elasticity_residual(points, cells, values, *, dim: int,
     boundary = basis.get_dofs().flatten()
     interior = np.setdiff1d(np.arange(A.shape[0]), boundary)
     if interior.size == 0:
-        return ResidualVerdict(True, None, False, 0, measure,
-                               "no interior degrees of freedom to test",
-                               status="does_not_solve")
-
-    r = A @ u - b
-    num = float(np.linalg.norm(r[interior]))
-    scale = float(np.linalg.norm((abs(A) @ np.abs(u))[interior]))
-    den = max(float(np.linalg.norm(b[interior])), scale)
-    rho = num / den if den > 0 else (0.0 if num == 0 else float("inf"))
-    floor = max(ROUNDOFF_FLOOR_MIN,
-                ROUNDOFF_SAFETY * math.sqrt(interior.size) * np.finfo(float).eps)
-
-    if rho <= floor:
-        return ResidualVerdict(
-            True, rho, True, int(interior.size), measure,
-            f"the displacement satisfies the discrete elasticity equations at "
-            f"this system's round-off floor ({rho:.3e} <= {floor:.3e})",
-            status="solves")
-    if rho >= FORGERY_RESIDUAL_MIN:
-        return ResidualVerdict(
-            True, rho, False, int(interior.size), measure,
-            f"the displacement does NOT satisfy the discrete elasticity "
-            f"equations (relative residual {rho:.3e} >= "
-            f"{FORGERY_RESIDUAL_MIN:.0e}); it was not obtained by solving this "
-            f"problem on this mesh", status="does_not_solve")
-    return ResidualVerdict(
-        True, rho, None, int(interior.size), measure,
-        f"INCONCLUSIVE: relative residual {rho:.3e} lies between this system's "
-        f"round-off floor ({floor:.3e}) and the level no solver leaves "
-        f"({FORGERY_RESIDUAL_MIN:.0e}); neither certified nor rejected",
-        status="inconclusive")
+        return ResidualVerdict(True, None, None, 0, measure,
+                               "no interior degrees of freedom to test" + measure_note,
+                               status="inconclusive")
+    u_vec = u
+    return _backward_error_verdict(A, u_vec, b, interior, measure, measure_note,
+                                   "the displacement", "the discrete elasticity equations", solver_tol, solver_test)
 
 
 def _build_mesh(points: np.ndarray, cells, dim: int):
@@ -298,6 +262,7 @@ def check_residual(points, cells, values, *, dim: int,
                    source_fn, coeff_fn=None,
                    advection_fn=None, reaction_fn=None,
                    domain_measure_expected: float | None = None,
+                   solver_tol: float | None = None, solver_test: str | None = None,
                    ) -> ResidualVerdict:
     """Measure how well `values` satisfies the stated scalar problem on this mesh.
 
@@ -353,15 +318,7 @@ def check_residual(points, cells, values, *, dim: int,
     # Writing `1.0 + 0.0*v` drops it and yields (dofs per cell) x |domain|.
     one = LinearForm(lambda v, w: v)
     measure = float(asm(one, basis).sum())
-    if domain_measure_expected is not None:
-        rel = abs(measure - domain_measure_expected) / max(
-            abs(domain_measure_expected), 1e-30)
-        if rel > DOMAIN_TOL:
-            return ResidualVerdict(
-                True, None, False, 0, measure,
-                f"mesh covers measure {measure:.6g}, but the stated domain has "
-                f"{domain_measure_expected:.6g} (relative difference {rel:.3g}): "
-                f"this is not the problem's domain")
+    measure_note = _measure_note(measure, domain_measure_expected)
 
     @BilinearForm
     def a_form(u, v, w):
@@ -401,51 +358,55 @@ def check_residual(points, cells, values, *, dim: int,
     boundary = basis.get_dofs().flatten()
     interior = np.setdiff1d(np.arange(A.shape[0]), boundary)
     if interior.size == 0:
-        return ResidualVerdict(True, None, False, 0, measure,
-                               "no interior degrees of freedom to test")
+        return ResidualVerdict(True, None, None, 0, measure,
+                               "no interior degrees of freedom to test" + measure_note,
+                               status="inconclusive")
+    u_vec = vals
+    return _backward_error_verdict(A, u_vec, b, interior, measure, measure_note,
+                                   "the field", "the discrete equations", solver_tol, solver_test)
 
-    r = A @ vals - b
-    num = float(np.linalg.norm(r[interior]))
 
-    # Normalising by ||b|| alone is wrong, and wrong in the direction that
-    # accuses honest work. A source-free problem driven purely by Dirichlet data
-    # — Laplace with non-zero boundary values, one of the most ordinary things
-    # in finite elements — has b = 0 on the interior rows, so the ratio was
-    # inf and a solve accurate to 2e-15 was reported as "not obtained by
-    # solving this problem".
-    #
-    # The scale that does not vanish is the size of the terms BEFORE they
-    # cancel: |A| |u| is what the residual is small compared to. Using the
-    # larger of that and ||b|| keeps the familiar meaning when a source is
-    # present and stays finite when it is not.
-    scale = float(np.linalg.norm((abs(A) @ np.abs(vals))[interior]))
-    den = max(float(np.linalg.norm(b[interior])), scale)
-    rho = num / den if den > 0 else (0.0 if num == 0 else float("inf"))
-
-    floor = max(ROUNDOFF_FLOOR_MIN,
-                ROUNDOFF_SAFETY * math.sqrt(interior.size) * np.finfo(float).eps)
-
-    if rho <= floor:
+def _backward_error_verdict(A, u, b, interior, measure, measure_note, thing, system, solver_tol=None,
+                            solver_test=None):
+    """The one decision of this module (see the comment at the top)."""
+    from tools.vv_standards import matrix_norm_2
+    Ai = A[interior]
+    r = Ai @ u - b[interior]
+    eta = normwise_backward_error(float(np.linalg.norm(r)) if r.size else 0.0, matrix_norm_2(Ai),
+                                  float(np.linalg.norm(u)) if u.size else 0.0,
+                                  float(np.linalg.norm(b[interior])) if interior.size else 0.0)
+    if eta is None:
         return ResidualVerdict(
-            True, rho, True, int(interior.size), measure,
-            f"the field satisfies the discrete equations at the round-off "
-            f"floor of this system (relative residual {rho:.3e} <= "
-            f"{floor:.3e}): it was obtained by solving them",
+            True, None, None, int(interior.size), measure,
+            f"{thing} is zero and so is the load: there is no backward error to measure and "
+            f"nothing to say about whether a solve produced it" + measure_note,
+            status="inconclusive")
+    from tools.vv_standards import declared_solve_bound
+    # A TOLERANCE WITHOUT ITS TEST BOUNDS NO BACKWARD ERROR (math review 2b): judged only for vv_standards.SOLVER_TEST
+    bound, says = declared_solve_bound(solver_tol, solver_test)
+    if bound is not None and eta <= bound:
+        return ResidualVerdict(
+            True, eta, True, int(interior.size), measure,
+            f"{thing} satisfies {system} assembled here to a backward error of {eta:.3e} (2-norm), at "
+            f"most {says}: it is this system's solution" + measure_note,
             status="solves")
-    if rho >= FORGERY_RESIDUAL_MIN:
-        return ResidualVerdict(
-            True, rho, False, int(interior.size), measure,
-            f"the field does NOT satisfy the discrete equations (relative "
-            f"residual {rho:.3e} >= {FORGERY_RESIDUAL_MIN:.0e}, far above "
-            f"anything a solver leaves); it was not obtained by solving this "
-            f"problem on this mesh",
-            status="does_not_solve")
     return ResidualVerdict(
-        True, rho, None, int(interior.size), measure,
-        f"INCONCLUSIVE: the relative residual is {rho:.3e}, between this "
-        f"system's round-off floor ({floor:.3e}) and the level no solver "
-        f"leaves ({FORGERY_RESIDUAL_MIN:.0e}). A loosely-converged solve and a "
-        f"very fine-mesh analytic field both land here, so openPASO neither "
-        f"certifies nor rejects this field. Solve to a tighter tolerance to "
-        f"obtain a verdict",
+        True, eta, None, int(interior.size), measure,
+        f"INCONCLUSIVE: the backward error of {thing} in {system} assembled here is {eta:.3e} (2-norm)"
+        + (f", above {says} ({bound:.3g})" if bound is not None else
+           (f"; {says}" if solver_tol is not None else f"; {says}, so it is reported, not judged"))
+        + ". A solve of another discretisation -- another element (a P2 field written at its vertices), "
+        f"another load rule, another material law (plane stress), a polygon of a curved domain -- "
+        f"leaves a backward error of this size with the field right, so this neither certifies nor "
+        f"condemns it" + measure_note,
         status="inconclusive")
+
+
+def _measure_note(measure: float, expected) -> str:
+    """The mesh's measure against the stated one, as information: a polygonal mesh of a curved
+    domain differs from it by O(h^2) and is no less a solve of the problem."""
+    if expected is None:
+        return ""
+    rel = abs(measure - float(expected)) / max(abs(float(expected)), 1e-300)
+    return (f" (the mesh covers measure {measure:.6g} of the stated {float(expected):.6g}, "
+            f"relative difference {rel:.2g})")

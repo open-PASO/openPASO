@@ -91,26 +91,12 @@ class LowMachGenerator(BaseGenerator):
                             ),
                             "range": "> 0",
                         },
-                        "SHC": {
-                            "description": (
-                                "Specific heat capacity at constant "
-                                "pressure c_p [J/(kg K)]; required"
-                            ),
-                            "range": "> 0",
-                        },
                         "PRANUM": {
                             "description": (
                                 "Prandtl number Pr = mu * c_p / k "
                                 "(ratio of momentum to thermal diffusivity)"
                             ),
                             "range": "> 0 (air ~0.71, water ~7)",
-                        },
-                        "THERMPRESS": {
-                            "description": (
-                                "(Initial) thermodynamic pressure "
-                                "[J/m^3]; required"
-                            ),
-                            "range": "> 0",
                         },
                         "GASCON": {
                             "description": (
@@ -183,8 +169,7 @@ class LowMachGenerator(BaseGenerator):
                     "Temp_dep_water for low-Mach-number flow!' from "
                     '4C_adapter_fld_base_algorithm.cpp, before the first time step, '
                     'so there is no stagnant velocity field or zero buoyant flow '
-                    'rate to inspect. (Audit 2026-06-02; corrected by execution '
-                    '2026-08-06.)'
+                    'rate to inspect. (Verified by execution.)'
                 ),
                 (
                     '[Input] VELOCITYFIELD in SCALAR TRANSPORT DYNAMIC must be '
@@ -197,8 +182,7 @@ class LowMachGenerator(BaseGenerator):
                     "aborts with 'No elements in input section ---TRANSPORT "
                     "ELEMENTS!' from 4C_loma_dyn.cpp. The fluid field is never "
                     'built, and no warning about an inconsistent combination is '
-                    'ever printed. (Audit 2026-06-02; corrected by execution '
-                    '2026-08-06.)'
+                    'ever printed. (Verified by execution.)'
                 ),
                 (
                     '[Input] Use MAT_sutherland, which supplies '
@@ -212,8 +196,7 @@ class LowMachGenerator(BaseGenerator):
                     'filled in, thrown before the first '
                     'time step. The message names neither the material type nor '
                     'Loma, so grepping for either finds nothing, and there is no '
-                    'quieter constant-density outcome to fall back on. (Audit '
-                    '2026-06-02; corrected by execution 2026-08-06.)'
+                    'quieter constant-density outcome to fall back on. (Verified by execution.)'
                 ),
                 (
                     '[Numerical] Give the fluid and the scalar consistent initial '
@@ -226,8 +209,7 @@ class LowMachGenerator(BaseGenerator):
                     'so the log ends with the MPI runtime\'s signal block -- the '
                     'floating point exception, signal 8, with signal code '
                     'floating-point divide-by-zero, 3 -- and carries no PROC 0 '
-                    'ERROR block, no residual table and no result test. (Audit '
-                    '2026-06-02; corrected by execution 2026-08-06.)'
+                    'ERROR block, no residual table and no result test. (Verified by execution.)'
                 ),
                 (
                     '[Numerical] Do not try to make the stabilisation tau '
@@ -240,8 +222,7 @@ class LowMachGenerator(BaseGenerator):
                     'scatra list. The upstream LOMA regression decks deliberately '
                     'run Whiting_Jansen on the fluid and Taylor_Hughes_Zarins on '
                     'the scalar and pass their result tests, and no '
-                    'coupling-interface artefact is reported. (Audit 2026-06-02; '
-                    'corrected by execution 2026-08-06.)'
+                    'coupling-interface artefact is reported. (Verified by execution.)'
                 ),
                 (
                     '[Input] Gravity and buoyancy are applied as a body force '
@@ -254,7 +235,7 @@ class LowMachGenerator(BaseGenerator):
                     "specification' from 4C_fem_condition_definition.cpp. The "
                     'working form is DESIGN VOL NEUMANN CONDITIONS in 3D (DESIGN '
                     'SURF NEUMANN in 2D) with NUMDOF, ONOFF, VAL, FUNCT and TYPE: '
-                    "'Dead'. (Audit 2026-06-02; corrected by execution 2026-08-06.)"
+                    "'Dead'. (Verified by execution.)"
                 ),
                 (
                     '[Numerical] For natural convection the Rayleigh number sets '
@@ -267,8 +248,7 @@ class LowMachGenerator(BaseGenerator):
                     'add a SCATRA FLUX CALC LINE/SURF CONDITIONS block, after which '
                     'each step prints "Normal fluxes at boundary \'ScaTraFluxCalc\' '
                     'on discretization \'scatra\'" and \'Sum of all normal flux '
-                    "boundary integrals for scalar 0'. (Audit 2026-06-02; corrected "
-                    'by execution 2026-08-06.)'
+                    "boundary integrals for scalar 0'. (Verified by execution.)" ''
                 ),
             ],
             "typical_experiments": [
@@ -421,9 +401,7 @@ class LowMachGenerator(BaseGenerator):
                   REFVISC: <reference_viscosity>
                   REFTEMP: <reference_temperature>
                   SUTHTEMP: <sutherland_temperature>
-                  SHC: <specific_heat_capacity_cp>
                   PRANUM: <prandtl_number>
-                  THERMPRESS: <initial_thermodynamic_pressure>
                   GASCON: <specific_gas_constant>
 
             # == Initial condition functions ====================================
@@ -450,23 +428,23 @@ class LowMachGenerator(BaseGenerator):
 
             # == Boundary Conditions ===========================================
 
-            # No-slip walls
+            # Walls (their velocity prescribed)
             DESIGN LINE DIRICH CONDITIONS:
               - E: <bottom_wall_id>
                 NUMDOF: 3
                 ONOFF: [1, 1, 0]
-                VAL: [0.0, 0.0, 0.0]
+                VAL: [<bottom_wall_velocity_x>, <bottom_wall_velocity_y>, 0.0]
                 FUNCT: [0, 0, 0]
               - E: <top_wall_id>
                 NUMDOF: 3
                 ONOFF: [1, 1, 0]
-                VAL: [0.0, 0.0, 0.0]
+                VAL: [<top_wall_velocity_x>, <top_wall_velocity_y>, 0.0]
                 FUNCT: [0, 0, 0]
               # Inlet
               - E: <inlet_id>
                 NUMDOF: 3
                 ONOFF: [1, 1, 0]
-                VAL: [<inlet_velocity>, 0.0, 0.0]
+                VAL: [<inlet_velocity_x>, <inlet_velocity_y>, 0.0]
                 FUNCT: [<inlet_ramp_function_id>, 0, 0]
 
             # Gravity / buoyancy body force
@@ -519,104 +497,3 @@ class LowMachGenerator(BaseGenerator):
 
     # -- Validation --------------------------------------------------------
 
-    def validate_parameters(self, params: dict[str, Any]) -> list[str]:
-        issues: list[str] = []
-
-        # Check PHYSICAL_TYPE
-        physical_type = params.get("PHYSICAL_TYPE")
-        if physical_type is not None and physical_type != "Loma":
-            issues.append(
-                f"PHYSICAL_TYPE must be 'Loma' for low-Mach flow, "
-                f"got {physical_type!r}."
-            )
-
-        # Check REFVISC
-        refvisc = params.get("REFVISC")
-        if refvisc is not None:
-            try:
-                mu = float(refvisc)
-                if mu <= 0:
-                    issues.append(
-                        f"REFVISC (reference viscosity) must be > 0, "
-                        f"got {mu}."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"REFVISC must be a positive number, got {refvisc!r}."
-                )
-
-        # Check REFTEMP
-        reftemp = params.get("REFTEMP")
-        if reftemp is not None:
-            try:
-                t = float(reftemp)
-                if t <= 0:
-                    issues.append(
-                        f"REFTEMP (reference temperature) must be > 0 [K], "
-                        f"got {t}."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"REFTEMP must be a positive number, got {reftemp!r}."
-                )
-
-        # Check SUTHTEMP
-        suthtemp = params.get("SUTHTEMP")
-        if suthtemp is not None:
-            try:
-                s = float(suthtemp)
-                if s <= 0:
-                    issues.append(
-                        f"SUTHTEMP (Sutherland temperature) must be > 0 [K], "
-                        f"got {s}."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"SUTHTEMP must be a positive number, got {suthtemp!r}."
-                )
-
-        # Check PRANUM
-        pranum = params.get("PRANUM")
-        if pranum is not None:
-            try:
-                pr = float(pranum)
-                if pr <= 0:
-                    issues.append(
-                        f"PRANUM (Prandtl number) must be > 0, got {pr}."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"PRANUM must be a positive number, got {pranum!r}."
-                )
-
-        # Check GASCON
-        gascon = params.get("GASCON")
-        if gascon is not None:
-            try:
-                r = float(gascon)
-                if r <= 0:
-                    issues.append(
-                        f"GASCON (gas constant) must be > 0, got {r}."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"GASCON must be a positive number, got {gascon!r}."
-                )
-
-        # Check VELOCITYFIELD in scalar transport
-        velfield = params.get("VELOCITYFIELD")
-        if velfield is not None and velfield != "Navier_Stokes":
-            issues.append(
-                f"VELOCITYFIELD must be 'Navier_Stokes' for LOMA problems "
-                f"(temperature is advected by the fluid), got {velfield!r}."
-            )
-
-        # Check MONOLITHIC flag
-        monolithic = params.get("MONOLITHIC")
-        if monolithic is not None and not monolithic:
-            issues.append(
-                "Partitioned LOMA coupling may have stability issues.  "
-                "Monolithic coupling (MONOLITHIC: true) is recommended."
-            )
-
-        return issues

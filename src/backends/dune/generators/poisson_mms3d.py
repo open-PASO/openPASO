@@ -26,10 +26,11 @@ the ANSWER to a study an agent may be asked to run, so it belongs in
 the Tier-2 gate that re-measures it, not in agent-reachable knowledge.
 
 DESIGN PRINCIPLE (project rule "no anchoring"): every problem dimension
-is a parameter with placeholder defaults — domain size, MMS frequencies
-and amplitudes, the diffusion-coefficient gradient, Lagrange order,
-coarsest resolution and level count. Nothing is hard-coded to a
-specific evaluation instance.
+is a parameter WITHOUT a default — domain size, MMS frequencies and
+amplitudes, the diffusion-coefficient gradient, Lagrange order, coarsest
+resolution and level count. A value the params do not give is rendered
+as its named placeholder SET_<key>, which stops the emitted script with a
+NameError naming it. Nothing is hard-coded to any problem instance.
 
 WHY the source term needs no hand derivation here: the emitted script
 builds u* and kappa as UFL expressions and sets f = -div(kappa*grad(u*))
@@ -46,27 +47,30 @@ from __future__ import annotations
 
 import math
 
-# Placeholder defaults — NOT tuned to any evaluation instance.
-_DEFAULTS: dict = {
-    "order": 1,      # Lagrange order k
-    "levels": 3,     # refinement levels (n doubles per level)
-    "n0": 4,         # coarsest cells per edge
-    "L": 1.0,        # cube edge length: domain [0, L]^3
-    "a": 1.0,        # frequency along x (a*pi/L)
-    "b": 1.0,        # frequency along y
-    "c": 1.0,        # frequency along z
-    "d": 1.0,        # trilinear term coefficient
-    "amp": 1.0,      # amplitude of the sin product
-    "k0": 1.0,       # diffusion coefficient offset
-    "kx": 0.5,       # diffusion gradient along x (per L)
-    "ky": 0.25,      # diffusion gradient along y
-    "kz": 0.125,     # diffusion gradient along z
+from ..._placeholders import count, is_placeholder, value as _v
+
+# The family's values, each a problem value the agent sets (no defaults: a key the params do not give is
+# rendered as its SET_<key> placeholder).
+_PARAMS: dict = {
+    "order": "Lagrange order k",
+    "levels": "refinement levels (n doubles per level)",
+    "n0": "coarsest cells per edge",
+    "L": "cube edge length: domain [0, L]^3",
+    "a": "frequency along x (a*pi/L)",
+    "b": "frequency along y",
+    "c": "frequency along z",
+    "d": "trilinear term coefficient",
+    "amp": "amplitude of the sin product",
+    "k0": "diffusion coefficient offset",
+    "kx": "diffusion gradient along x (per L)",
+    "ky": "diffusion gradient along y",
+    "kz": "diffusion gradient along z",
 }
 
 
 def _num(v) -> str:
-    """Format a float literal with full round-trip precision."""
-    return format(float(v), ".17g")
+    """Format a float literal with full round-trip precision (a placeholder stays as it is)."""
+    return v if is_placeholder(v) else format(float(v), ".17g")
 
 
 def kappa_min(params: dict) -> float:
@@ -76,15 +80,15 @@ def kappa_min(params: dict) -> float:
     the cube sits at a corner: k0 + sum of min(0, ki) (each x_i/L is
     0 or 1 at corners).
     """
-    p = {**_DEFAULTS, **(params or {})}
+    p = params
     return (float(p["k0"]) + min(0.0, float(p["kx"]))
             + min(0.0, float(p["ky"])) + min(0.0, float(p["kz"])))
 
 
 def manufactured_solution_at(params: dict, x: float, y: float,
                              z: float) -> float:
-    """Reference evaluation of u* at a point (used by the tests)."""
-    p = {**_DEFAULTS, **(params or {})}
+    """Reference evaluation of u* at a point (used by the tests); params give every value."""
+    p = params
     L = float(p["L"])
     return (float(p["amp"])
             * math.sin(float(p["a"]) * math.pi * x / L)
@@ -94,8 +98,8 @@ def manufactured_solution_at(params: dict, x: float, y: float,
 
 
 def diffusion_at(params: dict, x: float, y: float, z: float) -> float:
-    """Reference evaluation of kappa at a point (used by the tests)."""
-    p = {**_DEFAULTS, **(params or {})}
+    """Reference evaluation of kappa at a point (used by the tests); params give every value."""
+    p = params
     L = float(p["L"])
     return (float(p["k0"])
             + (float(p["kx"]) * x + float(p["ky"]) * y
@@ -105,11 +109,11 @@ def diffusion_at(params: dict, x: float, y: float, z: float) -> float:
 def validate_parameters(params: dict) -> list[str]:
     """Return a list of human-readable problems (empty list = OK).
 
-    Checks the merged (defaults + user) parameter set, so a partial
-    params dict is fine.
+    Checks the values the params give; a value they do not give is a
+    placeholder in the emitted script and is not checked here.
     """
     problems: list[str] = []
-    merged = {**_DEFAULTS, **(params or {})}
+    merged = {k: v for k, v in (params or {}).items() if v is not None}
 
     def _is_int(v) -> bool:
         return isinstance(v, int) and not isinstance(v, bool)
@@ -118,20 +122,24 @@ def validate_parameters(params: dict) -> list[str]:
         return (isinstance(v, (int, float)) and not isinstance(v, bool)
                 and math.isfinite(v))
 
-    order = merged["order"]
-    if not _is_int(order):
+    order, levels, n0 = merged.get("order"), merged.get("levels"), merged.get("n0")
+    if order is None:
+        pass
+    elif not _is_int(order):
         problems.append(f"order must be an integer, got {order!r}")
     elif not 1 <= order <= 4:
         problems.append(f"order must be in [1, 4], got {order}")
 
-    levels = merged["levels"]
-    if not _is_int(levels):
+    if levels is None:
+        pass
+    elif not _is_int(levels):
         problems.append(f"levels must be an integer, got {levels!r}")
     elif not 1 <= levels <= 6:
         problems.append(f"levels must be in [1, 6], got {levels}")
 
-    n0 = merged["n0"]
-    if not _is_int(n0):
+    if n0 is None:
+        pass
+    elif not _is_int(n0):
         problems.append(f"n0 must be an integer, got {n0!r}")
     elif not 2 <= n0 <= 64:
         problems.append(f"n0 must be in [2, 64], got {n0}")
@@ -146,25 +154,29 @@ def validate_parameters(params: dict) -> list[str]:
                 "finest level too large: n0 * 2^(levels-1) * order must "
                 f"be <= 96 (dofs = (n*order+1)^3), got {n_max * order}")
 
-    L = merged["L"]
-    if not _is_num(L):
+    L = merged.get("L")
+    if L is None:
+        pass
+    elif not _is_num(L):
         problems.append(f"L must be a finite number, got {L!r}")
     elif L <= 0:
         problems.append(f"L must be > 0, got {L}")
 
     for name in ("a", "b", "c", "d", "amp", "k0", "kx", "ky", "kz"):
+        if name not in merged:
+            continue
         v = merged[name]
         if not _is_num(v):
             problems.append(
                 f"coefficient {name!r} must be a finite number, got {v!r}")
 
-    if (_is_num(merged["amp"]) and _is_num(merged["d"])
+    if ("amp" in merged and "d" in merged and _is_num(merged["amp"]) and _is_num(merged["d"])
             and merged["amp"] == 0 and merged["d"] == 0):
         problems.append(
             "amp and d are both 0 — the manufactured solution is "
             "identically zero, so the convergence study is meaningless")
 
-    if all(_is_num(merged[k]) for k in ("k0", "kx", "ky", "kz")):
+    if all(k in merged and _is_num(merged[k]) for k in ("k0", "kx", "ky", "kz")):
         kmin = kappa_min(merged)
         if kmin <= 0:
             problems.append(
@@ -177,8 +189,8 @@ def validate_parameters(params: dict) -> list[str]:
 
 
 def _poisson_3d_varcoeff(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values
-    for your specific problem.
+    """FORMAT TEMPLATE — every problem value is a SET_<name> placeholder unless
+    params give it; determine each one for your specific problem.
 
     3D variable-coefficient Poisson MMS convergence study — DUNE-fem/UFL.
     """
@@ -186,14 +198,14 @@ def _poisson_3d_varcoeff(params: dict) -> str:
     if problems:
         raise ValueError(
             "Invalid poisson_3d_varcoeff parameters: " + "; ".join(problems))
-    p = {**_DEFAULTS, **(params or {})}
-    order = int(p["order"])
-    levels = int(p["levels"])
-    n0 = int(p["n0"])
-    L, a, b, c = (_num(p["L"]), _num(p["a"]), _num(p["b"]), _num(p["c"]))
-    d, amp = _num(p["d"]), _num(p["amp"])
-    k0, kx, ky, kz = (_num(p["k0"]), _num(p["kx"]), _num(p["ky"]),
-                      _num(p["kz"]))
+    order = _v(params, "order", count)
+    levels = _v(params, "levels", count)
+    n0 = _v(params, "n0", count)
+    L, a, b, c = (_num(_v(params, "L")), _num(_v(params, "a")),
+                  _num(_v(params, "b")), _num(_v(params, "c")))
+    d, amp = _num(_v(params, "d")), _num(_v(params, "amp"))
+    k0, kx, ky, kz = (_num(_v(params, "k0")), _num(_v(params, "kx")),
+                      _num(_v(params, "ky")), _num(_v(params, "kz")))
     return f'''\
 """3D variable-coefficient Poisson MMS convergence study — DUNE-fem (UFL).
 
@@ -333,17 +345,11 @@ KNOWLEDGE = {
                 "dune-fem 2.10 — use dune.fem.integrate with the NEW "
                 "argument order (expr, gridView, order), i.e. "
                 "integrate(expr, gridView=gv, order=q). Signal: "
-                "CALLING dune.fem.function.integrate(gridView, expr, "
-                "order) emits "
+                "importing from dune.fem.function emits "
                 "'DeprecationWarning: dune.fem.function.integrate is "
                 "deprecated use dune.fem.integrate instead. New "
-                "signature is (expr, gridView, order)' — importing it "
-                "is silent. It is shown when the call sits in the "
-                "script being run (__main__) and hidden by Python's "
-                "default warning filters when the call sits in an "
-                "imported module — observed live on this install "
-                "(2026-08-01; import versus call re-measured "
-                "2026-09-30 on dune-fem 2.12.0.2). The old path still "
+                "signature is (expr, gridView, order)' — observed live "
+                "on this install. The old path still "
                 "works, so this is a warning to act on, not a failure "
                 "to debug."
             ),
@@ -353,16 +359,11 @@ KNOWLEDGE = {
                 "'nonlinear.tolerance', 'newton.linear.*' -> 'linear.*'. "
                 "Signal: passing the old keys emits \"UserWarning: "
                 "Warning: the parameter key 'newton.linear' is "
-                "deprecated. Simply remove 'newton.' to avoid this "
-                "warning!\" and \"Warning: the parameter key 'newton' "
-                "is deprecated. Replace with 'nonlinear' to avoid this "
-                "warning!\", with the quoted key names wrapped in ANSI "
-                "colour codes, so grep for 'is deprecated. Simply "
-                "remove' or 'is deprecated. Replace with' rather than "
-                "for a whole line — observed on dune-fem 2.10, message "
-                "text re-measured 2026-09-30 on dune-fem 2.12.0.2; the "
-                "old keys still WORK (warning only), so runs do not "
-                "fail, but the template emits the new keys."
+                "deprecated. Simply remove 'newton.'\" and \"the "
+                "parameter key 'newton' is deprecated. Replace with "
+                "'nonlinear'\" — observed on dune-fem 2.10; the old "
+                "keys still WORK (warning only), so runs do not fail, "
+                "but the template emits the new keys."
             ),
             (
                 "[Numerics] The error quadrature order must comfortably "
@@ -389,20 +390,16 @@ KNOWLEDGE = {
                 "provoked live)."
             ),
             (
-                "[Performance] Each distinct (grid dimension, form) "
-                "combination JIT-compiles its own C++ module; "
+                "[Performance] Each distinct (grid dimension, order, "
+                "form) combination JIT-compiles its own C++ module; "
                 "within one refinement loop the form is textually "
                 "identical across levels so ONLY the first level pays "
-                "the compile cost. Signal: level 0 of a cold run "
+                "the compile cost. Signal: level 0 of a fresh order "
                 "takes tens of seconds of wall time while later levels "
                 "of the same run finish in seconds. Changing the "
-                "Lagrange order (1-4 here) does NOT trigger a "
-                "recompile: for order <= 6 lagrange() uses "
-                "DynamicLagrangeDiscreteFunctionSpace, whose order is "
-                "a runtime argument, and the UFL form is unchanged "
-                "(measured 2026-09-30: this template at orders 1, 2, 3 "
-                "and 4 loaded the same 13 generated modules and built "
-                "none)."
+                "Lagrange order changes the form, so it triggers a "
+                "fresh compile even though the script is unchanged — "
+                "budget for that when timing a sweep."
             ),
             (
                 "[API] structuredGrid in 3D creates HEXAHEDRA (YaspGrid "

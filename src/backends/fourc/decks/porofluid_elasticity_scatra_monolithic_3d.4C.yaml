@@ -1,3 +1,5 @@
+# Settings kept as written (not problem values; each decides how 4C solves, never the problem): theta 1 and THETA 1 (One-Step-Theta with theta = 1: backward Euler; theta = 1/2 would be Crank-Nicolson, Crank & Nicolson 1947); result_data_every (output); coupling_scheme twoway_monolithic; fd_check true (4C's finite-difference check of the monolithic matrix, a development check); SOLVERTYPE nonlinear with CONVTOL (the scalar Newton's stop); SKIPINITDER true (no initial time derivative is computed); STABTYPE no_stabilization with DEFINITION_TAU, EVALUATION_TAU and EVALUATION_MAT; SOLVER 1 UMFPACK (a direct solve).
+# Structure, not problem values: PRESCOEFF, STOICH and ROLE define the phase laws' pressure combinations and the reaction network; FUNCT3 and FUNCT5 (VARFUNCTION) are values: the reaction and the phase law's rate expressions; a Neumann VAL on a component with FUNCT 4 scales FUNCT4, the time profile; the Velocity INITIAL FIELD condition on DVOL 1 (every node) name the FUNCTs that hold the initial state (values); the structure's initial displacement is its reference configuration: this coupling reads no INITIALDISP (measured: a nonzero one changed no output).
 TITLE:
   - "Framework test for multiphase flow through deformable porous medium."
   - "Minimal test for monolithic framework also testing finite difference check"
@@ -5,10 +7,10 @@ TITLE:
 PROBLEM TYPE:
   PROBLEMTYPE: "porofluid_pressure_based_elasticity_scatra"
 porofluid_elasticity_scatra_dynamic:
-  total_simulation_time: 0.2
+  total_simulation_time: <end_time>
   time_integration:
-    time_step_size: 0.01
-    number_of_time_steps: 20
+    time_step_size: <timestep>
+    number_of_time_steps: <number_of_steps>
     theta: 1
   output:
     result_data_every: 10
@@ -50,14 +52,14 @@ MATERIALS:
   - MAT: 1
     MAT_FluidPoroMultiPhase:
       LOCAL: false
-      PERMEABILITY: 1
+      PERMEABILITY: <porofluid_permeability>
       NUMMAT: 3
       MATIDS: [10, 20, 30]
       NUMFLUIDPHASES_IN_MULTIPHASEPORESPACE: 3
   - MAT: 10
     MAT_FluidPoroSinglePhase:
       DENSITYLAWID: 102
-      DENSITY: 0.1
+      DENSITY: <phase1_density>
       RELPERMEABILITYLAWID: 104
       VISCOSITY_LAW_ID: 103
       DOFTYPEID: 100
@@ -66,24 +68,24 @@ MATERIALS:
       PHASELAWID: 101
   - MAT: 101
     MAT_PhaseLawLinear:
-      RELTENSION: 0.5
-      SATURATION_0: 0.1
+      RELTENSION: <phase1_law_reltension>
+      SATURATION_0: <phase1_law_saturation_0>
       NUMDOF: 3
       PRESCOEFF: [1, 1, 0]
   - MAT: 102
     MAT_PoroDensityLawExp:
-      BULKMODULUS: 1
+      BULKMODULUS: <phase1_density_law_bulkmodulus>
   - MAT: 103
     MAT_FluidPoroViscosityLawConstant:
-      VALUE: 0.01
+      VALUE: <viscosity_law_value>
   - MAT: 104
     MAT_FluidPoroRelPermeabilityLawExp:
-      EXP: 2
-      MIN_SAT: 0
+      EXP: <relperm_law_exp>
+      MIN_SAT: <relperm_law_min_sat>
   - MAT: 20
     MAT_FluidPoroSinglePhase:
       DENSITYLAWID: 202
-      DENSITY: 100
+      DENSITY: <phase2_density>
       RELPERMEABILITYLAWID: 104
       VISCOSITY_LAW_ID: 103
       DOFTYPEID: 200
@@ -92,17 +94,17 @@ MATERIALS:
       PHASELAWID: 201
   - MAT: 201
     MAT_PhaseLawLinear:
-      RELTENSION: 0.5
-      SATURATION_0: 0.2
+      RELTENSION: <phase2_law_reltension>
+      SATURATION_0: <phase2_law_saturation_0>
       NUMDOF: 3
       PRESCOEFF: [0, 1, -1]
   - MAT: 202
     MAT_PoroDensityLawExp:
-      BULKMODULUS: 1
+      BULKMODULUS: <phase2_density_law_bulkmodulus>
   - MAT: 30
     MAT_FluidPoroSinglePhase:
       DENSITYLAWID: 301
-      DENSITY: 10
+      DENSITY: <phase3_density>
       RELPERMEABILITYLAWID: 104
       VISCOSITY_LAW_ID: 103
       DOFTYPEID: 300
@@ -113,25 +115,25 @@ MATERIALS:
       PRESCOEFF: [0, -1, 1]
   - MAT: 301
     MAT_PoroDensityLawExp:
-      BULKMODULUS: 1
+      BULKMODULUS: <phase3_density_law_bulkmodulus>
   - MAT: 302
     MAT_PhaseLawConstraint: {}
   - MAT: 2
     MAT_StructPoro:
       MATID: 210
       POROLAWID: 211
-      INITPOROSITY: 0.4
+      INITPOROSITY: <poro_initporosity>
   - MAT: 210
     MAT_Struct_StVenantKirchhoff:
-      YOUNG: 10
-      NUE: 0.35
-      DENS: 0.1
+      YOUNG: <skeleton_young>
+      NUE: <skeleton_nue>
+      DENS: <skeleton_dens>
   - MAT: 211
     MAT_PoroLawDensityDependent:
       DENSITYLAWID: 212
   - MAT: 212
     MAT_PoroDensityLawExp:
-      BULKMODULUS: 0.1
+      BULKMODULUS: <skeleton_density_law_bulkmodulus>
   - MAT: 5
     MAT_matlist_reactions:
       LOCAL: false
@@ -141,18 +143,18 @@ MATERIALS:
       REACIDS: [601]
   - MAT: 501
     MAT_scatra_multiporo_fluid:
-      DIFFUSIVITY: 0.1
+      DIFFUSIVITY: <scalar1_diffusivity>
       PHASEID: 1
   - MAT: 502
     MAT_scatra_multiporo_fluid:
-      DIFFUSIVITY: 0.1
+      DIFFUSIVITY: <scalar2_diffusivity>
       PHASEID: 2
-      DELTA: 1
+      DELTA: <scalar2_delta>
   - MAT: 601
     MAT_scatra_reaction:
       NUMSCAL: 2
       STOICH: [0, 1]
-      REACCOEFF: 1
+      REACCOEFF: <reaction_reaccoeff>
       COUPLING: "by_function"
       ROLE: [0, 5]
 CLONING MATERIAL MAP:
@@ -166,83 +168,78 @@ CLONING MATERIAL MAP:
     TAR_MAT: 5
 FUNCT1:
   - COMPONENT: 0
-    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "0.1"
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<porofluid_initial_0>"
   - COMPONENT: 1
-    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "0.0"
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<porofluid_initial_1>"
   - COMPONENT: 2
-    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "0.0"
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<porofluid_initial_2>"
   - COMPONENT: 3
-    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "0.0"
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<porofluid_initial_3>"
   - COMPONENT: 4
-    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "0.0"
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<porofluid_initial_4>"
 FUNCT2:
   - COMPONENT: 0
-    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "0.5*x+1"
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<scalar_initial_1>"
   - COMPONENT: 1
-    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "1.0*x+1.0"
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<scalar_initial_2>"
 FUNCT3:
-  - VARFUNCTION: "phi1*phi2*porosity"
+  - VARFUNCTION: "<reaction_rate_expression>"
 FUNCT4:
   - COMPONENT: 0
     SYMBOLIC_FUNCTION_OF_SPACE_TIME: "v"
   - VARIABLE: 0
     NAME: "v"
     TYPE: "multifunction"
-    NUMPOINTS: 3
-    TIMES: [0, 1, 1000]
-    DESCRIPTION: ["1000.0*0.5*(1-cos(t*pi/1.0))", "1000.0"]
+    NUMPOINTS: <funct4_number_of_points>
+    TIMES: <funct4_times>
+    DESCRIPTION: <funct4_pieces>
 FUNCT5:
-  - VARFUNCTION: "porosity*porosity*S3*10.0"
+  - VARFUNCTION: "<funct5_expression>"
+FUNCT6:
+  - COMPONENT: 0
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_velocity_x>"
+  - COMPONENT: 1
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_velocity_y>"
+  - COMPONENT: 2
+    SYMBOLIC_FUNCTION_OF_SPACE_TIME: "<initial_velocity_z>"
 DESIGN SURF PORO NEUMANN CONDITIONS:
   - E: 1
     NUMDOF: 3
     ONOFF: [1, 1, 1]
-    VAL: [0.1, 0.2, 0.3]
+    VAL: [<surface_flux_1>, <surface_flux_2>, <surface_flux_3>]
     FUNCT: [4, 4, 4]
 DESIGN SURF DIRICH CONDITIONS:
   - E: 1
     NUMDOF: 3
     ONOFF: [1, 1, 1]
-    VAL: [0, 0, 0]
+    VAL: [<base_displacement_x>, <base_displacement_y>, <base_displacement_z>]
     FUNCT: [0, 0, 0]
 DESIGN SURF TRANSPORT DIRICH CONDITIONS:
   - E: 1
     NUMDOF: 2
     ONOFF: [1, 1]
-    VAL: [0.75, 0.5]
+    VAL: [<scalar1_boundary>, <scalar2_boundary>]
     FUNCT: [0, 0]
 DESIGN SURF PORO DIRICH CONDITIONS:
   - E: 2
     NUMDOF: 4
     ONOFF: [1, 1, 1, 1]
-    VAL: [0.1, 0, 0, 0]
+    VAL: [<porofluid_boundary_1>, <porofluid_boundary_2>, <porofluid_boundary_3>, <porofluid_boundary_4>]
     FUNCT: [0, 0, 0, 0]
+# the structure's initial velocity (FUNCT holds it, a value) on the set of every structure node
+DESIGN VOL INITIAL FIELD CONDITIONS:
+  - E: 1
+    FIELD: "Velocity"
+    FUNCT: 6
 DSURF-NODE TOPOLOGY:
-  - "NODE 1 DSURFACE 1"
-  - "NODE 2 DSURFACE 1"
-  - "NODE 3 DSURFACE 1"
-  - "NODE 4 DSURFACE 1"
-  - "NODE 5 DSURFACE 2"
-  - "NODE 6 DSURFACE 2"
-  - "NODE 7 DSURFACE 2"
-  - "NODE 8 DSURFACE 2"
+  # one line per node of each set, "NODE i DSURFACE k"
+  <dsurf_topology>
 DVOL-NODE TOPOLOGY:
-  - "NODE 1 DVOL 1"
-  - "NODE 2 DVOL 1"
-  - "NODE 3 DVOL 1"
-  - "NODE 4 DVOL 1"
-  - "NODE 5 DVOL 1"
-  - "NODE 6 DVOL 1"
-  - "NODE 7 DVOL 1"
-  - "NODE 8 DVOL 1"
+  # one line per node of each set, "NODE i DVOL k"
+  <dvol_topology>
 NODE COORDS:
-  - "NODE 1 COORD -5.0000000000000000e-01 -5.0000000000000000e-01 5.0000000000000000e-01"
-  - "NODE 2 COORD -5.0000000000000000e-01 -5.0000000000000000e-01 -5.0000000000000000e-01"
-  - "NODE 3 COORD -5.0000000000000000e-01 5.0000000000000000e-01 -5.0000000000000000e-01"
-  - "NODE 4 COORD -5.0000000000000000e-01 5.0000000000000000e-01 5.0000000000000000e-01"
-  - "NODE 5 COORD 5.0000000000000000e-01 -5.0000000000000000e-01 5.0000000000000000e-01"
-  - "NODE 6 COORD 5.0000000000000000e-01 -5.0000000000000000e-01 -5.0000000000000000e-01"
-  - "NODE 7 COORD 5.0000000000000000e-01 5.0000000000000000e-01 -5.0000000000000000e-01"
-  - "NODE 8 COORD 5.0000000000000000e-01 5.0000000000000000e-01 5.0000000000000000e-01"
+  # one line per node, "NODE i COORD x y z"
+  <node_coordinates>
 STRUCTURE ELEMENTS:
-  - "1 SOLIDPORO_PRESSURE_BASED HEX8 1 2 3 4 5 6 7 8 MAT 2 KINEM nonlinear TYPE PoroMultiReac"
+  # one line per element, "e SOLIDPORO_PRESSURE_BASED HEX8 n1 .. n8 MAT 2 KINEM nonlinear TYPE PoroMultiReac"
+  <structure_elements>

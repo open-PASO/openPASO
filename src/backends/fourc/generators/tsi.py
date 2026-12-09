@@ -65,9 +65,8 @@ class TSIGenerator(BaseGenerator):
                     "description": (
                         "Thermo-elastic St. Venant-Kirchhoff material.  Extends "
                         "the standard SVK material with thermal expansion "
-                        "coefficient and reference temperature.  On a 4C "
-                        "before 2026.3.0 it can name a thermal material via "
-                        "THERMOMAT (optional); 4C 2026.3.0 removed the key."
+                        "coefficient and reference temperature.  Links to a "
+                        "thermal material via THERMOMAT."
                     ),
                     "parameters": {
                         "YOUNGNUM": {
@@ -109,9 +108,7 @@ class TSIGenerator(BaseGenerator):
                         "THERMOMAT": {
                             "description": (
                                 "Material ID of the associated thermal material "
-                                "(MAT_Fourier). 4C before 2026.3.0 only: 4C 2026.3.0 has "
-                                "no THERMOMAT and rejects the MATERIALS section "
-                                "that sets it"
+                                "(MAT_Fourier)"
                             ),
                             "range": "valid MAT ID",
                         },
@@ -200,33 +197,25 @@ class TSIGenerator(BaseGenerator):
                 #   tests/input_files/tsi_heatflux_monolithic.4C.yaml
                 #     (carries a DESIGN SURF THERMO NEUMANN heat flux)
                 (
-                    "[Input] 4C runs NO 2D TSI, measured on a 4C before 2026.2.0, "
-                    "on 2026.2.0 and on 2026.3.0, and every TSI deck in the "
-                    "upstream corpus is "
-                    "3D. A 2D thermo-mechanical deck dead-ends whichever "
-                    "element you reach for, and by different messages, so do "
-                    "not grep for one. Signal: on the one-way dilatation deck "
-                    "with the HEX8 pair swapped for QUAD4s, a 4C before 2026.2.0 answers "
-                    "SOLIDSCATRA QUAD4 with \"Element 'SOLIDSCATRA' does not "
-                    "seem to know cell type 'quad4'.\" and SOLID QUAD4 with "
-                    "the same sentence naming 'SOLID', both from "
+                    "[Input] 4C has NO 2D TSI elements — the coupled element "
+                    "module is solid_scatra_3D_ele and every TSI deck in the "
+                    "upstream corpus is 3D. A 2D thermo-mechanical deck "
+                    "dead-ends whichever element you reach for, and by three "
+                    "different messages, so do not grep for one. Signal: on the "
+                    "one-way dilatation deck with the HEX8 pair swapped for "
+                    "QUAD4s, SOLIDSCATRA QUAD4 gives \"Element 'SOLIDSCATRA' "
+                    "does not seem to know cell type 'quad4'.\" and SOLID QUAD4 "
+                    "gives the same sentence with 'SOLID', both from "
                     "core/fem/src/general/element/"
-                    "4C_fem_general_element_definition.cpp:29, before a mesh "
-                    "is built; WALL QUAD4 with MAT_Struct_ThermoStVenantK gets "
-                    "FURTHER and then aborts with 'Unsupported solid element "
-                    "type!' from src/tsi/4C_tsi_utils.cpp:76. 4C 2026.2.0 and "
-                    "2026.3.0 have no WALL and accept SOLIDSCATRA QUAD4 and "
-                    "SOLID QUAD4 "
-                    "(with THICKNESS and PLANE_ASSUMPTION); both build the "
-                    "structure and then abort with the same 'Unsupported solid "
-                    "element type!', from src/tsi/4C_tsi_utils.cpp:77. All "
-                    "exit 1. An earlier version of this entry attributed the WALL "
-                    "case to 'Invalid type of material law for wall element' in "
-                    "4C_w1_mat.cpp — that string is real code but is NEVER "
+                    "4C_fem_general_element_definition.cpp:29; WALL QUAD4 with "
+                    "MAT_Struct_ThermoStVenantK gets FURTHER and then aborts with "
+                    "'Unsupported solid element type!' from "
+                    "src/tsi/4C_tsi_utils.cpp:76. All exit 1 before a mesh is "
+                    "built. The WALL case is not 'Invalid type of material law for wall element' in 4C_w1_mat.cpp — that string is real code but is NEVER "
                     "reached, because TSI's clone strategy rejects any non-"
                     "SolidScatra element before a material is evaluated. For a "
                     "plane-strain problem call the BACKEND, not this class. "
-                    "THE EXACT WORKING CALL, verified 2026-08-16 by generating "
+                    "THE EXACT WORKING CALL, verified by generating "
                     "the deck and running it to 'processor 0 finished "
                     "normally' on the built 4C binary — copy it verbatim into "
                     "a generator script and hand that script to "
@@ -240,10 +229,7 @@ class TSIGenerator(BaseGenerator):
                     "Note the class is FourcBackend (lower-case c in the "
                     "middle); FourCBackend raises ImportError. There is no "
                     "free function called generate_input and no MCP tool of "
-                    "that name — earlier text here quoted it bare, as if it "
-                    "were callable on its own, which is why agents that read "
-                    "this pitfall still concluded 4C could not do plane "
-                    "strain. The deck it returns is a "
+                    "that name ; read as one callable on its own, it leads agents to conclude 4C cannot do plane strain. The deck it returns is a "
                     "one-element-thick 3D SOLIDSCATRA HEX8 slab with u_z fixed "
                     "on all nodes and the temperature imposed volume-wide via "
                     "DESIGN VOL THERMO DIRICH + a symbolic FUNCT, whereas "
@@ -252,9 +238,8 @@ class TSIGenerator(BaseGenerator):
                     "monolithic_3d. Note whose message that is: it comes from "
                     "THIS repository, src/backends/fourc/generators/tsi.py:451, "
                     "and never reaches 4C — it is not a 4C diagnostic and there "
-                    "is nothing in the 4C tree to grep for it. Both checked "
-                    "2026-08-09. "
-                    "(Verified by execution 2026-08-09.)"
+                    "is nothing in the 4C tree to grep for it. Both checked. "
+                    "(Verified by execution.)"
                 ),
                 (
                     "[Input] One-way thermo->structure TSI REQUIRES TSI DYNAMIC/"
@@ -272,15 +257,13 @@ class TSIGenerator(BaseGenerator):
                     "noisy: bit-zero. There is no warning, no message and, "
                     "without a RESULT DESCRIPTION, exit 0. If a heated bar does "
                     "not move at all, check COUPVARIABLE before anything else. "
-                    "(Verified by execution 2026-08-09.)"
+                    "(Verified by execution.)"
                 ),
                 (
                     "[Input] TSI structural elements MUST be SOLIDSCATRA, not "
                     "plain SOLID — only the solid-scatra element carries the "
                     "second dof set that the thermal field is cloned onto. "
-                    "Signal: this fails LOUDLY, contrary to an earlier version of "
-                    "this entry which claimed SOLID 'will silently omit the "
-                    "thermal coupling'. Replacing SOLIDSCATRA HEX8 with SOLID "
+                    "Signal: this fails loudly, and SOLID does not silently omit the thermal coupling. Replacing SOLIDSCATRA HEX8 with SOLID "
                     "HEX8 in the dilatation deck aborts at exit 1 with "
                     "'Unsupported solid element type!' from "
                     "src/tsi/4C_tsi_utils.cpp:76, thrown by "
@@ -294,13 +277,11 @@ class TSIGenerator(BaseGenerator):
                     "core/io/src/4C_io_input_spec.cpp:33. The clone message "
                     "names neither SOLID nor SOLIDSCATRA, so grep the "
                     "file name 4C_tsi_utils.cpp, and note it is the SAME message "
-                    "a 2D element produces (WALL on a 4C before 2026.2.0, SOLID "
-                    "or SOLIDSCATRA on 2026.2.0 and 2026.3.0). Those four words "
-                    "are all 4C "
+                    "a 2D WALL element produces. Those four words are all 4C "
                     "prints — read them as meaning the element cannot be cloned "
                     "into a thermo field, whatever the reason, but do not expect "
                     "any such sentence in the output. "
-                    "(Verified by execution 2026-08-09; re-executed 2026-08-10.)"
+                    "(Verified by execution; re-executed.)"
                 ),
                 (
                     "[Input] CLONING MATERIAL MAP is required: the thermo "
@@ -320,37 +301,27 @@ class TSIGenerator(BaseGenerator):
                     "AleCloneStrategy) is what distinguishes them. All 42 "
                     "upstream tsi_*.4C.yaml decks map to a MAT_Fourier target; "
                     "pointing TAR_MAT back at the structural material instead "
-                    "segfaults during setup. (Verified by execution 2026-08-09.)"
+                    "segfaults during setup. (Verified by execution.)"
                 ),
                 (
                     "[Input] THERMOMAT in MAT_Struct_ThermoStVenantK is OPTIONAL "
-                    "and it is NOT the thermal-strain link — an earlier version "
-                    "of this entry said thermal strains are not computed without "
-                    "it, and that is false. The grammar declares it "
+                    "and it is NOT the thermal-strain link — thermal strains are computed without it. The grammar declares it "
                     "required: false, default: -1 (`4C -p`), and "
                     "create_thermo_material_if_set() in "
                     "src/mat/4C_mat_thermostvenantkirchhoff.cpp only attaches a "
                     "Mat::Trait::Thermo so the STRUCTURAL material can answer "
                     "conductivity()/capacity()/heat-flux queries. Thermal strain "
                     "comes from THEXPANS and INITTEMP. Signal: there is nothing "
-                    "to observe, and that IS the diagnostic — on a 4C before "
-                    "2026.3.0 (2026.3.0 has no THERMOMAT key) deleting THERMOMAT "
+                    "to observe, and that IS the diagnostic — deleting THERMOMAT "
                     "from the one-way dilatation deck AND from "
                     "tsi_lincompression_monolithic leaves every pinned value "
-                    "CORRECT and unchanged (dispy at node 7 still matches 2e-05 "
-                    "with abs(diff) 3.29e-19; the monolithic deck's five "
+                    "CORRECT and unchanged (the probed dispy still matches its "
+                    "expected value to rounding; the monolithic deck's five "
                     "displacement and three temperature tests all still pass), "
                     "both at exit 0. So if a heated body does not expand, "
                     "THERMOMAT is the wrong place to look: check COUPVARIABLE "
                     "and INITTEMP, each of which does move the answer. "
-                    "(Verified by execution 2026-08-09 on a development build, "
-                    "and on 4C 2026.2.0 on 2026-09-30 with its own copies of "
-                    "the two decks: identical result lines.) 4C 2026.3.0 removed "
-                    "THERMOMAT from the grammar: a deck that sets it stops "
-                    "with `Failed to match specification in section "
-                    "'MATERIALS'`. Leaving it out reads on all three (measured "
-                    "2026-09-28: displacement and temperature unchanged on "
-                    "the development build)."
+                    "(Verified by execution.)"
                 ),
                 (
                     "[Numerical] Monolithic TSI needs an ITERATIVE (Belos) "
@@ -368,12 +339,11 @@ class TSIGenerator(BaseGenerator):
                     "TSI. Please set LINEAR_SOLVER in TSI DYNAMIC to a valid "
                     "number!' from the same file at :229. Both exit 1 before the "
                     "first time step. Note the Belos block also needs its "
-                    "SOLVER_XML_FILE and TEKO_XML_FILE (PRECONDITIONER_XML_FILE "
-                    "from 4C 2026.2.0 on) to resolve relative to the "
+                    "SOLVER_XML_FILE and TEKO_XML_FILE to resolve relative to the "
                     "deck, or Teuchos dies on SIGABRT (exit 134) with no 4C "
                     "message at all. For simple one-way problems use "
                     "tsi_oneway + UMFPACK and avoid all of this. "
-                    "(Verified by execution 2026-08-09.)"
+                    "(Verified by execution.)"
                 ),
                 (
                     "[Input] Thermal boundary conditions have their OWN sections "
@@ -399,11 +369,10 @@ class TSIGenerator(BaseGenerator):
                     "NEUMANN to DESIGN SURF NEUMANN in tsi_heatflux_monolithic "
                     "parses, runs to completion and applies the heat flux as a "
                     "mechanical traction — the heated end's temperature drops "
-                    "from 3.82713688897868496e+03 to exactly 0.0 while its dispx "
-                    "jumps from 4.26066261581664052e-01 to "
-                    "7.07482993197279164e+00. No warning of any kind; only the "
+                    "from its correct value to exactly 0.0 while its dispx "
+                    "grows many-fold. No warning of any kind; only the "
                     "RESULT DESCRIPTION catches it. Result-test a temperature. "
-                    "(Verified by execution 2026-08-09.)"
+                    "(Verified by execution.)"
                 ),
                 (
                     "[Numerical] INITTEMP in the structural material is the "
@@ -421,8 +390,7 @@ class TSIGenerator(BaseGenerator):
                     "displacement is wrong by a clean ratio (T_actual - "
                     "INITTEMP_wrong)/(T_actual - INITTEMP_right); a factor like "
                     "294 or 273.15 in your answer means INITTEMP or a Kelvin/"
-                    "Celsius mix, not a bad BC. (Verified by execution "
-                    "2026-08-09.)"
+                    "Celsius mix, not a bad BC. (Verified by execution.)"
                 ),
                 (
                     "[Output] THERM_HEATFLUX and THERM_TEMPGRAD live in the IO "
@@ -442,7 +410,7 @@ class TSIGenerator(BaseGenerator):
                     "as \"Yes\", is caught at parse with 'Could not match this "
                     "input' from core/io/src/4C_io_input_spec_builders.cpp:633 "
                     "and the offending block echoed, exit 1. "
-                    "(Verified by execution 2026-08-09.)"
+                    "(Verified by execution.)"
                 ),
             ],
             "typical_experiments": [
@@ -514,9 +482,6 @@ class TSIGenerator(BaseGenerator):
     def _template_monolithic_3d() -> str:
         return textwrap.dedent("""\
             # FORMAT TEMPLATE — all numerical values are placeholders.
-            # Written in the input grammar of 4C before 2026.3.0 (the 2026.2.0 release
-            # included); 4C 2026.3.0 renamed some of the keys below. The decks openPASO runs are served in the grammar of the
-            # 4C it finds.
             # ---------------------------------------------------------------
             # 3-D Monolithic Thermo-Structure Interaction
             #
@@ -597,6 +562,7 @@ class TSIGenerator(BaseGenerator):
                   DENS: <density>
                   THEXPANS: <thermal_expansion_coefficient>
                   INITTEMP: <reference_temperature>
+                  THERMOMAT: 2
               # Fourier heat conduction material (for thermal field)
               - MAT: 2
                 MAT_Fourier:
@@ -613,12 +579,12 @@ class TSIGenerator(BaseGenerator):
 
             # == Boundary Conditions ===========================================
 
-            # Structural: fixed face
+            # Structural: held face (its displacement prescribed)
             DESIGN SURF DIRICH CONDITIONS:
               - E: <fixed_face_id>
                 NUMDOF: 3
                 ONOFF: [1, 1, 1]
-                VAL: [0.0, 0.0, 0.0]
+                VAL: [<fixed_face_displacement_x>, <fixed_face_displacement_y>, <fixed_face_displacement_z>]
                 FUNCT: [0, 0, 0]
 
             # Thermal: prescribed temperature on fixed face
@@ -669,115 +635,3 @@ class TSIGenerator(BaseGenerator):
 
     # -- Validation --------------------------------------------------------
 
-    def validate_parameters(self, params: dict[str, Any]) -> list[str]:
-        issues: list[str] = []
-
-        # Check thermal expansion coefficient
-        thexpans = params.get("THEXPANS")
-        if thexpans is not None:
-            try:
-                alpha = float(thexpans)
-                if alpha <= 0:
-                    issues.append(
-                        f"THEXPANS (thermal expansion coeff) must be > 0, "
-                        f"got {alpha}."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"THEXPANS must be a positive number, got {thexpans!r}."
-                )
-
-        # Check Young's modulus
-        young = params.get("YOUNG")
-        if young is not None:
-            vals = young if isinstance(young, list) else [young]
-            for v in vals:
-                try:
-                    e = float(v)
-                    if e <= 0:
-                        issues.append(
-                            f"YOUNG must be > 0, got {e}."
-                        )
-                except (TypeError, ValueError):
-                    issues.append(
-                        f"YOUNG must be a positive number, got {v!r}."
-                    )
-
-        # Check Poisson's ratio
-        nue = params.get("NUE")
-        if nue is not None:
-            try:
-                nu = float(nue)
-                if nu <= 0 or nu >= 0.5:
-                    issues.append(
-                        f"NUE must be in (0, 0.5), got {nu}."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"NUE must be a number in (0, 0.5), got {nue!r}."
-                )
-
-        # Check heat capacity
-        capa = params.get("CAPA")
-        if capa is not None:
-            try:
-                c = float(capa)
-                if c <= 0:
-                    issues.append(
-                        f"CAPA (volumetric heat capacity) must be > 0, "
-                        f"got {c}."
-                    )
-            except (TypeError, ValueError):
-                issues.append(
-                    f"CAPA must be a positive number, got {capa!r}."
-                )
-
-        # Check conductivity
-        conduct = params.get("CONDUCT")
-        if conduct is not None:
-            if isinstance(conduct, dict):
-                vals = conduct.get("constant", [])
-                if isinstance(vals, list):
-                    for v in vals:
-                        try:
-                            if float(v) <= 0:
-                                issues.append(
-                                    f"CONDUCT values must be > 0, got {v}."
-                                )
-                        except (TypeError, ValueError):
-                            issues.append(
-                                f"CONDUCT values must be positive numbers, "
-                                f"got {v!r}."
-                            )
-
-        # Check CLONING MATERIAL MAP presence
-        has_cloning = params.get("has_cloning_material_map")
-        if has_cloning is not None and not has_cloning:
-            issues.append(
-                "CLONING MATERIAL MAP is required for TSI.  It maps the "
-                "structural material to the thermal material."
-            )
-
-        # Check element type. A 2-D cell is refused whatever the element
-        # name: 4C 2026.3.0 accepts SOLIDSCATRA QUAD4 as input, and the run
-        # still stops.
-        elem_type = params.get("element_type", "")
-        et = str(elem_type).upper()
-        if elem_type and ("WALL" in et or "QUAD" in et or "TRI" in et):
-            issues.append(
-                f"TSI cannot use 2D elements ({elem_type}): 4C runs no 2D "
-                f"TSI.  Measured on a 4C before 2026.2.0, on 2026.2.0 and on "
-                f"2026.3.0, a 2D deck stops with 'Unsupported solid element "
-                f"type!' (a 4C before 2026.2.0 refuses a QUAD4 SOLIDSCATRA or "
-                f"SOLID even earlier, at the cell type).  For 2D plane-strain thermo-mechanics build a "
-                f"pseudo-2D deck from the 'monolithic_3d' template: a "
-                f"one-element-thick SOLIDSCATRA HEX8 slab with u_z fixed "
-                f"everywhere."
-            )
-        elif elem_type and "SOLIDSCATRA" not in et:
-            issues.append(
-                f"TSI requires SOLIDSCATRA elements (not {elem_type}).  "
-                f"Plain SOLID elements do not carry the thermal DOF."
-            )
-
-        return issues

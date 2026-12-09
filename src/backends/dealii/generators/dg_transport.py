@@ -3,20 +3,28 @@
 Based on deal.II tutorial step-12 (DG advection with upwind flux).
 """
 
+from ..._placeholders import value as _v
+
 
 def _dg_transport_2d(params: dict) -> str:
     """FORMAT TEMPLATE: generates a compilable deal.II C++ program.
-    All parameter defaults are placeholders.
+    Every problem value is a SET_<name> placeholder unless params give it;
+    determine each one for your specific problem.
     DG method for advection — based on step-12 pattern.
     """
-    refinements = params.get("refinements", 4)
-    degree = params.get("degree", 1)
-    beta_x = params.get("beta_x", 1.0)
-    beta_y = params.get("beta_y", 1.0)
+    refinements = _v(params, "refinements")
+    degree = _v(params, "degree")
+    beta_x = _v(params, "beta_x")
+    beta_y = _v(params, "beta_y")
+    # inflow data: u_inflow on the edges x = 0 and y = 0, u_other on the rest of the boundary
+    u_inflow, u_other = _v(params, "u_inflow"), _v(params, "u_other")
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # the rectangle [0, lx] x [0, ly]
     return f'''\
 /* Discontinuous Galerkin for advection — based on deal.II step-12 pattern
- * Solves beta . grad(u) = 0 with upwind flux on unit square.
+ * Solves beta . grad(u) = 0 with upwind flux on [0,{lx}] x [0,{ly}].
  */
+#include <deal.II/base/logstream.h>
+#include <deal.II/base/revision.h>
 #include <deal.II/base/quadrature_lib.h>
 #include <deal.II/base/function.h>
 #include <deal.II/lac/vector.h>
@@ -77,8 +85,8 @@ public:
   {{
     // Inflow value — set for your problem
     if (p[0] < 1e-10 || p[1] < 1e-10)
-      return 1.0;
-    return 0.0;
+      return {u_inflow};
+    return {u_other};
   }}
 }};
 
@@ -138,10 +146,15 @@ struct CopyData
 
 int main()
 {{
+  deallog.depth_console(2);   // and SolverControl at its defaults: a log flag adds a line per iteration
+  // the library's own line, its version and git revision from its headers, so the console shows
+  // which code ran whatever the solve (a direct one prints none)
+  deallog << DEAL_II_PACKAGE_NAME << ' ' << DEAL_II_PACKAGE_VERSION << ", git revision " << DEAL_II_GIT_REVISION
+          << std::endl;
   const unsigned int dim = 2;
 
   Triangulation<dim> triangulation;
-  GridGenerator::hyper_cube(triangulation);
+  GridGenerator::hyper_rectangle(triangulation, Point<dim>(0, 0), Point<dim>({lx}, {ly}));
   triangulation.refine_global({refinements});
 
   const unsigned int degree = {degree};
@@ -240,13 +253,12 @@ int main()
       {{
         // get_quadrature_points()[q], not quadrature_point(q): the
         // per-point accessor on FEInterfaceValues only exists since
-        // deal.II 9.7.0; the vector accessor is available on 9.3 too.
+        // deal.II 9.4; the vector accessor is available on 9.3 too.
         const auto   beta_q    = beta<dim>(fe_iv.get_quadrature_points()[q]);
-        // FEInterfaceValues gained normal_vector(q) only in 9.7.0;
-        // 9.3 to 9.6 call it normal(q), which 9.7.0 deprecates.
-        // (FEFaceValues::normal_vector exists on all of them, so no
-        // blanket rename is possible.)
-#if DEAL_II_VERSION_GTE(9, 7, 0)
+        // FEInterfaceValues gained normal_vector(q) only in 9.4;
+        // 9.3 calls it normal(q). (FEFaceValues::normal_vector
+        // exists on both, so no blanket rename is possible.)
+#if DEAL_II_VERSION_GTE(9, 4, 0)
         const double beta_dot_n = beta_q * fe_iv.normal_vector(q);
 #else
         const double beta_dot_n = beta_q * fe_iv.normal(q);
@@ -396,9 +408,7 @@ KNOWLEDGE = {
         "Signal: build both patterns for the same DoFHandler and "
         "compare DynamicSparsityPattern::n_nonzero_elements() — the "
         "flux pattern must be substantially larger; if they are equal "
-        "you built the wrong one. This check works in either build. (This entry used to quote "
-        "ExcMessage('matrix entry at i,j does not exist in sparsity "
-        "pattern'); no such string exists in the library.)",
+        "you built the wrong one. This check works in either build. (There is no ExcMessage('matrix entry at i,j does not exist in sparsity pattern') in the library.)",
         "[Syntax] FEInterfaceValues needed for face integrals "
         "(jump/average operators on cell interfaces). Using "
         "FEValues alone produces only cell-interior contributions. "
@@ -462,8 +472,7 @@ KNOWLEDGE = {
         "well-posedness problem, not a preconditioner problem: add "
         "reaction or diffusion, or change the domain so the "
         "characteristics reach the boundary. "
-        "(e) Scalar (point) SSOR is NOT reliably poor here, contrary "
-        "to the older wording: because an SSOR sweep also follows the "
+        "(e) Scalar (point) SSOR is NOT reliably poor here: because an SSOR sweep also follows the "
         "DoF ordering, its count on downstream-ordered problems was "
         "sometimes within a small factor of the block version. Point "
         "JACOBI is the one that consistently scales badly. "
@@ -508,9 +517,7 @@ KNOWLEDGE = {
         "DoFHandler over a globally refined hypercube with one "
         "extra locally refined cell: n_constraints() == 0, no "
         "exception, in Debug and Release alike — there is no Assert "
-        "here to switch on. (This entry used to quote ExcMessage('DG "
-        "discretisation has no hanging-node constraints'); no such "
-        "message exists.)",
+        "here to switch on. (There is no ExcMessage('DG discretisation has no hanging-node constraints').)",
         "[Physics] Inflow BCs: weakly enforced via numerical "
         "flux on boundary faces (NOT via AffineConstraints — DG "
         "has none). Setting Dirichlet values strongly is a "
@@ -529,7 +536,6 @@ KNOWLEDGE = {
         "DataOut shows the prescribed Dirichlet value NOT appearing "
         "at the inflow boundary. Check bv.size() (or "
         "constraints.n_constraints()) immediately after the call. "
-        "(This entry used to quote ExcMessage('strong boundary "
-        "conditions not supported for DG').)",
+        "(There is no ExcMessage('strong boundary conditions not supported for DG').)",
     ],
 }

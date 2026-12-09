@@ -3,8 +3,7 @@
 Solves one manufactured Poisson problem with every scikit-fem element that
 can carry it, on a refinement ladder, and reports the measured L2
 convergence order of each beside the order its polynomial space predicts.
-Every element with a prediction gets a VERDICT line in the coverage
-harness's grammar (scripts/coverage_harness/definitions.py).
+Every element with a prediction gets a VERDICT line (format below).
 
 MEASURED 2026-09-23, scikit-fem 12.0.2, four levels in 1-D and 2-D and
 four in 3-D (ElementHexC1 capped at two, see below), the boundary
@@ -29,6 +28,12 @@ the wrong treatment is kept as the planted failure (SURVEY_MUTATE=1).
 """
 from string import Template
 
+# The survey's PASS/FAIL bounds are derived (batch 10G item 4), no number of its own: a measured order passes
+# when it is at least the prediction less openPASO's order tolerance TAU_P (one-sided, openPASO's one order
+# rule p >= p_pred - tau_p: a higher order is no defect); an exact identity within the rounding bound of the sums
+# it compares (Higham 2002, eq. 3.5, with openPASO's stated floating-point zero REL_FLOOR in place of gamma_n),
+# (cond(M) + 1) times that for a field obtained by solving with a mass matrix M. Its probe meshes and test
+# problems are the survey's design, not a problem to copy.
 _SURVEY = Template(r"""
 '''$title
 
@@ -40,9 +45,8 @@ order of each beside the order its polynomial space PREDICTS. The exact
 solution is manufactured in this script, the source term is derived from
 it, and every order in the table is measured from this run.
 
-Every element with a prediction gets a VERDICT line the coverage harness
-reads (scripts/coverage_harness/definitions.py):
-  VERDICT skfem <element> mms_order ref=<predicted> got=<measured> tol=1.500000e-01 PASS|FAIL
+Every element with a prediction gets a VERDICT line:
+  VERDICT skfem <element> mms_order ref=<predicted> got=<measured> tol=4.000000e-01 tol_from=tau_p;one_sided:got>=ref-tol PASS|FAIL
 The prediction is the approximation degree plus one. It is NOT skfem's
 `maxdeg` plus one: maxdeg is the quadrature hint -- the highest monomial
 degree present, tensor cross terms and bubbles included -- and reading it
@@ -69,7 +73,7 @@ from skfem.element import *   # noqa: F403 -- the survey names many
 
 REFINE_2D = $refine       # refinement levels for 1-D and 2-D meshes
 REFINE_3D = $refine3      # 3-D levels; each level is ~8x the work
-ORDER_BAND = 0.15         # |measured - predicted| within this counts: the harness's policy
+TAU_P = 0.4               # openPASO's order tolerance: PASS when measured >= predicted - tau_p (one-sided)
 MUTATE = os.environ.get("SURVEY_MUTATE", "") == "1"
 
 # The manufactured solution and its source, derived here rather than looked
@@ -192,9 +196,8 @@ def fresh(proto):
 def l2_error(basis, x):
     # measured on a RICHER rule than the one that built the matrix, so a
     # low-degree element cannot reproduce the target at its own points
-    # (intorder 9 is the highest tetrahedral order get_quadrature accepts, a
-    # 45-point rule exact through degree 8; intorder 10+ raises
-    # NotImplementedError)
+    # (order 8 is the richest tetrahedral rule this scikit-fem ships; above it
+    # get_quadrature raises NotImplementedError)
     richer = 8 if basis.mesh.dim() == 3 else max(8, 2 * basis.elem.maxdeg + 2)
     eb = Basis(basis.mesh, fresh(basis.elem), intorder=richer)
     diff = np.asarray(eb.interpolate(x)) - u_exact(eb.global_coordinates())
@@ -237,8 +240,8 @@ for mname, (M, dim, elems) in CANDIDATES.items():
         elif en in WITHHELD:
             tail = f"verdict withheld: {WITHHELD[en]}"
         else:
-            tail = "PASS" if abs(order - pred) <= ORDER_BAND else "FAIL"
-            print(f"VERDICT skfem {en} mms_order ref={pred:d} got={order:.6e} tol={ORDER_BAND:.6e} {tail}")
+            tail = "PASS" if order >= pred - TAU_P else "FAIL"     # one-sided; a nan order fails
+            print(f"VERDICT skfem {en} mms_order ref={pred:d} got={order:.6e} tol={TAU_P:.6e} tol_from=tau_p;one_sided:got>=ref-tol {tail}")
         print(f"{mname:9s} {en:24s} {ndofs[-1]:8d} {errs[-1]:11.3e} {order:6.2f} "
               f"{(str(pred) if pred is not None else '-'):>5s}  {tail}")
         rows += 1
@@ -285,12 +288,17 @@ def _calls(names: list[str]) -> str:
     return "[" + ", ".join(out) + "]"
 
 
+from ..._placeholders import setting
+
+
 def _element_survey_poisson(params: dict) -> str:
     """Solve one Poisson problem with every element that can carry it."""
+    # settings (not problem values): the survey's own probe mesh refinements; they decide what the survey
+    # measures on, not any problem an agent solves
     return _SURVEY.substitute(
         title=params.get("title", "scikit-fem element survey on Poisson"),
-        refine=params.get("refine_2d", 4),
-        refine3=params.get("refine_3d", 4),
+        refine=setting(params, "refine_2d", 4),
+        refine3=setting(params, "refine_3d", 4),
         tri=_calls(params.get("tri_elements", _TRI)),
         quad=_calls(params.get("quad_elements", _QUAD)),
         tet=_calls(params.get("tet_elements", _TET)),
@@ -323,9 +331,7 @@ KNOWLEDGE = {
             "Argyris 1.08, LineHermite 1.02 measured that way, against 3.9, "
             "3.95, 3.8, 5-6 and 3.95 with only the dofs u = 0 fixes (values; "
             "derivatives tangential to a boundary face through the vertex; "
-            "facet value dofs; never the u_n facet dof). This survey made "
-            "that mistake until 2026-09-23 and served the wrong conclusion "
-            "that those elements are non-conforming. Signal: Basis.get_dofs() "
+            "facet value dofs; never the u_n facet dof). That mistake leads to the wrong conclusion that those elements are non-conforming. Signal: Basis.get_dofs() "
             "passed whole to condense(D=...) for an element whose dofnames "
             "include u_x, u_y or u_n, and a measured order near 1 on a smooth "
             "problem while the Lagrange rows from the same solve() converge "
@@ -338,7 +344,7 @@ KNOWLEDGE = {
             "fourth-order problems, so the answer is meaningless however "
             "healthy the solve looked. Signal: an element whose measured "
             "order is near zero or negative while condense() and solve() "
-            "report no error at all. (Measured 2026-09-23, scikit-fem "
+            "report no error at all. (Measured on scikit-fem "
             "12.0.2.)",
 
             "[Numerical] MEASURE THE ORDER, DO NOT READ IT OFF maxdeg. "

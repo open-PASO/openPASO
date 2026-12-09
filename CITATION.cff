@@ -26,7 +26,7 @@ identifiers:
     description: "Zenodo archive of v1.1.0"
 repository-code: "https://github.com/open-PASO/openPASO"
 url: "https://github.com/open-PASO/openPASO"
-doi: 10.5281/zenodo.20543501
+doi: 10.5281/zenodo.20388034
 abstract: >-
   openPASO is an open-source Model Context Protocol (MCP) server
   that connects general-purpose LLM coding agents to nine independently
@@ -53,5 +53,5 @@ keywords:
   - kratos
   - febio
 license: MIT
-version: "1.1.0"
-date-released: "2026-06-04"
+version: "1.4.0"
+date-released: "2026-12-09"

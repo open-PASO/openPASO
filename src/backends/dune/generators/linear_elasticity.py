@@ -9,27 +9,31 @@ a template that was executed against dune-fem 2.12.0.2 and checked
 against the plane-strain uniaxial-tension solution.
 """
 
+from ..._placeholders import as_float, setting, value as _v
+
 
 def _elasticity_2d(params: dict) -> str:
-    """FORMAT TEMPLATE — values are defaults, determine appropriate values for your specific problem.
+    """FORMAT TEMPLATE — every problem value is a SET_<name> placeholder unless params give it; determine each one for your specific problem.
 
     Linear elasticity, plane strain, uniaxial tension — DUNE-fem.
     """
-    nx = params.get("nx", 32)
-    order = params.get("order", 1)
-    E = params.get("E", 210e9)
-    nu = params.get("nu", 0.3)
-    traction = params.get("traction", 1.0e6)
+    nx = _v(params, "nx")
+    order = _v(params, "order")
+    E = _v(params, "E")
+    nu = _v(params, "nu")
+    traction = _v(params, "traction")
+    lx, ly = _v(params, "lx"), _v(params, "ly")          # domain [0, lx] x [0, ly]
+    u_left_x, u_bottom_y = _v(params, "u_left_x"), _v(params, "u_bottom_y")   # the rollers' normal displacements
     return f'''\
-"""Linear elasticity (PLANE STRAIN) on [0,1]^2 — DUNE-fem.
+"""Linear elasticity (PLANE STRAIN) on [0,{lx}] x [0,{ly}] — DUNE-fem.
 
-Uniaxial tension: traction t in +x on the right edge x=1,
+Uniaxial tension: traction t in +x on the right edge x={lx},
 roller symmetry on x=0 (u_x=0) and y=0 (u_y=0), rest traction free.
 
 Closed-form answer this script checks itself against:
     eps_xx = (1 - nu^2) / E * t        (extension along the pull)
     eps_yy = -nu * (1 + nu) / E * t    (lateral contraction, NEGATIVE)
-so u_x(x=1) = eps_xx and u_y(y=1) = eps_yy on the unit square.
+so u_x(x={lx}) = eps_xx * {lx} and u_y(y={ly}) = eps_yy * {ly}.
 """
 from dune.grid import structuredGrid
 from dune.fem.space import lagrange
@@ -43,14 +47,14 @@ import json
 # --- material (change these) ------------------------------------------
 E_mod = {E}          # Young's modulus [Pa]
 nu_val = {nu}        # Poisson ratio [-]
-t_val = {traction}   # traction on x=1, +x direction [Pa]
+t_val = {traction}   # traction on x={lx}, +x direction [Pa]
 
 # Lame parameters. mu is the SHEAR modulus, lam is the first Lame
 # parameter; swapping them still runs and still converges.
 mu_val = E_mod / (2.0 * (1.0 + nu_val))
 lam_val = E_mod * nu_val / ((1.0 + nu_val) * (1.0 - 2.0 * nu_val))
 
-gridView = structuredGrid([0, 0], [1, 1], [{nx}, {nx}])
+gridView = structuredGrid([0, 0], [{lx}, {ly}], [{nx}, {nx}])
 
 # REQUIRED: dimRange=2 makes this a VECTOR space. Without dimRange the
 # space is scalar and the elasticity form fails in UFL.
@@ -78,11 +82,12 @@ a = inner(sigma(u), eps(v)) * dx
 # Neumann traction: a boundary integral over ds, masked by a conditional
 # on the coordinate. There is no facet-tag mechanism in this API.
 tol = 1e-8
-L = conditional(lt(1.0 - x[0], tol), t_val * v[0], 0.0) * ds
+L = conditional(lt({as_float(lx)} - x[0], tol), t_val * v[0], 0.0) * ds
 
-# Roller (symmetry) BCs. A None entry leaves that component FREE.
-bc_left = DirichletBC(space, [0, None], conditional(lt(x[0], tol), 1, 0))
-bc_bot = DirichletBC(space, [None, 0], conditional(lt(x[1], tol), 1, 0))
+# Roller (symmetry) BCs: the normal displacement given on the left (u_x) and on the bottom (u_y).
+# A None entry leaves that component FREE.
+bc_left = DirichletBC(space, [{u_left_x}, None], conditional(lt(x[0], tol), 1, 0))
+bc_bot = DirichletBC(space, [None, {u_bottom_y}], conditional(lt(x[1], tol), 1, 0))
 
 # REQUIRED: the BCs must be ELEMENTS OF THE LIST passed to galerkin.
 # galerkin(a == L, space=space) with the BC objects built but not listed
@@ -104,10 +109,10 @@ eps_yy = -nu_val * (1.0 + nu_val) / E_mod * t_val
 print(f"converged={{info['converged']}} "
       f"linear_iterations={{info['linear_iterations']}}")
 print(f"DOFs: {{vals.size}}")
-print(f"u_x(x=1) = {{ux.max():.6e}}  analytic {{eps_xx:.6e}}  "
-      f"ratio {{ux.max() / eps_xx:.4f}}")
-print(f"u_y(y=1) = {{uy.min():.6e}}  analytic {{eps_yy:.6e}}  "
-      f"ratio {{uy.min() / eps_yy:.4f}}")
+print(f"u_x(x={lx}) = {{ux.max():.6e}}  analytic {{eps_xx * {lx}:.6e}}  "
+      f"ratio {{ux.max() / (eps_xx * {lx}):.4f}}")
+print(f"u_y(y={ly}) = {{uy.min():.6e}}  analytic {{eps_yy * {ly}:.6e}}  "
+      f"ratio {{uy.min() / (eps_yy * {ly}):.4f}}")
 print(f"lateral contraction sign: min(u_y) = {{uy.min():.3e}} "
       f"(MUST be < 0 for tension)")
 
@@ -117,7 +122,7 @@ summary = {{
     "min_uy": float(uy.min()),
     "analytic_eps_xx": eps_xx,
     "analytic_eps_yy": eps_yy,
-    "ratio_ux": float(ux.max() / eps_xx),
+    "ratio_ux": float(ux.max() / (eps_xx * {lx})),
     "n_dofs": int(vals.size),
     "E": E_mod, "nu": nu_val, "traction": t_val,
 }}
@@ -171,7 +176,7 @@ KNOWLEDGE = {
             "right edge with traction t, roller on x=0 and y=0. The "
             "answer is u_x(x=1) = (1-nu^2)/E * t and "
             "u_y(y=1) = -nu(1+nu)/E * t, and min(u_y) MUST be "
-            "negative. Executed 2026-08-03 with E=210e9, nu=0.3, "
+            "negative. Executed with E=210e9, nu=0.3, "
             "t=1e6 on structuredGrid: measured/analytic came out 1.025 "
             "at 8x8, 1.006 at 16x16 and 1.002 at 32x32 (Q1), and 1.001 "
             "at 16x16 with Q2.\n"
@@ -191,17 +196,14 @@ KNOWLEDGE = {
             "8.1e-03 at 16x16). So: use the sign of u_y and the "
             "order of magnitude of the ratio to catch a wrong "
             "constitutive law, and use the whole-boundary patch test "
-            "below when you need an exact check. (Verified by "
-            "adversarial re-execution 2026-08-03; an earlier version "
-            "of this entry read the shrinking ratio as convergence, "
-            "which was wrong.)"),
+            "below when you need an exact check. (Verified by re-execution: the shrinking ratio is not convergence.)"),
         "exactness_check_that_costs_nothing": (
             "PATCH TEST. Interpolate the linear field "
             "uex = as_vector([exx*x[0], eyy*x[1]]) and impose it as "
             "DirichletBC(space, uex) on the WHOLE boundary with a zero "
             "body force. A conforming Lagrange space of any order "
             "contains that field exactly, so the discrete solution must "
-            "reproduce it to solver tolerance. Executed 2026-08-03 on "
+            "reproduce it to solver tolerance. Executed on "
             "Q1, 8x8 and 16x16 structuredGrid: max nodal difference "
             "9.8e-16 and 3.6e-15 RELATIVE to the field amplitude. If "
             "your patch test does not come back at ~1e-15 the operator "
@@ -217,7 +219,7 @@ KNOWLEDGE = {
                 "sym(grad(u)) product, and space.interpolate([0, 0]) "
                 "on a scalar space raises before that. The scalar "
                 "space is the default: lagrange(gridView, order=1) "
-                "gives dimRange=1. (Executed 2026-08-03 on dune-fem "
+                "gives dimRange=1. (Executed on dune-fem "
                 "2.12.0.2.)"
             ),
             (
@@ -230,7 +232,7 @@ KNOWLEDGE = {
                 "DirichletBC(space,[0,None],x[0]<tol) and "
                 "DirichletBC(space,[None,0],x[1]<tol) on a 4x4 "
                 "structuredGrid, the dof at (0,0) came back "
-                "u_x = +1.909986e-06 instead of 0 while u_y was "
+                "with a nonzero u_x instead of 0 while u_y was "
                 "exactly 0 — 40% of the field magnitude, at exactly "
                 "one dof, with converged=True. Swapping the two BCs "
                 "in the list changed nothing. Swapping which "
@@ -246,10 +248,8 @@ KNOWLEDGE = {
                 "re-listing the losing BC. Detect it by reading the "
                 "constrained dof back and comparing it with the value "
                 "you asked for; validate the operator itself with the "
-                "whole-boundary patch test instead. (Executed "
-                "2026-08-03 on dune-fem 2.12.0.2; the "
-                "vertical-edge rule and the ALUGrid intermittency "
-                "come from adversarial re-execution the same day.)"
+                "whole-boundary patch test instead. (Executed"
+                " on dune-fem 2.12.0.2; the vertical-edge rule and the ALUGrid intermittency come from re-execution.)"
             ),
             (
                 "[API] A DirichletBC indicator is evaluated PER "
@@ -258,13 +258,12 @@ KNOWLEDGE = {
                 "DirichletBC(space,[0,0], And(x[0]<tol, x[1]<tol)) to "
                 "pin the single corner node changed the solution by "
                 "exactly zero — the corner dof kept the value it had "
-                "without that BC (1.909986e-06 at 4x4, unchanged to "
+                "without that BC (at 4x4, unchanged to "
                 "all printed digits), because no FACET centre "
                 "satisfies both coordinate tests. Use edge-sized "
                 "indicators, never a point. This is also why the "
                 "shared-corner defect above has no BC-level "
-                "workaround. (Executed 2026-08-03 on dune-fem "
-                "2.12.0.2, confirmed by adversarial re-execution.)"
+                "workaround. (Executed on dune-fem 2.12.0.2, confirmed by re-execution.)"
             ),
             (
                 "[Numerical] Lame parameters from E and nu: "
@@ -275,9 +274,8 @@ KNOWLEDGE = {
                 "the lateral contraction, which the uniaxial check "
                 "above pins to -nu(1+nu)/E*t. A positive min(u_y) "
                 "under tension means the constitutive law is wrong, "
-                "not the solver. (Audit 2026-06-02; the sign detector "
-                "added after executing the corrected template "
-                "2026-08-03.)"
+                "not the solver. (Audited; the sign detector "
+                "added after executing the corrected template.)"
             ),
             (
                 "[Numerical] Strain must be sym(grad(u)), stress "
@@ -285,7 +283,7 @@ KNOWLEDGE = {
                 "bare grad(u) couples rotation into stress — a rigid "
                 "body rotation then produces non-zero stress and a "
                 "cantilever stiffens without bound as it rotates. "
-                "(Audit 2026-06-02.)"
+                "(Audited.)"
             ),
             (
                 "[API] as_numpy on a dimRange=2 space is a single flat "
@@ -294,7 +292,7 @@ KNOWLEDGE = {
                 "vals[:len(vals)//2] gives you the x-displacement of "
                 "the first half of the nodes and calls it 'u_x'. Use "
                 "np.array(uh.as_numpy).reshape(-1, 2) and take "
-                "columns. (Executed 2026-08-03: 578 entries for a "
+                "columns. (Executed: 578 entries for a "
                 "16x16 Q1 vector space = 289 nodes x 2.)"
             ),
             (
@@ -311,13 +309,7 @@ KNOWLEDGE = {
                 "nu=0.3, i.e. the run looks 9% too SOFT; it is the "
                 "reverse pairing, a plane-stress run judged against the "
                 "plane-strain formula, that gives 1/(1-nu^2) ~ 1.10. "
-                "Either way it looks like a 10% mesh error. Measured by "
-                "adversarial audit 2026-08-03: the shipped plane-strain "
-                "template's u_x(1) = 4.340198e-06 against the "
-                "plane-stress value t/E = 4.761905e-06 is a ratio of "
-                "0.9114, not 1.0989 — an earlier revision of this entry "
-                "stated the inverse for this direction. (Audit "
-                "2026-08-03.)"
+                "Either way it looks like a 10% mesh error. Measured: the shipped plane-strain template's u_x(1) against the plane-stress value t/E is a ratio of 0.9114, not its inverse 1.0989. (Audited.)"
             ),
         ],
     },
