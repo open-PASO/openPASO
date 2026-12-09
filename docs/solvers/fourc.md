@@ -10,18 +10,6 @@ export FOURC_BINARY=/path/to/4C
 
 Built from source, which takes hours: <https://github.com/4C-multiphysics/4C>. You do not need it to start.
 
-Or let Spack build 4C 2026.3.0 with all of its dependencies, from the recipe openPASO ships. It
-took about 70 minutes on a 32-core machine, and the result is found without `FOURC_BINARY`, unless
-another 4C comes first (the command then names the variable to set):
-
-```bash
-openpaso install fourc --via spack
-```
-
-68 of the 69 templates run on this release. The 69th is a format stub that is not meant to run.
-FS3I and FE² multiscale read files from a 4C source tree: for those two, point `FOURC_ROOT` at the
-2026.3.0 sources.
-
 Then check that openPASO sees it:
 
 ```bash

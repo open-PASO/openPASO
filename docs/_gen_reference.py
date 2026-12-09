@@ -92,32 +92,16 @@ SOLVERS = {
                "Version 9.7 or newer is needed for all examples (Ubuntu 20.04 ships 9.1.1): the time_dependent_heat "
                "template calls the one-argument `SolutionTransfer::interpolate`, which deal.II 9.6 does not have yet. "
                "If you build it yourself, use "
-               "`-DCMAKE_BUILD_TYPE=DebugRelease`: a Release build removes the internal checks, so mistakes fail silently.\n\n"
-               "Or let Spack build deal.II 9.7.1 with the features the templates use. This is a serial Release\n"
-               "build, so the internal checks are off here too. Every template runs on it; the element survey\n"
-               "lists FE_NedelecNodal, which deal.II added in 9.8.0, as not attempted.\n\n"
-               "```bash\nopenpaso install dealii --via spack\n```"),
+               "`-DCMAKE_BUILD_TYPE=DebugRelease`: a Release build removes the internal checks, so mistakes fail silently."),
     "febio": ("FEBio", "Biomechanics: soft tissue, cartilage, muscle.",
               "export FEBIO_BINARY=/path/to/febio4",
               "Download the program from <https://febio.org/downloads/>, then point openPASO at the program file itself."),
     "fourc": ("4C Multiphysics", "Fluid–structure interaction, contact, beams, particles and many coupled problems.",
               "export FOURC_BINARY=/path/to/4C",
-              "Built from source, which takes hours: <https://github.com/4C-multiphysics/4C>. You do not need it to start.\n\n"
-              "Or let Spack build 4C 2026.3.0 with all of its dependencies, from the recipe openPASO ships. It\n"
-              "took about 70 minutes on a 32-core machine, and the result is found without `FOURC_BINARY`, unless\n"
-              "another 4C comes first (the command then names the variable to set):\n\n"
-              "```bash\nopenpaso install fourc --via spack\n```\n\n"
-              "68 of the 69 templates run on this release. The 69th is a format stub that is not meant to run.\n"
-              "FS3I and FE² multiscale read files from a 4C source tree: for those two, point `FOURC_ROOT` at the\n"
-              "2026.3.0 sources."),
+              "Built from source, which takes hours: <https://github.com/4C-multiphysics/4C>. You do not need it to start."),
     "sparta": ("SPARTA", "Rarefied gas with the particle method DSMC, where the usual flow equations stop working. Experimental.",
                "export SPARTA_BINARY=/path/to/spa_serial",
-               "Built from source: <https://sparta.github.io/>. You do not need it to start.\n\n"
-               "Or let Spack build it from the recipe openPASO ships. It is found without `SPARTA_BINARY`, unless\n"
-               "another SPARTA comes first (the command then names the variable to set). Spack\n"
-               "builds SPARTA's current release (27 Aug 2026), which rejects a wildcard that two templates use\n"
-               "(`rarefied_flow/channel_2d` and `collision_relaxation/box_2d`); the other 13 run on it.\n\n"
-               "```bash\nopenpaso install sparta --via spack\n```"),
+               "Built from source: <https://sparta.github.io/>. You do not need it to start."),
 }
 
 

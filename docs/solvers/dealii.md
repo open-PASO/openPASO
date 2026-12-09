@@ -10,14 +10,6 @@ sudo apt install libdeal.ii-dev
 
 Version 9.7 or newer is needed for all examples (Ubuntu 20.04 ships 9.1.1): the time_dependent_heat template calls the one-argument `SolutionTransfer::interpolate`, which deal.II 9.6 does not have yet. If you build it yourself, use `-DCMAKE_BUILD_TYPE=DebugRelease`: a Release build removes the internal checks, so mistakes fail silently.
 
-Or let Spack build deal.II 9.7.1 with the features the templates use. This is a serial Release
-build, so the internal checks are off here too. Every template runs on it; the element survey
-lists FE_NedelecNodal, which deal.II added in 9.8.0, as not attempted.
-
-```bash
-openpaso install dealii --via spack
-```
-
 Then check that openPASO sees it:
 
 ```bash
