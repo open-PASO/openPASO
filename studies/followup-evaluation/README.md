@@ -8,9 +8,10 @@ still to be agreed with the supervisors. This branch is not merged into `main`.
 openPASO release 1.4.0 ([10.5281/zenodo.25021607](https://doi.org/10.5281/zenodo.25021607)), the version the paper
 evaluated and the base of this branch, is tested unchanged: every AI model runs every problem once with and once without
 openPASO. There are no development runs, so openPASO's own code stays as released; only the evaluation instrument (task
-builder, grader, evaluation software) is extended. Two questions:
+builder, grader, evaluation software) is extended. Three questions:
 1. Does the gain with openPASO carry over to many more AI models, frontier models of several series included?
 2. Does it carry over to problem types that openPASO was never developed on?
+3. Does it depend on the sampling temperature (temperature ablation)?
 
 ## Protocol: the paper's, unchanged
 As in the paper's evaluation (archive: [10.5281/zenodo.25021649](https://doi.org/10.5281/zenodo.25021649)):
@@ -88,17 +89,24 @@ an exact sign-permutation test and Holm's correction.
 The provider of each model is pinned and recorded. Prompt caching is used wherever the provider offers it, the same in
 both conditions.
 
-## Sampling settings
+## Sampling settings and temperature ablation
 The Claude and OpenAI models accept no temperature. One rule for every model and both conditions: the sampling settings
 that its vendor recommends (set explicitly where the model accepts them), the reasoning budget capped at 4,000 tokens per
 reply as in the paper wherever the interface allows it, helper agents as the main agent, every value recorded in the
-run's ledger. A secondary ablation, fixed before the runs: (a) the three Qwen3.5 models also at temperature 0.2, the
-paper's value, on the first instance of every type; (b) DeepSeek V4.1 Flash on the full design at temperatures 0, 0.6
-and 1.0 beside its default.
+run's ledger.
+
+The temperature ablation is part of the study and fixed before the runs, with and without openPASO alike:
+- (a) Link to the paper: the three Qwen3.5 models also at temperature 0.2, the paper's value, on the first instance of
+  every problem type (62 types x 2 conditions = 124 runs per model), compared on the same instances with their runs at
+  the vendor's setting.
+- (b) Temperature sweep: DeepSeek V4.1 Flash, the least expensive model that accepts a temperature, on the full design
+  (372 runs) at each of the temperatures 0, 0.6 and 1.0, beside its run at the vendor's setting.
+Both report the rate with and without openPASO and the gain per temperature, with the statistics of the main study.
 
 ## Running in stages
 The models run in stages, cheapest first, so that a provider outage or an exhausted credit stops one stage, not the
-study: (0) pilot; (1) claude-haiku-5.5, gpt-6-luna, deepseek-v4.1-flash and the three Qwen3.5 models; (2)
+study: (0) pilot; (1) claude-haiku-5.5, gpt-6-luna, deepseek-v4.1-flash and the three Qwen3.5 models, with the
+temperature ablation; (2)
 claude-sonnet-5.5, gpt-6.2-sol, gemini-4-carbon, glm-5.4, kimi-k3.1-pro; (3) claude-opus-5.5, claude-fable-5.2,
 gpt-6.2-astra. Before each stage the remaining credit is checked against the stage's projected cost. During the runs the
 share of input tokens read from the provider's cache, the cost per model against its ceiling, and provider errors are
@@ -113,9 +121,9 @@ repeated under the paper's rule.
    both conditions.
 3. Pilot: one instance per type with two inexpensive models, and a token and cache probe of every other model on five
    types; pilot instances are discarded; only the instrument may change, never openPASO; then the instrument is frozen.
-4. Evaluation in the stages above, grading, release of the secrets.
+4. Evaluation in the stages above, the temperature ablation in stage 1; grading; release of the secrets.
 5. Analysis: per model and condition as in the paper; the gain on held-out against development types; per axis; per
-   series; costs.
+   series; the gain per temperature; costs.
 6. Writing.
 
 ## Rules of this branch
