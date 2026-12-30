@@ -17,6 +17,10 @@ import logging
 from core.env_compat import install_aliases as _install_env_aliases
 _install_env_aliases()
 
+# THE SANDBOX SWITCH IS READ HERE, AT START (core.sandbox, security rule 1): OPENPASO_SANDBOX=off in the server's
+# environment is the operator's one way to run model code without bubblewrap; nothing a tool receives changes it.
+import core.sandbox as _sandbox  # noqa: E402,F401
+
 # ── PROTECT THE PROTOCOL CHANNEL BEFORE ANYTHING ELSE IS IMPORTED ──────────
 # Over stdio transport, file descriptor 1 IS the JSON-RPC stream. Libraries
 # this server loads write banners to that descriptor from C code — importing
@@ -93,6 +97,10 @@ if TOOL_SET != DEFAULT_TOOL_SET:
 # around every tool this process offers, after the tool set is fixed
 from core.tool_boundary import guard_tool_bodies as _guard_tool_bodies  # noqa: E402
 _guard_tool_bodies(mcp)
+
+# EVERY RESULT SAYS HOW ITS PROCESSES RAN (core.sandbox): the sandbox, its writable folders and each read-only bind,
+# or that the operator turned the sandbox off
+_sandbox.report_tool_results(mcp)
 
 # Load all backends
 from core.registry import load_all_backends
