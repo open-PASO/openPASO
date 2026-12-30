@@ -1014,9 +1014,9 @@ def _omega_of(domain: tuple):
 
 def _lambdify(domain: tuple, xs, exprs):
     """The expressions as one numpy function of the coordinates (a polygon's or polyhedron's omega through
-    boundary_omega.lambdify, which evaluates its S and the derivatives of S)."""
+    boundary_omega.numeric_function, which evaluates its S and the derivatives of S)."""
     if domain[0] in ("polygon", "polyhedron"):
-        return _BO.lambdify(domain, xs, exprs)
+        return _BO.numeric_function(domain, xs, exprs)
     from core.safe_expr import sympy_function               # evaluated by walking, never exec'd (security rule 2)
     return sympy_function(xs, exprs, "numpy", cse=True)
 

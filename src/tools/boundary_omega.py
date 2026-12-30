@@ -96,7 +96,7 @@ class identity:
 # HOW IT IS EVALUATED. omega = S^(-1/2) with S = sum_i phi_i^-2 held as one symbol S(x) (omega_of_boundary), so the
 # family's symbolic derivatives (pde_consistency._family) are polynomials in the derivatives of S; each derivative of S
 # is the sum over the pieces of the same derivative of phi_i^-2, taken symbolically once per kind of piece with the
-# piece's numbers as parameters (_piece_lambda) and evaluated exactly at the points (lambdify). The cost grows with
+# piece's numbers as parameters (_piece_lambda) and evaluated exactly at the points (numeric_function). The cost grows with
 # the number of pieces linearly, not through the size of one expression.
 S_NAME = "S_boundary"
 
@@ -209,7 +209,7 @@ def _piece_lambda(kind, dim: int, multis: tuple):
 
 def omega_of_boundary(domain: tuple):
     """(coordinate symbols, omega = S(x)^(-1/2), bounding box) of a "polygon" or "polyhedron" domain (see above); S is
-    the symbol S_NAME, which lambdify evaluates."""
+    the symbol S_NAME, which numeric_function evaluates."""
     import numpy as np
     import sympy as sp
     if domain[0] == "polygon":
@@ -232,7 +232,7 @@ def omega_of_boundary(domain: tuple):
     return xs, om, tuple((float(P[:, k].min()), float(P[:, k].max())) for k in range(len(xs)))
 
 
-def lambdify(domain: tuple, xs, exprs):
+def numeric_function(domain: tuple, xs, exprs):
     """f(*coords) -> [each expression] of expressions in the coordinates and S (omega_of_boundary) and its
     derivatives: each derivative of S the sum over the domain's pieces of that derivative of phi^-2."""
     import numpy as np

@@ -98,7 +98,7 @@ def confine(path, *, write: bool = False, what: str = "path", base=None, roots=N
         raise PathRefused(f"{what}: no path given")
     if "\x00" in text:
         raise PathRefused(f"{what}: a path holds no NUL character")
-    allowed = list(roots) if roots is not None else (output_roots() if write else read_roots())
+    allowed = [os.fspath(r) for r in roots] if roots is not None else (output_roots() if write else read_roots())
     p = Path(text)
     if not p.is_absolute():
         p = Path(base if base is not None else (output_roots()[0])) / p
