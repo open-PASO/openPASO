@@ -419,7 +419,9 @@ _ENV_EXACT = {"PATH", "LANG", "LANGUAGE", "TZ", "USER", "LOGNAME", "SHELL", "TER
 SANDBOX_HOME = "/tmp/home"
 _SANDBOX_DIRS = {"HOME": SANDBOX_HOME, "TMPDIR": "/tmp", "XDG_CACHE_HOME": SANDBOX_HOME + "/.cache",
                  "XDG_CONFIG_HOME": SANDBOX_HOME + "/.config", "XDG_DATA_HOME": SANDBOX_HOME + "/.local/share",
-                 "XDG_STATE_HOME": SANDBOX_HOME + "/.local/state"}
+                 "XDG_STATE_HOME": SANDBOX_HOME + "/.local/state",
+                 # a process inside knows it is confined (the participant library then starts 4C -p as it is)
+                 "OPENPASO_IN_SANDBOX": "1"}
 _ENV_PREFIXES = ("LC_", "OMP_", "OMPI_", "PMIX_", "PRTE_", "HYDRA_", "MPICH_", "I_MPI_", "UCX_", "OPENBLAS_", "MKL_",
                  "NUMEXPR_", "FENICS_", "DOLFINX_", "DUNE_", "FOURC_", "FEBIO_", "DEALII_", "DEAL_II_", "KRATOS_",
                  "SPARTA_", "NGSOLVE_", "NETGEN_", "SKFEM_", "PETSC_", "SLEPC_", "PRECICE_", "OPENPASO_")

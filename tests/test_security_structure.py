@@ -53,8 +53,8 @@ FIXED_CONTENT_SITES = {
     ("core/smoke_tests.py", "smoke_fourc"): "version probe of the discovered 4C binary",
     ("core/source_discovery.py", "_check_binary"): "version probe",
     ("core/source_fetch.py", "_git_clone"): "git clone of a URL of the fixed catalogue (network)",
-    ("participant_lib/openpaso_fourc_deck.py", "_dump_grammar"): "4C -p: the discovered binary's grammar",
-    ("tools/fourc_deck_lint.py", "grammar"): "4C -p: the discovered binary's grammar",
+    ("participant_lib/openpaso_fourc_deck.py", "_dump_grammar"):
+        "4C -p started as it is only inside a sandboxed participant (in the server it goes through core.sandbox)",
     ("tools/participant_lint.py", "_can_import"): "an import probe of a fixed module in a known interpreter only",
 }
 EVAL_NAMES = {"eval", "exec", "sympify", "parse_expr", "lambdify"}

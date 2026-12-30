@@ -99,8 +99,16 @@ def grammar(bin_path, ld: str | None = None) -> dict:
             if ld:
                 env["LD_LIBRARY_PATH"] = f"{ld}:{env.get('LD_LIBRARY_PATH', '')}"
             # SETTING (a timeout; decides only whether the grammar is read): a `4C -p` dump that takes longer than
-            # 180 s leaves the grammar empty, and the section, element and material checks then do not run
-            dump = subprocess.run([key, "-p"], capture_output=True, text=True, timeout=180, env=env, stdin=subprocess.DEVNULL).stdout
+            # 180 s leaves the grammar empty, and the section, element and material checks then do not run.
+            # `4C -p` RUNS IN THE SANDBOX (core.sandbox, security rule 1): the binary and its library path can come
+            # from a side's config.json ("fourc_bin", "fourc_ld"), which the model writes; a binary the sandbox does
+            # not show leaves the grammar empty, as a missing one does.
+            import tempfile
+            from core import sandbox as _sandbox
+            with tempfile.TemporaryDirectory(prefix="openpaso-grammar-") as _wd:
+                dump = _sandbox.run([key, "-p"], capture_output=True, text=True, timeout=180, env=env,
+                                    stdin=subprocess.DEVNULL, work_dir=_wd, solvers=("fourc",),
+                                    purpose="4C -p (its input grammar)").stdout
             g["sections"] = set(re.findall(r"^    - name: (.+?)\s*$", dump, re.M)) | set(
                 re.findall(r"^  - ([A-Z][A-Z0-9 _/.:-]*?)\s*$", dump.split("legacy_string_sections:", 1)[-1], re.M)) | {"TITLE"}
             g["elements"] = set(re.findall(r"^  ([A-Z][A-Z0-9_]*):\s*$",

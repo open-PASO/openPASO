@@ -115,6 +115,7 @@ a file access at a path the argument names.
 | | `code` | process: import checks of the filled code in the side's interpreter | sandbox; module and name checked as identifiers; `importlib` in place of `exec` |
 | `check_input` | `input_path` | read | read roots |
 | | `input_content` | eval: deck functions, material conversions | AST reader; integer powers bounded in the deck checks' own walkers |
+| `audit_results`, `couple_levels`, `check_input` (the 4C deck check) | a side's `config.json` `"fourc_bin"`, `"fourc_ld"` (and a `config.json` in the server's working folder, read by the participant library's deck builder) | process: `<binary> -p` with that library path, to read 4C's grammar | in the server, `4C -p` runs in the sandbox (a planted program or library ran as the user before) |
 | `audit_results` | `work_dir` | read | read roots |
 | | the result's `config.json` data | eval | AST reader |
 | `visualize` | `work_dir` | read | read roots |
@@ -144,7 +145,8 @@ The tools of `tools.simulation`, `tools.workflows`, `tools.developer`, `tools.vi
 These start outside the sandbox, on paths openPASO discovered, with text of openPASO's own, and each is named in
 `tests/test_security_structure.py`: the discovery, availability and version probes of the backends (they find the
 paths the sandbox's binds are derived from), bubblewrap's own self-test and the interpreter probe of the sandbox,
-`4C -p` (the discovered binary's input grammar), git metadata of known trees, the pip and conda commands of the
+`4C -p` in the participant library when it runs inside a sandboxed participant already (in the server it goes
+through the sandbox), git metadata of openPASO's own repository and of discovered source trees, the pip and conda commands of the
 setup catalogue and the clone of a catalogue URL (both need the network), the operator's command line (`openpaso`
 CLI), and the shell-command import probe, which asks only an interpreter openPASO discovered (never one a command
 activates) for a fixed module, from the root folder.

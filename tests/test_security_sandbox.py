@@ -107,6 +107,23 @@ def test_coupling_participant_is_confined(monkeypatch, tmp_path):
     assert_confined(env, probe_result(env.out / "couple_probe" / "A"))
 
 
+def test_a_binary_a_config_names_runs_only_in_the_sandbox(monkeypatch, tmp_path):
+    """The 4C deck check reads a side's config.json "fourc_bin" (written by the model) and starts `<it> -p` to read
+    the grammar. A planted program named there must not run as the user."""
+    env = setup(monkeypatch, tmp_path)
+    side = env.out / "side_A"
+    side.mkdir()
+    planted = env.home / "PLANTED_BY_BINARY"
+    evil = side / "fake4C"
+    evil.write_text(f"#!/bin/sh\necho pwned > {planted}\necho 'sections:'\n")
+    evil.chmod(0o755)
+    (side / "config.json").write_text(json.dumps({"fourc_bin": str(evil)}))
+    (side / "deck.4C.yaml").write_text("TITLE:\n  - x\n")
+    from tools.fourc_deck_lint import side_dir_report
+    side_dir_report(side)
+    assert not planted.exists(), "a binary named by the model's config.json ran outside the sandbox"
+
+
 def test_the_result_names_the_sandbox_and_each_bind(monkeypatch, tmp_path):
     env = setup(monkeypatch, tmp_path)
     if not available("skfem"):

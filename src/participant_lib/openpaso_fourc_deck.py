@@ -235,8 +235,24 @@ def _dump_grammar(exe: Path, ld) -> dict:
                                            if env.get("LD_LIBRARY_PATH") else "")
     env.pop("DISPLAY", None)
     try:
-        r = subprocess.run([str(exe), "-p"], capture_output=True, text=True, env=env,
-                           timeout=600, stdin=subprocess.DEVNULL)
+        # IN THE SERVER, `4C -p` RUNS IN openPASO's SANDBOX (core.sandbox, security rule 1): the executable and its
+        # library path can come from a config.json the model wrote. In a participant, which runs inside the sandbox
+        # already (OPENPASO_IN_SANDBOX), or where openPASO's core is not importable, it runs as it is.
+        sandbox = None
+        if os.environ.get("OPENPASO_IN_SANDBOX") != "1":
+            try:
+                from core import sandbox
+            except ImportError:
+                sandbox = None
+        if sandbox is not None:
+            import tempfile
+            with tempfile.TemporaryDirectory(prefix="openpaso-grammar-") as wd:
+                r = sandbox.run([str(exe), "-p"], capture_output=True, text=True, env=env, timeout=600,
+                                stdin=subprocess.DEVNULL, work_dir=wd, solvers=("fourc",),
+                                purpose="4C -p (its input grammar)")
+        else:
+            r = subprocess.run([str(exe), "-p"], capture_output=True, text=True, env=env,
+                               timeout=600, stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError) as e:
         raise DeckError([f"`{exe.name} -p` could not run ({type(e).__name__}: {e}); the deck "
                          f"is checked against the grammar it prints"]) from None
