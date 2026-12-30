@@ -999,9 +999,10 @@ def _conversion(text: str) -> tuple:
     import sympy as sp
     names = ("lam", "mu", "E", "nu")
     sym = {n: sp.Symbol(n) for n in names}
-    f = sp.sympify(text, locals=sym)
+    from core.safe_expr import sympy_function, to_sympy    # read and evaluated, never run (security rule 2)
+    f = to_sympy(text, locals=sym)
     read = tuple(n for n in names if sym[n] in f.free_symbols)
-    slope = sp.lambdify([sym[n] for n in names], [sp.Abs(sp.diff(f, sym[n])) for n in read], "math")
+    slope = sympy_function([sym[n] for n in names], [sp.Abs(sp.diff(f, sym[n])) for n in read], "math", cse=False)
     return read, slope, sum(isinstance(n, (ast.BinOp, ast.Call)) for n in ast.walk(ast.parse(text, mode="eval")))
 
 
@@ -1569,6 +1570,9 @@ def _py_eval(text: str, env: dict):
         if isinstance(n, ast.BinOp) and isinstance(n.op, (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.Pow)):
             a, ea = ev(n.left)
             b, eb = ev(n.right)
+            if isinstance(n.op, ast.Pow) and isinstance(a, int) and isinstance(b, int) and abs(b) > 10_000 \
+                    and a not in (0, 1, -1):
+                raise _NotRead                          # a power no deck needs and no server should compute
             if isinstance(a, int) and isinstance(b, int) and not isinstance(n.op, ast.Div) and not (
                     isinstance(n.op, ast.Pow) and b < 0):
                 v = {ast.Add: a + b, ast.Sub: a - b, ast.Mult: a * b}[type(n.op)] if not isinstance(n.op, ast.Pow) \

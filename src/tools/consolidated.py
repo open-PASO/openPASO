@@ -261,6 +261,13 @@ def _referenced_file_digest(setup_text: str) -> str:
 
     parts: list[str] = []
     for p in sorted(seen, key=str):
+        # A PATH OUTSIDE THE READ ROOTS IS NEITHER READ NOR LOOKED AT (core.path_rules, security rule 3): its hash or
+        # its absence would tell the model about a file it may not read
+        try:
+            _confine(p, what="referenced file", base=Path.cwd())
+        except _PathRefused:
+            parts.append(f"{p}=NOT READ (outside the read roots)")
+            continue
         try:
             if p.is_file():
                 parts.append(f"{p}={hashlib.sha256(p.read_bytes()).hexdigest()}")
@@ -9239,6 +9246,10 @@ def register_consolidated_tools(mcp: FastMCP):
                 (0 = no order claim, order checks are skipped)
         """
         from . import result_audit
+        try:                                               # READ ONLY UNDER THE READ ROOTS (core.path_rules)
+            work_dir = str(_confine(result_audit.resolve_under_cell(work_dir), what="work_dir"))
+        except _PathRefused as exc:
+            return json.dumps({"error": str(exc)})
         try:
             # the review the catalogue's label rests on, from this server's record (_review_for_result)
             try:
@@ -12413,6 +12424,11 @@ def register_consolidated_tools(mcp: FastMCP):
                                     f"working directory")
                     continue
                 wd = Path(_cell) / wd
+            try:                                           # THE SIDE'S FOLDER LIES UNDER THE OUTPUT ROOTS (path_rules)
+                wd = _confine(wd, write=True, what=f"side {name}: work_dir")
+            except _PathRefused as exc:
+                problems.append(str(exc))
+                continue
             path = wd / f"participant_{name}.py"
             # A SIDE THIS SESSION PREPARED BEFORE FOR ANOTHER CODE: the sentence of fact its reply opens with, where the
             # side's brief is served (_prepared_for, before this call records anything)
@@ -12941,7 +12957,10 @@ def register_consolidated_tools(mcp: FastMCP):
         if job_id and job_id in _jobs:
             wd = _jobs[job_id].work_dir
         elif work_dir:
-            wd = Path(work_dir)
+            try:                                           # READ ONLY UNDER THE READ ROOTS (core.path_rules)
+                wd = _confine(work_dir, what="work_dir")
+            except _PathRefused as exc:
+                return str(exc)
         else:
             return "Provide job_id or work_dir"
 
@@ -13081,7 +13100,10 @@ def register_consolidated_tools(mcp: FastMCP):
                 if not vtu:
                     return "No VTU files to plot"
                 mesh = read_mesh(vtu)
-                plot_path = wd / f"plot_{field}.png"
+                try:                                       # WRITE ONLY UNDER THE OUTPUT ROOTS (core.path_rules)
+                    plot_path = _confine(wd / f"plot_{field}.png", write=True, what="plot file")
+                except _PathRefused as exc:
+                    return str(exc)
                 plot_field(mesh, field, plot_path, title=field, spatial_dim=2)
                 return f"Plot saved: {plot_path}"
             except Exception as e:
@@ -13739,7 +13761,10 @@ def register_consolidated_tools(mcp: FastMCP):
         """
         from core.field_transfer import extract_interface_from_vtu
 
-        vtu_path = Path(source_vtu)
+        try:                                               # READ ONLY UNDER THE READ ROOTS (core.path_rules)
+            vtu_path = _confine(source_vtu, what="source_vtu")
+        except _PathRefused as exc:
+            return str(exc)
         if not vtu_path.exists():
             return f"VTU file not found: {source_vtu}"
 
@@ -13752,7 +13777,10 @@ def register_consolidated_tools(mcp: FastMCP):
         if not output_path:
             output_path = str(
                 vtu_path.parent / f"interface_{field_name}.json")
-        out = Path(output_path)
+        try:                                               # WRITE ONLY UNDER THE OUTPUT ROOTS (core.path_rules)
+            out = _confine(output_path, write=True, what="output_path", base=vtu_path.parent)
+        except _PathRefused as exc:
+            return str(exc)
         out.parent.mkdir(parents=True, exist_ok=True)
 
         if target_format == "json":
@@ -13863,9 +13891,12 @@ def register_consolidated_tools(mcp: FastMCP):
                 # (gmsh.write needs an extension to pick the
                 # output format) — append "<geom>.msh" to the
                 # directory the user passed in. (Audit 2026-06-01.)
-                out_dir = Path(output_dir or str(_OUTPUT_DIR / "meshes"))
+                try:                                       # UNDER THE OUTPUT ROOTS (core.path_rules)
+                    out_dir = _confine(output_dir or str(_OUTPUT_DIR / "meshes"), write=True, what="output_dir")
+                    out_file = _confine(out_dir / f"{geometry}.msh", write=True, what="mesh file")
+                except _PathRefused as exc:
+                    return str(exc)
                 out_dir.mkdir(parents=True, exist_ok=True)
-                out_file = out_dir / f"{geometry}.msh"
                 # THE OVERRIDES ALREADY EXISTED AND THIS DOOR DROPPED THEM.
                 #
                 # Every generator takes its dimensions as keyword arguments
@@ -14214,7 +14245,10 @@ def register_consolidated_tools(mcp: FastMCP):
                     "(data/sessions/session_*.json) or a directory of "
                     "such files."
                 )
-            p = _Path(path)
+            try:                                           # READ ONLY UNDER THE READ ROOTS (core.path_rules)
+                p = _confine(path, what="path")
+            except _PathRefused as exc:
+                return str(exc)
             if not p.exists():
                 return f"Path not found: {p}"
             sources: list[_Path] = (
@@ -14696,8 +14730,9 @@ def _contract_needs(solver: str, variant: str) -> tuple:
         try:
             return _ast.literal_eval(node)
         except ValueError:
-            try:
-                return eval(compile(_ast.Expression(node), "<need>", "eval"), {"__builtins__": {}}, dict(settings))
+            try:                                       # a datum with names, read by walking it (core.safe_expr)
+                from core.safe_expr import evaluate as _walk
+                return _walk(_ast.Expression(node), dict(settings), literals=True)
             except Exception:                                          # noqa: BLE001 -- unknown: it decides nothing
                 return default
     out = ()

@@ -2065,9 +2065,9 @@ def _is_zero_datum(v) -> bool:
     if isinstance(v, (list, tuple)):
         return all(_is_zero_datum(c) for c in v)
     try:
-        import sympy as _sp
         from core.nonzero_certificate import is_zero
-        return is_zero(_sp.sympify(str(v).replace("^", "**")))
+        from core.safe_expr import to_sympy                  # read, never run (security rule 2)
+        return is_zero(to_sympy(str(v).replace("^", "**")))
     except Exception:                                        # noqa: BLE001
         return False
 
@@ -2870,8 +2870,8 @@ _THETA = {"crank_nicolson": 0.5, "crank-nicolson": 0.5, "cn": 0.5, "theta_half":
 def _is_expression(text: str) -> bool:
     """True when `text` parses as one expression (sympy) -- a coefficient varying in space."""
     try:
-        import sympy as _sp
-        _sp.sympify(str(text).replace("^", "**"))
+        from core.safe_expr import to_sympy                  # read, never run (security rule 2)
+        to_sympy(str(text).replace("^", "**"))
         return True
     except Exception:                                        # noqa: BLE001
         return False
@@ -2957,9 +2957,10 @@ def _conversion(text: str) -> tuple:
     import sympy as sp
     names = ("lam", "mu", "E", "nu")
     sym = {n: sp.Symbol(n) for n in names}
-    f = sp.sympify(text, locals=sym)
+    from core.safe_expr import sympy_function, to_sympy    # read and evaluated, never run (security rule 2)
+    f = to_sympy(text, locals=sym)
     read = tuple(n for n in names if sym[n] in f.free_symbols)
-    slope = sp.lambdify([sym[n] for n in names], [sp.Abs(sp.diff(f, sym[n])) for n in read], "math")
+    slope = sympy_function([sym[n] for n in names], [sp.Abs(sp.diff(f, sym[n])) for n in read], "math", cse=False)
     return read, slope, sum(isinstance(n, (ast.BinOp, ast.Call)) for n in ast.walk(ast.parse(text, mode="eval")))
 
 
@@ -3023,8 +3024,8 @@ def _py_eval(text: str, env: dict):
     converted number's bound it carries through the conversion's derivative, _conversions_of); the deck checks' own
     _py_eval carries a bound too, and the two values are one double (tests/test_the_two_deck_checks_hold_one_zero.py).
     The texts are _CONVERSIONS'."""
-    code = compile(str(text).replace("^", "**"), "<conversion>", "eval")
-    return eval(code, {"__builtins__": {}, "sqrt": math.sqrt}, dict(env)), math.nan        # noqa: S307
+    from core.safe_expr import evaluate                      # read and evaluated, never run (security rule 2)
+    return evaluate(str(text).replace("^", "**"), {"sqrt": math.sqrt, **dict(env)}), math.nan
 
 
 def _inverse_forms_agree(dct: dict) -> bool:
@@ -3103,7 +3104,8 @@ def two_forms_why(dct: dict, eq: str = "", where: str = "") -> list:
             import sympy as _sp
             u = _sp.Symbol("u")
             alpha = float(dct["alpha"])
-            diff = _sp.expand(_sp.sympify(str(dct["a_u"]).replace("^", "**"), locals={"u": u}) - 1 - alpha * u ** 2)
+            from core.safe_expr import to_sympy              # read, never run (security rule 2)
+            diff = _sp.expand(to_sympy(str(dct["a_u"]).replace("^", "**"), locals={"u": u}) - 1 - alpha * u ** 2)
             if diff != 0:
                 if diff.free_symbols - {u}:
                     why = "a_u depends on more than u"

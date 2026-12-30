@@ -104,7 +104,12 @@ def _compile_expression(text: str, label: str):
             raise ResidualSpecError(
                 f"{label}: unknown name '{node.id}'; expressions may use the "
                 f"coordinates x, y, z and the standard functions")
-    return compile(tree, f"<{label}>", "eval")
+    # THE TREE IS EVALUATED BY WALKING IT (core.safe_expr), never compiled and run (security rule 2)
+    from core.safe_expr import ExpressionRefused, parse
+    try:
+        return parse(tree, tuples=True)
+    except ExpressionRefused as exc:
+        raise ResidualSpecError(f"{label}: {exc}") from None
 
 
 def _tensor_evaluator(codes, dim: int):
@@ -117,13 +122,15 @@ def _tensor_evaluator(codes, dim: int):
 
 
 def _evaluator(code, dim: int):
-    """Turn a compiled expression into f(X) over coordinates of shape (dim, n)."""
+    """Turn a validated expression tree into f(X) over coordinates of shape (dim, n) (core.safe_expr.evaluate)."""
+    from core.safe_expr import evaluate as _walk
+
     def evaluate(coords):
         env = dict(_SAFE_NAMES)
         env["x"] = coords[0]
         env["y"] = coords[1] if len(coords) > 1 else np.zeros_like(coords[0])
         env["z"] = coords[2] if len(coords) > 2 else np.zeros_like(coords[0])
-        value = eval(code, {"__builtins__": {}}, env)   # noqa: S307
+        value = _walk(code, env, tuples=True)
         # A constant expression evaluates to a scalar; the forms need an array.
         return value * np.ones_like(coords[0]) if np.isscalar(value) else value
     return evaluate

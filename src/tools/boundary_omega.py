@@ -203,7 +203,8 @@ def _piece_lambda(kind, dim: int, multis: tuple):
     import sympy as sp
     xs, P, psi = _generic_piece(kind, dim)
     exprs = [sp.diff(psi, *[(xs[k], m[k]) for k in range(dim) if m[k]]) if any(m) else psi for m in multis]
-    return sp.lambdify(list(xs) + list(P), exprs, "numpy", cse=True)
+    from core.safe_expr import sympy_function               # evaluated by walking, never exec'd (security rule 2)
+    return sympy_function(list(xs) + list(P), exprs, "numpy", cse=True)
 
 
 def omega_of_boundary(domain: tuple):
@@ -239,10 +240,12 @@ def lambdify(domain: tuple, xs, exprs):
     dim = len(xs)
     single = not isinstance(exprs, (list, tuple))
     exprs = [exprs] if single else list(exprs)
+    from core.safe_expr import sympy_function, to_sympy     # read and evaluated, never run (security rule 2)
     S = sp.Function(S_NAME)(*xs)
     reps, multis = {}, []
+    exprs = [to_sympy(e) for e in exprs]
     for e in exprs:
-        for node in sp.sympify(e).atoms(sp.Derivative, sp.Function):
+        for node in e.atoms(sp.Derivative, sp.Function):
             if node in reps or not (node == S or (isinstance(node, sp.Derivative) and node.expr == S)):
                 continue
             m = [0] * dim
@@ -252,7 +255,7 @@ def lambdify(domain: tuple, xs, exprs):
             reps[node] = sp.Symbol(f"_S{len(multis)}")
             multis.append(tuple(m))
     syms = [reps[k] for k in reps]
-    f = sp.lambdify(list(xs) + syms, [sp.sympify(e).xreplace(reps) for e in exprs], "numpy", cse=True)
+    f = sympy_function(list(xs) + syms, [e.xreplace(reps) for e in exprs], "numpy", cse=True)
 
     def evaluate(*coords):
         coords = [np.asarray(c, float) for c in coords]

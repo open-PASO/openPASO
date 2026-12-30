@@ -162,7 +162,8 @@ def _eval_source(expr: str, pts, dim: int):
                 "exp": np.exp, "log": np.log, "sqrt": np.sqrt,
                 "tan": np.tan, "tanh": np.tanh, "sinh": np.sinh,
                 "cosh": np.cosh, "abs": np.abs, "Abs": np.abs})
-    out = eval(expr, {"__builtins__": {}}, env)              # noqa: S307
+    from core.safe_expr import evaluate                      # read and evaluated, never run (security rule 2)
+    out = evaluate(expr, env)
     return np.asarray(out, dtype=float) * np.ones_like(env[names[0]])
 
 
@@ -1016,7 +1017,8 @@ def _lambdify(domain: tuple, xs, exprs):
     boundary_omega.lambdify, which evaluates its S and the derivatives of S)."""
     if domain[0] in ("polygon", "polyhedron"):
         return _BO.lambdify(domain, xs, exprs)
-    return _sym().lambdify(xs, exprs, "numpy", cse=True)
+    from core.safe_expr import sympy_function               # evaluated by walking, never exec'd (security rule 2)
+    return sympy_function(xs, exprs, "numpy", cse=True)
 
 
 @functools.lru_cache(maxsize=64)
@@ -1136,7 +1138,8 @@ def _eval_expr(expr, P, t: float | None = None, u=None):
         env["t"] = float(t)
     if u is not None:
         env["u"] = u
-    out = eval(str(expr).replace("^", "**"), {"__builtins__": {}}, env)    # noqa: S307
+    from core.safe_expr import evaluate                      # read and evaluated, never run (security rule 2)
+    out = evaluate(str(expr).replace("^", "**"), env)
     return np.asarray(out, dtype=float) * np.ones(len(P))
 
 
@@ -1333,7 +1336,8 @@ def _smooth_value(v) -> tuple:
         return True, ""
     try:
         import sympy as sp
-        e = sp.sympify(str(v).replace("^", "**"))
+        from core.safe_expr import to_sympy                  # read, never run (security rule 2)
+        e = to_sympy(str(v).replace("^", "**"))
     except Exception:                                        # noqa: BLE001
         return False, f"its expression {str(v)[:60]!r} cannot be read"
     for node in sp.preorder_traversal(e):
@@ -1360,9 +1364,9 @@ def _same_value(a, b) -> bool:
     if isinstance(a, (int, float)) and isinstance(b, (int, float)) and not isinstance(a, bool):
         return float(a) == float(b)
     try:
-        import sympy as sp
         from core.nonzero_certificate import is_zero         # an interval certificate first; the same answer
-        return is_zero(sp.sympify(str(a).replace("^", "**")) - sp.sympify(str(b).replace("^", "**")))
+        from core.safe_expr import to_sympy                  # read, never run (security rule 2)
+        return is_zero(to_sympy(str(a).replace("^", "**")) - to_sympy(str(b).replace("^", "**")))
     except Exception:                                        # noqa: BLE001
         return False
 

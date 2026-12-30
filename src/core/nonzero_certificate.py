@@ -99,7 +99,8 @@ def certainly_nonzero(e) -> bool:
     """True when the sympy expression e is shown not identically zero: its enclosure at one of the stated points
     excludes 0. False when no enclosure shows it (then it may still be non-zero; the exact test decides)."""
     import sympy as sp
-    e = sp.sympify(e)
+    from core.safe_expr import to_sympy                      # a text is read, never run (security rule 2)
+    e = to_sympy(e)
     if e.is_number and e.is_zero:
         return False
     for at in _points(e):
@@ -114,8 +115,8 @@ def certainly_nonzero(e) -> bool:
 def certainly_not_proportional(a, b) -> bool:
     """True when a = c b holds for no constant c: the enclosures of the quotient a / b at the two stated points are
     disjoint (b's enclosure excluding 0 at both). False when they do not show it (the exact test decides)."""
-    import sympy as sp
-    a, b = sp.sympify(a), sp.sympify(b)
+    from core.safe_expr import to_sympy                      # a text is read, never run (security rule 2)
+    a, b = to_sympy(a), to_sympy(b)
     qs = []
     for at in _points(a, b):
         try:
@@ -134,7 +135,8 @@ def is_zero(e) -> bool:
     """The sympy expression e is identically zero: sympy.simplify(e) == 0 (exact), asked only where no enclosure has
     shown e non-zero (certainly_nonzero), which gives the same answer without the simplification's random cost."""
     import sympy as sp
-    e = sp.sympify(e)
+    from core.safe_expr import to_sympy                      # a text is read, never run (security rule 2)
+    e = to_sympy(e)
     if certainly_nonzero(e):
         return False
     return sp.simplify(e) == 0
