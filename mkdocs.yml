@@ -115,6 +115,7 @@ nav:
       - Checking the answer: how-it-works/checking.md
       - Two solvers on one problem: how-it-works/coupling.md
       - How it is built: how-it-works/architecture.md
+      - Security: security.md
   - Help:
       - Troubleshooting: troubleshooting.md
       - Words used here: glossary.md
