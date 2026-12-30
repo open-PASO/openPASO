@@ -34,8 +34,11 @@ The text below is the tool's own description, exactly as the AI model receives i
     ```text
     GENERAL preCICE coupling of ARBITRARY codes/paradigms, end-to-end.
     
-            Have an independent critic review the setup before coupling; pass
-            critic_approved=True only after that review.
+            critic_approved is a marker of the critic workflow, recorded with the run; it
+            approves nothing and changes neither whether nor how the participants run. They
+            run together inside one openPASO sandbox (no network beyond loopback, the run's
+            work_dir the one writable place); with OPENPASO_CONFIRM_RUNS=1 set by the
+            operator, a person confirms the run first.
     
             The standard-library (preCICE) path for cross-code coupling — works for any
             number of participants, any data fields, any exchange pattern. openPASO generates

@@ -8286,7 +8286,11 @@ def register_consolidated_tools(mcp: FastMCP):
         - Kratos manual-assembly scripts (numpy/scipy): use run_simulation()
           since those are standalone Python scripts, not input-file generators
 
-        The generator script runs in the server's Python. It must produce an
+        The generator script runs in openPASO's own Python, inside openPASO's sandbox
+        (no network, the filesystem read-only except the job's work folder, the user's
+        home hidden); the solver then runs in the same sandbox. With
+        OPENPASO_CONFIRM_RUNS=1 set by the operator, a person confirms the run first.
+        The generator must produce an
         input file matching one of: *.4C.yaml, *.yaml, input.*, solve.py,
         MainKratos.py
 
@@ -8295,9 +8299,11 @@ def register_consolidated_tools(mcp: FastMCP):
             generator_script: Python script that creates the input file
             job_name: Optional job directory name
             np: MPI processes (default 1)
-            critic_approved: recorded, not trusted. Without a critic review of
-                THIS generator_script on record the run reads NOT VERIFIED — call
-                submit_critic_review first.
+            critic_approved: a marker of the critic workflow, recorded with the run;
+                it approves nothing and changes neither whether nor how the code runs.
+                The result's label comes from openPASO's own record: without a critic
+                review of THIS generator_script on record the run reads NOT VERIFIED
+                (submit_critic_review puts one on record).
             critic_token: optional token from submit_critic_review; makes the
                 review single-use and binds it to this job.
             verify_pde: retired (one set of checks): accepted; it runs no check, and
@@ -8675,9 +8681,13 @@ def register_consolidated_tools(mcp: FastMCP):
                 wrote in your working directory): it is read and run as if its text were passed as input_content
             job_name: Optional job name
             np: MPI processes
-            critic_approved: recorded, not trusted. Without a critic review of
-                THIS input_content on record the run reads NOT VERIFIED — call
-                submit_critic_review first.
+            critic_approved: a marker of the critic workflow, recorded with the run;
+                it approves nothing and changes neither whether nor how the input runs
+                (it runs inside openPASO's sandbox: no network, the filesystem read-only
+                except the job's work folder; with OPENPASO_CONFIRM_RUNS=1 set by the
+                operator a person confirms the run first). The result's label comes from
+                openPASO's own record: without a critic review of THIS input_content on
+                record the run reads NOT VERIFIED (submit_critic_review puts one on record).
             critic_token: optional token from submit_critic_review; makes the
                 review single-use and binds it to this job.
             verify_pde: retired (one set of checks): accepted; it runs no check, and
@@ -9320,9 +9330,12 @@ def register_consolidated_tools(mcp: FastMCP):
                      ctx: Context = None) -> str:
         """GENERAL partitioned multi-code coupling — works for ANY physics/coupling.
 
-        Have an independent critic review the setup before coupling; pass
-        critic_approved=True only after that review (every simulation must be
-        critic-reviewed first).
+        critic_approved is a marker of the critic workflow, recorded with the run; it
+        approves nothing. A result's label comes from openPASO's own record of a critic
+        review (submit_critic_review with coupling_args), and neither the flag nor the
+        review changes whether or how the participants run: each runs inside openPASO's
+        sandbox (no network, its work folder the one writable place); with
+        OPENPASO_CONFIRM_RUNS=1 set by the operator, a person confirms the run first.
 
         Unlike coupled_solve (legacy, fixed toy geometries), this is physics-agnostic:
         you write one self-contained solver script per subdomain/participant and openPASO
@@ -11165,7 +11178,10 @@ def register_consolidated_tools(mcp: FastMCP):
         IS THE ONE `couple` TAKES: submit_critic_review(solver='couple', findings=...,
         coupling_args={"participants": <the same list>, "max_iter": ..., "tol": ...,
         "accelerator": ..., "theta": ..., "probe": ...}) -- an object, with the values
-        passed here -- then critic_approved=True; openPASO looks that review up for every level.
+        passed here; openPASO looks that review up for every level (critic_approved is a marker of the
+        workflow and approves nothing). Every level's processes run inside openPASO's sandbox (no network, each
+        participant's work folder the one writable place); with OPENPASO_CONFIRM_RUNS=1 set by the operator, a
+        person confirms the run once, before the first level.
         """
         import time as _t_ladder
         _ladder_t0 = _t_ladder.time()   # the deliverables judged below must be newer than this
@@ -12750,8 +12766,11 @@ def register_consolidated_tools(mcp: FastMCP):
                              critic_approved: bool = False, window: int = 5, ctx: Context = None) -> str:
         """GENERAL preCICE coupling of ARBITRARY codes/paradigms, end-to-end.
 
-        Have an independent critic review the setup before coupling; pass
-        critic_approved=True only after that review.
+        critic_approved is a marker of the critic workflow, recorded with the run; it
+        approves nothing and changes neither whether nor how the participants run. They
+        run together inside one openPASO sandbox (no network beyond loopback, the run's
+        work_dir the one writable place); with OPENPASO_CONFIRM_RUNS=1 set by the
+        operator, a person confirms the run first.
 
         The standard-library (preCICE) path for cross-code coupling — works for any
         number of participants, any data fields, any exchange pattern. openPASO generates

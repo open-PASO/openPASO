@@ -85,5 +85,8 @@ The text below is the tool's own description, exactly as the AI model receives i
             IS THE ONE `couple` TAKES: submit_critic_review(solver='couple', findings=...,
             coupling_args={"participants": <the same list>, "max_iter": ..., "tol": ...,
             "accelerator": ..., "theta": ..., "probe": ...}) -- an object, with the values
-            passed here -- then critic_approved=True; openPASO looks that review up for every level.
+            passed here; openPASO looks that review up for every level (critic_approved is a marker of the
+            workflow and approves nothing). Every level's processes run inside openPASO's sandbox (no network, each
+            participant's work folder the one writable place); with OPENPASO_CONFIRM_RUNS=1 set by the operator, a
+            person confirms the run once, before the first level.
     ```

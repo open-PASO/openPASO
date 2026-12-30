@@ -35,9 +35,12 @@ The text below is the tool's own description, exactly as the AI model receives i
     ```text
     GENERAL partitioned multi-code coupling — works for ANY physics/coupling.
     
-            Have an independent critic review the setup before coupling; pass
-            critic_approved=True only after that review (every simulation must be
-            critic-reviewed first).
+            critic_approved is a marker of the critic workflow, recorded with the run; it
+            approves nothing. A result's label comes from openPASO's own record of a critic
+            review (submit_critic_review with coupling_args), and neither the flag nor the
+            review changes whether or how the participants run: each runs inside openPASO's
+            sandbox (no network, its work folder the one writable place); with
+            OPENPASO_CONFIRM_RUNS=1 set by the operator, a person confirms the run first.
     
             Unlike coupled_solve (legacy, fixed toy geometries), this is physics-agnostic:
             you write one self-contained solver script per subdomain/participant and openPASO

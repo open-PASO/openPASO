@@ -48,10 +48,14 @@ _CRITIC_BLOCK = (
     "`submit_critic_review(solver=..., setup=<the exact deck you will run>, "
     "findings=<what the critic actually checked and concluded>)`, then run. The "
     "review is bound to that deck — edit it afterwards and it no longer counts, "
-    "so review the setup you intend to run. The gated tools are run_simulation, "
+    "so review the setup you intend to run. The review counts for run_simulation, "
     "run_with_generator, coupled_solve, couple, "
     "couple_levels and couple_precice; the coupling ones take `coupling_args` (an object of "
-    "the arguments you will pass) in place of `setup`.\n"
+    "the arguments you will pass) in place of `setup`. critic_approved is a marker of this "
+    "workflow and approves nothing: neither it nor a review decides whether or how code runs. "
+    "Every script, deck, program and participant these tools run executes inside openPASO's "
+    "sandbox (no network; the filesystem read-only except the job's folder), and where the "
+    "operator starts the server with OPENPASO_CONFIRM_RUNS=1 a person confirms each run first.\n"
     "- PROVE THE OUTPUT SOLVES THE PROBLEM. Declare the problem and your discretisation "
     "in config.json (workflow step 5), and write each level's field as field_level<k>.csv "
     "with its cells in cells_level<k>.json. `couple_levels` (your one code as its only "
@@ -329,10 +333,14 @@ _DELETED_IN_BOTH = (
      'After the critic reports, call `submit_critic_review(solver=..., setup=<the exact deck you '
      'will run>, findings=<what the critic actually checked and concluded>)`, then run. The review '
      'is bound to that deck — edit it afterwards and it no longer counts, so review the setup you '
-     'intend to run. The gated tools are run_simulation, run_with_generator, '
+     'intend to run. The review counts for run_simulation, run_with_generator, '
      'coupled_solve, couple, couple_levels and couple_precice; the '
      'coupling ones take `coupling_args` (an object of the arguments you will pass) in place of '
-     '`setup`.\n'
+     '`setup`. critic_approved is a marker of this workflow and approves nothing: neither it nor a '
+     'review decides whether or how code runs. Every script, deck, program and participant these '
+     "tools run executes inside openPASO's sandbox (no network; the filesystem read-only except the "
+     "job's folder), and where the operator starts the server with OPENPASO_CONFIRM_RUNS=1 a person "
+     'confirms each run first.\n'
      ),
     ('critic block: how the equation is checked (names couple_levels)',
      '- PROVE THE OUTPUT SOLVES THE PROBLEM. Declare the problem and your discretisation in '

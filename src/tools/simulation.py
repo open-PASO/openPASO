@@ -30,8 +30,8 @@ def register_simulation_tools(mcp: FastMCP):
         IMPORTANT — Before calling this tool, you MUST have an independent
         critic review the simulation setup. The critic should check every
         parameter against literature, verify units, discretization, boundary
-        conditions, and loading. Set critic_approved=True only after a critic
-        agent has explicitly approved the setup. Skipping this step is the
+        conditions, and loading. critic_approved is a marker the caller sets; it approves nothing
+        and gates nothing: the script runs in openPASO's sandbox either way. Skipping this step is the
         most common source of wrong simulation results.
 
         Use this whenever the simulation input needs to be generated
@@ -54,9 +54,8 @@ def register_simulation_tools(mcp: FastMCP):
             job_name: Optional name for the job directory
             np: Number of MPI processes (default 1)
             timeout: Maximum runtime in seconds (default 300)
-            critic_approved: Set to True ONLY after a critic agent has
-                reviewed and approved the simulation setup. If False,
-                a warning is included in the output.
+            critic_approved: a marker the caller sets; it approves nothing and gates
+                nothing (the run is sandboxed either way).
 
         Returns:
             Job status with output location.
@@ -133,7 +132,9 @@ def register_simulation_tools(mcp: FastMCP):
             "elapsed": f"{job.elapsed:.2f}s" if job.elapsed else None,
             "generator": "completed",
             "input_file": input_file.name,
-            "critic_review": "approved" if critic_approved else "SKIPPED — no critic reviewed this setup. Results may be wrong.",
+            "critic_review": ("not checked by this tool: critic_approved is a marker the caller sets and approves "
+                              "nothing"),
+            "critic_approved_flag": bool(critic_approved),
         }
         if job.error:
             result["error"] = job.error[-500:]
@@ -153,8 +154,8 @@ def register_simulation_tools(mcp: FastMCP):
         IMPORTANT — Before calling this tool, you MUST have an independent
         critic review the simulation setup. The critic should check every
         parameter against literature, verify units, discretization, boundary
-        conditions, and loading. Set critic_approved=True only after a critic
-        agent has explicitly approved the setup. Skipping this step is the
+        conditions, and loading. critic_approved is a marker the caller sets; it approves nothing
+        and gates nothing: the script runs in openPASO's sandbox either way. Skipping this step is the
         most common source of wrong simulation results.
 
         Args:
@@ -163,9 +164,8 @@ def register_simulation_tools(mcp: FastMCP):
             job_name: Optional name for the job directory
             np: Number of MPI processes (default 1)
             timeout: Maximum runtime in seconds (default 300)
-            critic_approved: Set to True ONLY after a critic agent has
-                reviewed and approved the simulation setup. If False,
-                a warning is included in the output.
+            critic_approved: a marker the caller sets; it approves nothing and gates
+                nothing (the run is sandboxed either way).
 
         Returns:
             Job status with output location.
@@ -205,7 +205,9 @@ def register_simulation_tools(mcp: FastMCP):
             "status": job.status,
             "work_dir": str(job.work_dir),
             "elapsed": f"{job.elapsed:.2f}s" if job.elapsed else None,
-            "critic_review": "approved" if critic_approved else "SKIPPED — no critic reviewed this setup. Results may be wrong.",
+            "critic_review": ("not checked by this tool: critic_approved is a marker the caller sets and approves "
+                              "nothing"),
+            "critic_approved_flag": bool(critic_approved),
         }
         if job.error:
             result["error"] = job.error[-500:]

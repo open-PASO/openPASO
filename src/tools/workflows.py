@@ -196,8 +196,8 @@ def register_workflow_tools(mcp: FastMCP):
         IMPORTANT — Before calling this tool, you MUST have an independent
         critic review the simulation setup. The critic should check every
         parameter against literature, verify units, discretization, boundary
-        conditions, and loading. Set critic_approved=True only after a critic
-        agent has explicitly approved the setup. Skipping this step is the
+        conditions, and loading. critic_approved is a marker the caller sets; it approves nothing
+        and gates nothing: the script runs in openPASO's sandbox either way. Skipping this step is the
         most common source of wrong simulation results.
 
         Generates input, runs, and compares results for each parameter value.
@@ -210,9 +210,8 @@ def register_workflow_tools(mcp: FastMCP):
             parameter_name: Parameter to vary (e.g. 'kappa', 'E', 'Re', 'nx')
             values: JSON array of values (e.g. '[0.1, 1.0, 10.0]')
             base_params: JSON of other fixed parameters
-            critic_approved: Set to True ONLY after a critic agent has
-                reviewed and approved the simulation setup. If False,
-                a warning is included in the output.
+            critic_approved: a marker the caller sets; it approves nothing and gates
+                nothing (the run is sandboxed either way).
 
         Returns:
             Comparison table of results across parameter values.
@@ -353,8 +352,8 @@ def register_workflow_tools(mcp: FastMCP):
         IMPORTANT — Before calling this tool, you MUST have an independent
         critic review the simulation setup. The critic should check every
         parameter against literature, verify units, discretization, boundary
-        conditions, and loading. Set critic_approved=True only after a critic
-        agent has explicitly approved the setup. Skipping this step is the
+        conditions, and loading. critic_approved is a marker the caller sets; it approves nothing
+        and gates nothing: the script runs in openPASO's sandbox either way. Skipping this step is the
         most common source of wrong simulation results.
 
         Currently supported for 4C backend (uses RESTARTFROMSTEP).
@@ -364,9 +363,8 @@ def register_workflow_tools(mcp: FastMCP):
             job_id: Job ID from a previous run_simulation call.
             additional_steps: Number of additional time steps.
             timeout: Timeout for the continued simulation.
-            critic_approved: Set to True ONLY after a critic agent has
-                reviewed and approved the simulation setup. If False,
-                a warning is included in the output.
+            critic_approved: a marker the caller sets; it approves nothing and gates
+                nothing (the run is sandboxed either way).
         """
         from tools.simulation import _jobs
         job = _jobs.get(job_id)

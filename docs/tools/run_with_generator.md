@@ -36,7 +36,11 @@ The text below is the tool's own description, exactly as the AI model receives i
             - Kratos manual-assembly scripts (numpy/scipy): use run_simulation()
               since those are standalone Python scripts, not input-file generators
     
-            The generator script runs in the server's Python. It must produce an
+            The generator script runs in openPASO's own Python, inside openPASO's sandbox
+            (no network, the filesystem read-only except the job's work folder, the user's
+            home hidden); the solver then runs in the same sandbox. With
+            OPENPASO_CONFIRM_RUNS=1 set by the operator, a person confirms the run first.
+            The generator must produce an
             input file matching one of: *.4C.yaml, *.yaml, input.*, solve.py,
             MainKratos.py
     
@@ -45,9 +49,11 @@ The text below is the tool's own description, exactly as the AI model receives i
                 generator_script: Python script that creates the input file
                 job_name: Optional job directory name
                 np: MPI processes (default 1)
-                critic_approved: recorded, not trusted. Without a critic review of
-                    THIS generator_script on record the run reads NOT VERIFIED — call
-                    submit_critic_review first.
+                critic_approved: a marker of the critic workflow, recorded with the run;
+                    it approves nothing and changes neither whether nor how the code runs.
+                    The result's label comes from openPASO's own record: without a critic
+                    review of THIS generator_script on record the run reads NOT VERIFIED
+                    (submit_critic_review puts one on record).
                 critic_token: optional token from submit_critic_review; makes the
                     review single-use and binds it to this job.
                 verify_pde: retired (one set of checks): accepted; it runs no check, and
