@@ -20,6 +20,10 @@ from core.critic_gate import (CriticRegistry, CriticGateError,
                               setup_digest)
 from core.quality_checks import check_result_files_finite, check_summary_finite
 from core import pitfall_index
+from core import sandbox as _sandbox
+from core.path_rules import PathRefused as _PathRefused, confine as _confine, job_dir as _job_dir
+from core.path_rules import output_roots as _output_roots
+from core.run_confirmation import confirm_run as _confirm_run
 
 # Output locations come from core.output_paths, the single resolver — see
 # the long note there. Keeping a private copy here is exactly how this
@@ -1054,6 +1058,11 @@ def _coupling_work_dir_faults(parsed: dict) -> list:
                           f"outside this task's working directory {root}, so "
                           f"the run you review here is not a run that can be "
                           f"made")
+            continue
+        try:
+            _confine(path, write=True, what=f"participant {name}: work_dir")
+        except _PathRefused as exc:
+            faults.append(f"{exc}; the run you review here is not a run that can be made")
     return faults
 
 
@@ -1293,6 +1302,11 @@ def _run_monolithic_check(monolithic: str, exports: dict) -> tuple[dict, list[st
                 [f"monolithic comparison: NOT CHECKED — the `monolithic` spec "
                  f"could not be read ({e}); expected JSON with `command` and "
                  "`work_dir`."])
+    try:                                                   # ITS FOLDER LIES UNDER THE OUTPUT ROOTS (path_rules)
+        wd = _confine(wd, write=True, what="monolithic work_dir")
+    except _PathRefused as e:
+        return ({"status": "bad spec", "detail": str(e)}, [],
+                [f"monolithic comparison: NOT CHECKED — {e}"])
     wd.mkdir(parents=True, exist_ok=True)
     out = wd / "monolithic.json"
     if out.exists():
@@ -1302,9 +1316,10 @@ def _run_monolithic_check(monolithic: str, exports: dict) -> tuple[dict, list[st
     from types import SimpleNamespace as _NS
     from core.coupling_driver import _participant_env
     try:
-        p = subprocess.run(cmd, cwd=str(wd), capture_output=True, text=True,
-                           env=_participant_env(_NS(env={})),
-                           timeout=int(spec.get("timeout", 3600)), stdin=subprocess.DEVNULL)
+        p = _sandbox.run(cmd, cwd=str(wd), capture_output=True, text=True,
+                         env=_participant_env(_NS(env={})),
+                         timeout=int(spec.get("timeout", 3600)), stdin=subprocess.DEVNULL,
+                         work_dir=wd, solvers=_sandbox.ALL_BACKENDS, purpose="monolithic reference solve")
     except (subprocess.TimeoutExpired, OSError, ValueError) as e:
         return ({"status": "reference solve failed", "detail": str(e)[:200]}, [],
                 [f"monolithic comparison: NOT CHECKED — the un-split reference "
@@ -2194,7 +2209,7 @@ def _call_limit_s() -> int:
     return int(Participant.__dataclass_fields__["timeout"].default)
 
 
-def _run_generator(argv: list, cwd: str, limit: int):
+def _run_generator(argv: list, cwd: str, limit: int, solver: str = ""):
     """Run a generator and wait for it at most `limit` seconds: (its CompletedProcess, True when the limit ended it).
 
     THE GENERATOR ENDS AT THE LIMIT, WITH EVERYTHING IT STARTED. It ran under subprocess.run with no limit, so a
@@ -2203,15 +2218,17 @@ def _run_generator(argv: list, cwd: str, limit: int):
     end), in a process group of its own, as a backend runs a solver's process; at the limit the whole group is
     ended, since ending the generator alone leaves the solve it started running. What it printed until the limit
     is what had been read from its pipes by then: they are not read again, so a process that left the group and
-    still holds one cannot keep the call open."""
+    still holds one cannot keep the call open. It runs in the sandbox (core.sandbox), its work folder the one
+    writable place, with the paths of openPASO's interpreter and of `solver` bound read-only."""
     import signal
     import subprocess
 
     def _text(read) -> str:
         return read.decode(errors="replace") if isinstance(read, bytes) else (read or "")
 
-    with subprocess.Popen(argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                          text=True, start_new_session=True) as proc:
+    with _sandbox.popen(argv, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                        text=True, start_new_session=True, work_dir=cwd, solvers=(solver,) if solver else (),
+                        purpose="generator script") as proc:
         try:
             out, err = proc.communicate(timeout=limit)
         except subprocess.TimeoutExpired as late:
@@ -6515,7 +6532,10 @@ _IMPORTS_RAISE = (
     "    return bool(p) and any(p == r or p.startswith(r + os.sep) for r in roots)\n"
     "out = []\n"
     "for m, n in pairs:\n"
-    "    parts = m.split('.')\n"
+    "    parts = str(m).split('.')\n"
+    "    if not all(p.isidentifier() for p in parts) or not (n is None or n == '*' or str(n).isidentifier()):\n"
+    "        out.append([m, n, 'ValueError: not an import of a module name'])\n"
+    "        continue\n"
     "    try:\n"
     "        spec = importlib.util.find_spec(parts[0])\n"
     "    except BaseException:\n"
@@ -6531,7 +6551,13 @@ _IMPORTS_RAISE = (
     "            locs = list(s.submodule_search_locations or [])\n"
     "        continue\n"
     "    try:\n"
-    "        exec(f'import {m}' if n is None else f'from {m} import {n}', {})\n"
+    "        mod = importlib.import_module(m)\n"
+    "        if n is not None and n != '*' and not hasattr(mod, n):\n"
+    "            try:\n"
+    "                importlib.import_module(m + '.' + n)\n"
+    "            except ModuleNotFoundError:\n"
+    "                raise ImportError(f\"cannot import name '{n}' from '{m}' \"\n"
+    "                                  f\"({getattr(mod, '__file__', None) or 'unknown location'})\") from None\n"
     "    except BaseException as e:\n"
     "        out.append([m, n, f'{type(e).__name__}: {e}'])\n"
     "print(json.dumps(out))\n")
@@ -6557,9 +6583,10 @@ def _imports_raise(interp: str, cwd: str):
             env = None
         roots = [cwd or "", _os.environ.get("OPENPASO_CELL_WORKDIR") or ""]
         try:
-            r = subprocess.run([interp, "-c", _IMPORTS_RAISE, json.dumps([list(p) for p in pairs]), json.dumps(roots)],
-                               cwd=cwd or None, capture_output=True, text=True, timeout=180, stdin=subprocess.DEVNULL,
-                               env=env)
+            r = _sandbox.run([interp, "-c", _IMPORTS_RAISE, json.dumps([list(p) for p in pairs]), json.dumps(roots)],
+                             cwd=cwd or None, capture_output=True, text=True, timeout=180, stdin=subprocess.DEVNULL,
+                             env=env, work_dir=cwd or None, solvers=_sandbox.ALL_BACKENDS,
+                             purpose="import check of a filled hole")
             got = json.loads((r.stdout or "").strip().splitlines()[-1]) if r.returncode == 0 and r.stdout.strip() \
                 else []
         except Exception:                                      # noqa: BLE001
@@ -6576,14 +6603,39 @@ def _names_in_modules(interp: str, cwd: str):
             return {}
         import subprocess
         try:
-            r = subprocess.run([interp, "-c", _NAMES_IN_MODULES, json.dumps(list(names)), json.dumps(list(modules))],
-                               cwd=cwd or None, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+            r = _sandbox.run([interp, "-c", _NAMES_IN_MODULES, json.dumps(list(names)), json.dumps(list(modules))],
+                             cwd=cwd or None, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL,
+                             work_dir=cwd or None, solvers=_sandbox.ALL_BACKENDS,
+                             purpose="name lookup for a filled hole")
             got = json.loads((r.stdout or "").strip().splitlines()[-1]) if r.returncode == 0 and r.stdout.strip() \
                 else {}
         except Exception:                                      # noqa: BLE001
             return {}
         return got if isinstance(got, dict) else {}
     return resolve
+
+
+def _run_items(specs) -> list:
+    """What a person confirming a coupled run reads (core.run_confirmation): each participant's command and the text of
+    the first script it names, read under the read roots (core.path_rules)."""
+    import shlex as _shlex
+    items = []
+    for sp in specs:
+        cmd = sp.get("command") or []
+        cmd = _shlex.split(cmd) if isinstance(cmd, str) else [str(c) for c in cmd]
+        text = "command: " + " ".join(cmd)
+        wd = Path(str(sp.get("work_dir") or "."))
+        for a in cmd[1:]:
+            f = Path(a) if Path(a).is_absolute() else wd / a
+            if f.suffix in (".py", ".sh", ".yaml", ".yml", ".cc", ".cpp", ".json", ".xml", ".feb") and f.is_file():
+                try:
+                    f = _confine(f, what="script")
+                    text += f"\n\n{f}:\n" + f.read_text(errors="replace")
+                except (_PathRefused, OSError):
+                    pass
+                break
+        items.append((f"participant {sp.get('name', '?')} (work folder {wd})", text))
+    return items
 
 
 def _pde_verdict_failed(verdict) -> bool:
@@ -8292,10 +8344,22 @@ def register_consolidated_tools(mcp: FastMCP):
                             input_snapshot=_snap)
             return json.dumps({"status": "refused", "phase": "input", "error": _ph}, indent=2)
 
+        # NO SANDBOX, NO RUN (core.sandbox): the generator is the model's code
+        _no_sandbox = _sandbox.refusal()
+        if _no_sandbox:
+            return json.dumps({"status": "refused", "phase": "sandbox", "error": _no_sandbox}, indent=2)
         _OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
         ts = time.strftime("%Y%m%d_%H%M%S")
         name = job_name or f"{solver}_gen_{ts}"
-        work_dir = _OUTPUT_DIR / name
+        try:                                               # THE JOB'S FOLDER LIES UNDER THE OUTPUT ROOT (path_rules)
+            work_dir = _job_dir(job_name, f"{solver}_gen_{ts}")
+        except _PathRefused as exc:
+            return json.dumps({"status": "refused", "phase": "input", "error": str(exc)}, indent=2)
+        _confirmed = await _confirm_run(ctx, "run_with_generator", solver, work_dir,
+                                        [("generate_input.py (runs first, in openPASO's Python)", generator_script)],
+                                        np=np)
+        if _confirmed:
+            return json.dumps({"status": "refused", "phase": "confirmation", "error": _confirmed}, indent=2)
         work_dir.mkdir(parents=True, exist_ok=True)
 
         gen_path = work_dir / "generate_input.py"
@@ -8303,7 +8367,11 @@ def register_consolidated_tools(mcp: FastMCP):
 
         python = sys.executable
         _limit = _call_limit_s()
-        gen_result, _gen_late = _run_generator([python, str(gen_path)], str(work_dir), _limit)
+        try:
+            gen_result, _gen_late = _run_generator([python, str(gen_path)], str(work_dir), _limit, solver=solver)
+        except _sandbox.SandboxRefused as exc:
+            return json.dumps({"status": "refused", "phase": "sandbox", "error": str(exc),
+                               "work_dir": str(work_dir)}, indent=2)
 
         if _gen_late:
             _msg = (f"the generator timed out after {_limit} s; its process group (the generator and what it "
@@ -8547,6 +8615,10 @@ def register_consolidated_tools(mcp: FastMCP):
             if not _in.is_absolute():
                 return ("check_input: a relative path cannot be resolved: this server does not know your "
                         "working directory. Pass the ABSOLUTE path of the file inside your working directory.")
+            try:                                           # READ ONLY UNDER THE READ ROOTS (path_rules)
+                _in = _confine(_in, what="input_path")
+            except _PathRefused as exc:
+                return f"check_input: {exc}"
             try:
                 text = _in.read_text(errors="ignore")
             except OSError as e:
@@ -8619,6 +8691,10 @@ def register_consolidated_tools(mcp: FastMCP):
             if not _in.is_absolute():
                 return ("run_simulation: a relative input_path cannot be resolved: this server does not know your "
                         "working directory. Pass the ABSOLUTE path of the file inside your working directory.")
+            try:                                           # READ ONLY UNDER THE READ ROOTS (path_rules)
+                _in = _confine(_in, what="input_path")
+            except _PathRefused as exc:
+                return f"run_simulation: {exc}"
             try:
                 _text = _in.read_text(errors="replace")
             except OSError as e:
@@ -8659,10 +8735,20 @@ def register_consolidated_tools(mcp: FastMCP):
         except Exception:
             pass
 
+        # NO SANDBOX, NO RUN (core.sandbox): a script, a deck or a program the model wrote is run here
+        _no_sandbox = _sandbox.refusal()
+        if _no_sandbox:
+            return json.dumps({"status": "refused", "phase": "sandbox", "error": _no_sandbox}, indent=2)
         _OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
         ts = time.strftime("%Y%m%d_%H%M%S")
         name = job_name or f"{solver}_{ts}"
-        work_dir = _OUTPUT_DIR / name
+        try:                                               # THE JOB'S FOLDER LIES UNDER THE OUTPUT ROOT (path_rules)
+            work_dir = _job_dir(job_name, f"{solver}_{ts}")
+        except _PathRefused as exc:
+            return json.dumps({"status": "refused", "phase": "input", "error": str(exc)}, indent=2)
+        _confirmed = await _confirm_run(ctx, "run_simulation", solver, work_dir, [("input", input_content)], np=np)
+        if _confirmed:
+            return json.dumps({"status": "refused", "phase": "confirmation", "error": _confirmed}, indent=2)
         work_dir.mkdir(parents=True, exist_ok=True)
 
         _before_run = _folder_files(work_dir)               # to tell the files this run writes there
@@ -9219,7 +9305,8 @@ def register_consolidated_tools(mcp: FastMCP):
                      noise_floor: float = 0.0, noise_block: int = 3,
                      history_path: str = "",
                      iface_level: int = 0, pde_sources: dict | str = "",
-                     pde_check: dict | str = "", window: int = 5, wall_clock: float = 0.0) -> str:
+                     pde_check: dict | str = "", window: int = 5, wall_clock: float = 0.0,
+                     ctx: Context = None) -> str:
         """GENERAL partitioned multi-code coupling — works for ANY physics/coupling.
 
         Have an independent critic review the setup before coupling; pass
@@ -9441,6 +9528,10 @@ def register_consolidated_tools(mcp: FastMCP):
                         f"Put every participant under the current task tree; "
                         f"private /tmp is disposable and sibling paths are "
                         f"isolated."})
+                try:                                       # AND UNDER THE OUTPUT ROOTS (core.path_rules)
+                    wd = _confine(wd, write=True, what=f"participant {s.get('name','?')}: work_dir")
+                except _PathRefused as exc:
+                    return json.dumps({"error": str(exc)})
                 # DO NOT CREATE A PARTICIPANT'S DIRECTORY. It used to be
                 # `wd.mkdir(parents=True, exist_ok=True)`, which turns a WRONG
                 # PATH into a MISSING SCRIPT: the directory appears, empty, the
@@ -9573,6 +9664,16 @@ def register_consolidated_tools(mcp: FastMCP):
                                      "work_dir": str(_p.work_dir)} for _p in parts])
         if _gate_out:
             return _gate_out
+        # NO SANDBOX, NO RUN (core.sandbox); A PERSON CONFIRMS WHEN THE OPERATOR ASKS FOR IT (core.run_confirmation)
+        _no_sandbox = _sandbox.refusal()
+        if _no_sandbox:
+            return json.dumps({"status": "refused", "phase": "sandbox", "error": _no_sandbox}, indent=2)
+        _confirmed = await _confirm_run(ctx, "couple", ", ".join(_p.name for _p in parts),
+                                        "; ".join(str(_p.work_dir) for _p in parts),
+                                        _run_items([{"name": _p.name, "command": list(_p.command),
+                                                     "work_dir": str(_p.work_dir)} for _p in parts]))
+        if _confirmed:
+            return json.dumps({"status": "refused", "phase": "confirmation", "error": _confirmed}, indent=2)
         try:
             _level_secs = None
             _t_level = __import__('time').perf_counter()
@@ -9609,12 +9710,19 @@ def register_consolidated_tools(mcp: FastMCP):
                 _base = (cell_root if cell_root is not None
                          else Path(specs[0]["work_dir"]).resolve().parent)
                 destination = _base / destination
+            try:                                           # UNDER THE OUTPUT ROOTS (core.path_rules)
+                _confine(destination, write=True, what="history_path")
+                _history_refused = ""
+            except _PathRefused as exc:
+                _history_refused = str(exc)
             if (cell_root is not None
                   and not destination.resolve().is_relative_to(cell_root)):
                 history_file = {
                     "path": str(destination),
                     "error": (f"history_path is outside this task's working "
                               f"directory {cell_root}")}
+            elif _history_refused:
+                history_file = {"path": str(destination), "error": _history_refused}
             else:
                 try:
                     import math as _math
@@ -10865,8 +10973,10 @@ def register_consolidated_tools(mcp: FastMCP):
             part = _P1(name=nm, command=cmd, work_dir=wd, timeout=timeout, env=env)
             t_lvl = time.time()
             try:
-                r = await _aio.to_thread(_sp.run, cmd, cwd=str(wd), env=_participant_env(part),
-                                         capture_output=True, text=True, timeout=timeout, stdin=_sp.DEVNULL)
+                r = await _aio.to_thread(_sandbox.run, cmd, cwd=str(wd), env=_participant_env(part),
+                                         capture_output=True, text=True, timeout=timeout, stdin=_sp.DEVNULL,
+                                         work_dir=wd, solvers=_sandbox.ALL_BACKENDS,
+                                         purpose=f"participant {nm}, level {k}")
             except _sp.TimeoutExpired:
                 out_levels.append({"level": k, "error": f"the run timed out after {timeout} s"})
                 break
@@ -10987,7 +11097,7 @@ def register_consolidated_tools(mcp: FastMCP):
                             max_iter: int = 0, tol: float | None = None, accelerator: str = "anderson",
                             theta: float = 0.5, probe: bool = True, history_dir: str = "",
                             history_pattern: str = "", monolithic: dict | str = "", window: int = 5,
-                            wall_clock: float = 0.0) -> str:
+                            wall_clock: float = 0.0, ctx: Context = None) -> str:
         """EVERY PRESCRIBED MESH LEVEL IN ONE CALL -- the same partitioned coupling as
         `couple`, run once per level of a task's mesh sequence.
         `monolithic` (optional): the un-split reference solve of `couple`, with {k} where the level number goes in its
@@ -11134,6 +11244,19 @@ def register_consolidated_tools(mcp: FastMCP):
             if cell_work and not wd.resolve().is_relative_to(Path(cell_work).resolve()):
                 return json.dumps({"error": f"participant {nm}: work_dir {wd} is outside this task's "
                                             f"working directory {cell_work}"})
+            try:                                           # AND UNDER THE OUTPUT ROOTS (core.path_rules)
+                _confine(wd, write=True, what=f"participant {nm}: work_dir")
+            except _PathRefused as exc:
+                return json.dumps({"error": str(exc)})
+        # NO SANDBOX, NO RUN (core.sandbox); A PERSON CONFIRMS ONCE FOR ALL LEVELS WHEN THE OPERATOR ASKS FOR IT
+        _no_sandbox = _sandbox.refusal()
+        if _no_sandbox:
+            return json.dumps({"status": "refused", "phase": "sandbox", "error": _no_sandbox}, indent=2)
+        _confirmed = await _confirm_run(ctx, "couple_levels", ", ".join(names),
+                                        "; ".join(str(sp.get("work_dir", "")) for sp in names.values()),
+                                        _run_items([dict(sp, name=nm) for nm, sp in names.items()]))
+        if _confirmed:
+            return json.dumps({"status": "refused", "phase": "confirmation", "error": _confirmed}, indent=2)
         # A SCRIPT THAT NEVER READS OPENPASO_CONFIG_JSON RUNS EVERY LEVEL ON ONE MESH.
         # Measured: a three-level ladder ran one side on a single mesh for 13 minutes,
         # because the file on disk read only its own ./config.json and the keys this
@@ -11870,26 +11993,15 @@ def register_consolidated_tools(mcp: FastMCP):
                                "error": ("a relative path cannot be resolved: this server "
                                          "does not know your working directory. Pass the "
                                          "ABSOLUTE path of the file inside your working "
-                                         f"directory; with no task directory declared to it, "
-                                         f"it writes only inside your home directory, "
-                                         f"{Path.home()}.")})
-        # EVERY WRITE STAYS INSIDE ONE DIRECTORY: the task's, when the server was told it,
-        # and otherwise the user's home directory. With no task directory declared, an
-        # absolute path used to be written wherever it pointed, a system directory
-        # included. Not the directory the server was started in: the README's launch
-        # config starts it inside the openPASO source tree, and that rule refused every
-        # project outside it.
-        _root = Path(_cell) if _cell else Path.home()
+                                         "directory; it writes only under its output roots "
+                                         f"({'; '.join(_output_roots())}).")})
+        # EVERY WRITE STAYS UNDER THE OUTPUT ROOTS (core.path_rules, security rule 3): openPASO's output folders and
+        # the task's directory when the server was told it. Until 1.4.0 the user's whole home directory was allowed
+        # when no task directory was declared, so a steered model could write a contract over any file there.
         try:
-            target.resolve().relative_to(_root.resolve())
-        except ValueError:
-            return json.dumps({"written": False, "path": str(target), "error": (
-                f"{target} is outside your working directory {_root}; write the contract inside it."
-                + ("" if _cell else
-                   " No task directory was declared to this server (OPENPASO_CELL_WORKDIR is unset "
-                   "where it was started), so it writes only inside your home directory; to write "
-                   "elsewhere, set OPENPASO_CELL_WORKDIR to the task's directory in the server's "
-                   "launch environment."))})
+            target = _confine(target, write=True, what="path")
+        except _PathRefused as exc:
+            return json.dumps({"written": False, "path": str(target), "error": str(exc)})
         # A PATH OF ANOTHER SUFFIX IS REFUSED. Every contract this call writes is a Python script;
         # measured: a cell called it for side_B/dealii_side.cc and got the Python wrapper in its .cc.
         if target.suffix != ".py" and target.name not in {_nm for _nm, _ in companions}:
@@ -12480,12 +12592,10 @@ def register_consolidated_tools(mcp: FastMCP):
         if not target.is_absolute():
             return json.dumps({"filled": False, "error": "pass the ABSOLUTE path of the file"})
         _cell = _os.environ.get("OPENPASO_CELL_WORKDIR")
-        _root = Path(_cell) if _cell else Path.home()
-        try:
-            target.resolve().relative_to(_root.resolve())
-        except ValueError:
-            return json.dumps({"filled": False, "path": str(target),
-                               "error": f"{target} is outside your working directory {_root}"})
+        try:                                               # UNDER THE OUTPUT ROOTS ONLY (core.path_rules)
+            target = _confine(target, write=True, what="path")
+        except _PathRefused as exc:
+            return json.dumps({"filled": False, "path": str(target), "error": str(exc)})
         if not target.is_file():
             return json.dumps({"filled": False, "path": str(target), "error": (
                 f"{target} does not exist: write the contract first, write_participant_contract("
@@ -12621,7 +12731,7 @@ def register_consolidated_tools(mcp: FastMCP):
                              relaxation: float = 0.5,
                              mapping: str = "nearest-neighbor",
                              extra_env: str = "",
-                             critic_approved: bool = False, window: int = 5) -> str:
+                             critic_approved: bool = False, window: int = 5, ctx: Context = None) -> str:
         """GENERAL preCICE coupling of ARBITRARY codes/paradigms, end-to-end.
 
         Have an independent critic review the setup before coupling; pass
@@ -12684,6 +12794,21 @@ def register_consolidated_tools(mcp: FastMCP):
             return json.dumps({"error": f"invalid JSON argument: {e}"})
         if not isinstance(parts, list) or len(parts) < 2:
             return json.dumps({"error": "need a JSON list of >=2 participants"})
+        if env is not None and not (isinstance(env, dict) and all(isinstance(k, str) and isinstance(v, str)
+                                                                  for k, v in env.items())):
+            return json.dumps({"error": "extra_env must be a JSON object of strings"})
+        # NO SANDBOX, NO RUN (core.sandbox); THE RUN'S FOLDER LIES UNDER THE OUTPUT ROOTS (core.path_rules)
+        _no_sandbox = _sandbox.refusal()
+        if _no_sandbox:
+            return json.dumps({"status": "refused", "phase": "sandbox", "error": _no_sandbox})
+        try:
+            work_dir = str(_confine(work_dir, write=True, what="work_dir"))
+        except _PathRefused as exc:
+            return json.dumps({"status": "refused", "phase": "input", "error": str(exc)})
+        _confirmed = await _confirm_run(ctx, "couple_precice", "general", work_dir,
+                                        [("participants", participants), ("extra_env", extra_env or "")])
+        if _confirmed:
+            return json.dumps({"status": "refused", "phase": "confirmation", "error": _confirmed})
         # THE PARTICIPANT LIBRARY BESIDE A PARTICIPANT IS THE SERVER'S (development round 1, 14-15 Nov 2026), as couple
         # and couple_levels judge it: a script imports the copy in its own folder first (contract_integrity.
         # library_findings; the served-contract gate is theirs, a preCICE participant need not carry one)
@@ -13078,8 +13203,12 @@ def register_consolidated_tools(mcp: FastMCP):
                 if files:
                     return "\n".join(f"- {f.relative_to(base)} ({f.stat().st_size}b)" for f in files)
 
-            # Default: search the MCP backend files
-            base = Path(__file__).resolve().parents[1] / "backends" / solver
+            # Default: search the MCP backend files -- of a backend folder, never one `solver` climbs out to
+            _backends_dir = (Path(__file__).resolve().parents[1] / "backends").resolve()
+            base = _backends_dir / solver
+            if base.resolve() == _backends_dir or not base.resolve().is_relative_to(_backends_dir):
+                return (f"developer(action='files'): {solver!r} is not a backend of openPASO's; pass a backend "
+                        f"name (discover(query='list')).")
             if not base.exists():
                 hint = f"\nTo browse {solver} source code, set {source_env} in .claude/settings.json" if source_env else ""
                 return f"No source directory for {solver}{hint}"
