@@ -233,6 +233,9 @@ def _find_dealii() -> Optional[Path]:
         or lib/cmake/deal.II/ config."""
         if not p.is_dir():
             return False
+        from core.path_rules import model_writable
+        if model_writable(p):        # a tree in a folder the model writes: its CMake files are never run (rule 1)
+            return False
         return ((p / "include" / "deal.II").is_dir()
                 or (p / "share" / "deal.II" / "cmake").is_dir()
                 or (p / "lib" / "cmake" / "deal.II").is_dir())

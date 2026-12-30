@@ -397,6 +397,10 @@ class SpartaBackend(SolverBackend):
         if not binpath:
             return (BackendStatus.NOT_INSTALLED,
                     "SPARTA binary not found (set SPARTA_BINARY or build spa_serial)")
+        from core.path_rules import model_writable
+        if model_writable(binpath):  # A FILE IN A FOLDER THE MODEL WRITES IS NEVER RUN OUTSIDE THE SANDBOX (rule 1)
+            return (BackendStatus.NOT_INSTALLED,
+                    f"{binpath} lies in a folder the model writes (an output root), so it is not run as SPARTA")
         import subprocess
         # This ran `-h` and then THREW THE RESULT AWAY, returning available
         # unless the call itself raised — so `SPARTA_BINARY=/bin/true` reported

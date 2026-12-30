@@ -82,6 +82,8 @@ Both are read once, when the server starts; no tool argument reaches them.
   which adds minutes to the first solve of each run. Packages installed with `pip install --user` are not on the
   sandboxed interpreter's path.
 - The sandbox has a minimal `/dev` (null, zero, random, urandom, tty, shm): GPU devices are not visible to a run.
+- A solver binary, a deal.II tree or a source repository inside an output root is not used: openPASO does not run
+  what a model could have written there. Keep the installs outside the output folders.
 - An expression in a problem file or a tool argument is read with the stated math functions only (sin, cos, tan,
   their inverses and hyperbolic forms, exp, log, sqrt, cbrt, abs, sign, floor, ceiling, min, max, erf, erfc,
   Heaviside, and pi, E); attribute access, strings and other functions are refused.
@@ -131,7 +133,8 @@ a file access at a path the argument names.
 | `submit_critic_review` | `setup`, `coupling_args` | read: files the setup names, hashed for the review digest | a path outside the read roots is recorded as not read, without a look at it |
 | `developer` | `solver`, `keyword` | read: a file listing | `solver` must name a backend folder (it could climb out before); `keyword` already confined |
 | `setup_backend` | `solver`, `route` | process: pip or conda; clone and build | commands only from the fixed route catalogue (outside the sandbox: they need the network); clone only from the fixed URLs; the build in the sandbox; smoke tests in the sandbox |
-| `rediscover_backends` | `confirm` | process: discovery probes with fixed content | unchanged (fixed content; they find the paths the binds derive from) |
+| `rediscover_backends` | `confirm` | process: discovery probes with fixed content | fixed content; they find the paths the binds derive from. A binary, deal.II tree or source repository that lies in an output root (a folder the model writes) is never run, configured or read by git outside the sandbox, even where a variable names it (before, a planted file there could be run by a finder) |
+| `discover`, `setup_backend`, every run tool | (none directly) | process: the availability probes of the backends | the same guard on what the probes run |
 | `discover`, `knowledge`, `examples`, `prepare_simulation`, `reload_catalog` | names and keywords | read: openPASO's knowledge and the known test trees (a keyword is a substring filter, not a path) | none needed |
 | `verify_pde_consistency`, `verify_interface_flux` | all | none (retired, arguments not read) | none needed |
 

@@ -114,6 +114,17 @@ def confine(path, *, write: bool = False, what: str = "path", base=None, roots=N
         + "; the operator sets them at server start (OPENPASO_OUTPUT_DIR, OPENPASO_CELL_WORKDIR).")
 
 
+def model_writable(path) -> bool:
+    """True when `path` lies under an output root, a folder the model's tools and sandboxed processes write: a file
+    there may be the model's. openPASO never runs or probes such a file outside the sandbox (a binary a finder found,
+    a tree whose build scripts a check would run, a repository whose git configuration git would read)."""
+    try:
+        real = _real(path)
+    except (OSError, ValueError, TypeError):
+        return True
+    return any(_within(real, r) for r in output_roots())
+
+
 def job_dir(job_name: str, default: str) -> Path:
     """The work folder of a run: <output root>/<job_name or default>, strictly below the output root after every link
     is followed; else PathRefused (job_name '../x', '/tmp/x', a name through a link that leaves the root)."""

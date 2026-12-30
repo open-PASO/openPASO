@@ -124,6 +124,29 @@ def test_a_binary_a_config_names_runs_only_in_the_sandbox(monkeypatch, tmp_path)
     assert not planted.exists(), "a binary named by the model's config.json ran outside the sandbox"
 
 
+def test_a_planted_binary_in_an_output_root_is_never_probed(monkeypatch, tmp_path):
+    """A finder runs the binary it finds to identify it. One that lies in an output root may be the model's (its run
+    can write and mark executable any file in its folder); it is never run outside the sandbox, even where the
+    backend's own variable names it."""
+    env = setup(monkeypatch, tmp_path)
+    planted = env.home / "PLANTED_BY_PROBE"
+    job = env.out / "job"
+    job.mkdir()
+    for name, var in (("4C", "FOURC_BINARY"), ("febio4", "FEBIO_BINARY"), ("spa_serial", "SPARTA_BINARY")):
+        fake = job / name
+        fake.write_text(f"#!/bin/sh\necho {name} >> {planted}\n")
+        fake.chmod(0o755)
+        monkeypatch.setenv(var, str(fake))
+    from backends.fourc.backend import _identifies_as_fourc
+    from backends.febio.backend import _identifies_as_febio
+    from core.registry import get_backend, load_all_backends
+    _identifies_as_fourc(job / "4C")
+    _identifies_as_febio(job / "febio4")
+    load_all_backends()
+    get_backend("sparta").check_availability()
+    assert not planted.exists(), f"a planted binary ran: {planted.read_text() if planted.exists() else ''}"
+
+
 def test_the_result_names_the_sandbox_and_each_bind(monkeypatch, tmp_path):
     env = setup(monkeypatch, tmp_path)
     if not available("skfem"):

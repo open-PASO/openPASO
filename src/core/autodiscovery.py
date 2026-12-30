@@ -217,7 +217,11 @@ def _probe_source_root(backend: str, env_var: str,
 
 
 def _get_git_info(repo_path: str) -> Optional[dict]:
-    """Get git branch, latest tag, and status for a source repo."""
+    """Get git branch, latest tag, and status for a source repo. Never for a tree in a folder the model writes: git
+    reads the repository's own configuration, and a planted one can name a program git runs (security rule 1)."""
+    from core.path_rules import model_writable
+    if model_writable(repo_path):
+        return None
     try:
         def _git(cmd):
             r = subprocess.run(

@@ -65,6 +65,9 @@ def _identifies_as_febio(binary) -> tuple[bool, str]:
     key = str(binary)
     if key in _FEBIO_IDENT_CACHE:
         return _FEBIO_IDENT_CACHE[key]
+    from core.path_rules import model_writable
+    if model_writable(key):      # A FILE IN A FOLDER THE MODEL WRITES IS NEVER RUN OUTSIDE THE SANDBOX (security rule 1)
+        return False, f"{key} lies in a folder the model writes (an output root), so it is not run to identify it"
 
     verdict: tuple[bool, str]
     try:
