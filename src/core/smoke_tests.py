@@ -42,11 +42,16 @@ def _run_script(python: str, script: str, timeout: int = 15) -> tuple[bool, str,
     Only returns the first line of stdout to avoid banners/cleanup output.
     """
     try:
-        r = subprocess.run(
-            [python, "-c", script],
-            capture_output=True, text=True, timeout=timeout,
-            stdin=subprocess.DEVNULL,
-        )
+        # IN THE SANDBOX (core.sandbox), like every process that runs Python for a backend: the scripts are fixed
+        # text of openPASO's, and the same executor keeps one rule. A temporary folder is their work folder.
+        import tempfile
+        from core import sandbox
+        with tempfile.TemporaryDirectory(prefix="openpaso-smoke-") as wd:
+            r = sandbox.run(
+                [python, "-c", script],
+                capture_output=True, text=True, timeout=timeout,
+                stdin=subprocess.DEVNULL, work_dir=wd, solvers=sandbox.ALL_BACKENDS, purpose="smoke test",
+            )
         # Take only first non-empty line (avoids Kratos/4C banners on cleanup)
         first_line = ""
         for line in r.stdout.splitlines():

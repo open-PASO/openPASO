@@ -176,8 +176,26 @@ _SOURCE_ROOT_VARS = {"kratos": "KRATOS_ROOT", "fourc": "FOURC_ROOT", "dealii": "
                      "ngsolve": "NGSOLVE_ROOT"}
 
 
+# A coupling participant's command names no backend (a Python participant may itself start a solver binary): its
+# process gets every discovered backend's paths, read-only.
+ALL_BACKENDS = tuple(k for k in _FINDERS if k != "openpaso")
+# A finder may start a probe; its answer is kept a few minutes, so a coupling's many processes do not each probe.
+_FOUND_TTL_S = 300.0
+_FOUND_CACHE: dict = {}
+
+
 def _found(solver: str) -> list:
-    """[(kind, path, why)] the backend's finder answers now; [] for an unknown backend or a finder that finds nothing."""
+    """[(kind, path, why)] the backend's finder answers; [] for an unknown backend or a finder that finds nothing."""
+    import time
+    hit = _FOUND_CACHE.get(solver)
+    if hit is not None and time.monotonic() - hit[0] < _FOUND_TTL_S:
+        return hit[1]
+    out = _found_now(solver)
+    _FOUND_CACHE[solver] = (time.monotonic(), out)
+    return out
+
+
+def _found_now(solver: str) -> list:
     spec = _FINDERS.get(solver)
     out = []
     if spec is not None:
@@ -334,6 +352,12 @@ def _derived_binds(solvers) -> list:
         add(data_dir(), "openPASO's own data")
     except Exception:                                          # noqa: BLE001
         pass
+    try:                       # the copy of the participant library a coupling participant imports, once one is made
+        from core import coupling_driver as _cd
+        if _cd._LIB_DIGEST:
+            add(_cd._participant_lib_copy(), "openPASO's participant library (the copy participants import)")
+    except Exception:                                          # noqa: BLE001
+        pass
     for var in ("PATH", "LD_LIBRARY_PATH", "PYTHONPATH"):
         for p in (os.environ.get(var) or "").split(os.pathsep):
             add(p, f"{var} entry of the server's environment")
@@ -473,28 +497,37 @@ def _with_report(result, notes):
     return result.rstrip("\n") + "\n\n" + line
 
 
+def _confirmed_var():
+    """The flag of core.run_confirmation: a person's yes holds for one tool call, never the next."""
+    from core.run_confirmation import _CONFIRMED
+    return _CONFIRMED
+
+
 def report_in_result(fn):
     """`fn` (a tool's body, sync or async) whose string result carries the report of the processes it started: a JSON
-    object gains a "sandbox" key, a text a closing SANDBOX line. A call that started no process returns unchanged."""
+    object gains a "sandbox" key, a text a closing SANDBOX line. A call that started no process returns unchanged.
+    The call is also the scope of a person's confirmation (core.run_confirmation)."""
     import inspect
     if inspect.iscoroutinefunction(fn):
         @functools.wraps(fn)
         async def body(*args, **kwargs):
             notes = []
-            token = _CALL_NOTES.set(notes)
+            token, asked = _CALL_NOTES.set(notes), _confirmed_var().set(False)
             try:
                 return _with_report(await fn(*args, **kwargs), notes)
             finally:
                 _CALL_NOTES.reset(token)
+                _confirmed_var().reset(asked)
     else:
         @functools.wraps(fn)
         def body(*args, **kwargs):
             notes = []
-            token = _CALL_NOTES.set(notes)
+            token, asked = _CALL_NOTES.set(notes), _confirmed_var().set(False)
             try:
                 return _with_report(fn(*args, **kwargs), notes)
             finally:
                 _CALL_NOTES.reset(token)
+                _confirmed_var().reset(asked)
     body.__openpaso_sandbox_report__ = True
     return body
 

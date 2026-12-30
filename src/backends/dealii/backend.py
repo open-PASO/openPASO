@@ -21,6 +21,7 @@ import uuid
 from pathlib import Path
 from typing import Optional
 
+from core import sandbox as _sandbox
 from core.backend import (
     sorted_by_step,
     SolverBackend, BackendStatus, InputFormat,
@@ -788,13 +789,14 @@ class DealiiBackend(SolverBackend):
 
         # Step 1: CMake configure
         try:
-            proc = await asyncio.create_subprocess_exec(
+            proc = await _sandbox.create_subprocess_exec(
                 "cmake", ".",
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 cwd=str(work_dir),
                 start_new_session=True,
                 stdin=asyncio.subprocess.DEVNULL,
+                work_dir=work_dir, solvers=("dealii",), purpose="deal.II cmake",
             )
 
             # TIMEOUT MUST KILL THE SOLVER, AND THE WHOLE GROUP. Without this, a
@@ -831,12 +833,13 @@ class DealiiBackend(SolverBackend):
         # Step 2: Make
         nproc = os.cpu_count() or 4
         try:
-            proc = await asyncio.create_subprocess_exec(
+            proc = await _sandbox.create_subprocess_exec(
                 "make", f"-j{min(nproc, 8)}",
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 cwd=str(work_dir),
                 stdin=asyncio.subprocess.DEVNULL,
+                work_dir=work_dir, solvers=("dealii",), purpose="deal.II make",
             )
             stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=120)
             if proc.returncode != 0:
@@ -875,12 +878,13 @@ class DealiiBackend(SolverBackend):
             cmd = [str(executable)]
 
         try:
-            proc = await asyncio.create_subprocess_exec(
+            proc = await _sandbox.create_subprocess_exec(
                 *cmd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 cwd=str(work_dir),
                 stdin=asyncio.subprocess.DEVNULL,
+                work_dir=work_dir, solvers=("dealii",), purpose="deal.II program run",
             )
             stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
             job.elapsed = time.time() - start

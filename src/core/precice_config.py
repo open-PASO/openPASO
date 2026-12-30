@@ -478,6 +478,82 @@ p.finalize()
 """
 
 
+# ALL PARTICIPANTS OF A preCICE COUPLING RUN IN ONE SANDBOX (core.sandbox, security rule 1). The participants meet over
+# loopback sockets, and every sandbox has a network namespace of its own, so participants in two sandboxes could never
+# connect. One sandbox runs this launcher, fixed text of openPASO's: it starts every participant beside the others,
+# each in a process group of its own with its log file, ends the rest the moment one exits non-zero (rather than leave
+# them blocked on the coupling socket), and prints the return code of each when all are done. A participant that
+# cannot start is a return code 127 with the reason in its log.
+_LAUNCHER = (
+    "import json, os, signal, subprocess, sys, time\n"
+    "specs = json.loads(sys.argv[1])\n"
+    "procs, rcs, dead = {}, {}, {}\n"
+    "for name, cmd, log in specs:\n"
+    "    lf = open(log, 'w')\n"
+    "    try:\n"
+    "        procs[name] = (subprocess.Popen(cmd, stdout=lf, stderr=subprocess.STDOUT, text=True,\n"
+    "                                        start_new_session=True, stdin=subprocess.DEVNULL), lf)\n"
+    "    except OSError as e:\n"
+    "        lf.write(f'could not start {cmd!r}: {e}\\n'); lf.close()\n"
+    "        rcs[name] = 127\n"
+    "while True:\n"
+    "    for name, (pr, lf) in procs.items():\n"
+    "        if name not in rcs and pr.poll() is not None:\n"
+    "            rcs[name] = pr.returncode\n"
+    "    if len(rcs) == len(specs):\n"
+    "        break\n"
+    "    if not dead and any(rc != 0 for rc in rcs.values()):\n"
+    "        dead = {n: rc for n, rc in rcs.items() if rc != 0}\n"
+    "        for name, (pr, lf) in procs.items():\n"
+    "            if pr.poll() is None:\n"
+    "                try:\n"
+    "                    os.killpg(pr.pid, signal.SIGKILL)\n"
+    "                except OSError:\n"
+    "                    pr.kill()\n"
+    "    time.sleep(0.05)\n"
+    "for name, (pr, lf) in procs.items():\n"
+    "    lf.close()\n"
+    "print(json.dumps({'rcs': rcs, 'dead': dead}))\n")
+
+
+def _launch_together(specs: list, work_dir, env: dict, timeout: float, purpose: str) -> tuple:
+    """Run the participants [(name, command, log file)] together in ONE sandbox (_LAUNCHER) in `work_dir`: ({name:
+    return code, None for one still running when the deadline ended the sandbox}, error or None). The error says which
+    participants exited non-zero (the rest were then ended), or that the shared deadline `timeout` passed, as the
+    wait loop this replaces said it."""
+    import json as _json
+    import signal
+    import subprocess
+    import sys
+    from core import sandbox
+    names = [name for name, _c, _l in specs]
+    proc = sandbox.popen([sys.executable, "-c", _LAUNCHER, _json.dumps(specs)], cwd=str(work_dir), env=env,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
+                         stdin=subprocess.DEVNULL, work_dir=work_dir, solvers=sandbox.ALL_BACKENDS, purpose=purpose)
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)            # the sandbox, and with it every participant
+        except (ProcessLookupError, PermissionError, OSError):
+            proc.kill()
+        try:
+            proc.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            pass
+        return {n: None for n in names}, f"coupling timed out after {timeout}s"
+    try:
+        rep = _json.loads((out or "").strip().splitlines()[-1])
+        rcs = {n: rep["rcs"].get(n) for n in names}
+    except (ValueError, IndexError, KeyError, AttributeError, TypeError):
+        said = " ".join((err or out or "").split())[-400:]
+        return {n: None for n in names}, f"the participants' launcher failed (exit {proc.returncode}): {said}"
+    dead = rep.get("dead") or {}
+    error = (f"participant(s) {dead} exited non-zero; the rest were killed rather than left blocked on the coupling "
+             "socket") if dead else None
+    return rcs, error
+
+
 def run_precice_coupling(
     participants: list,
     data: list,
@@ -538,63 +614,18 @@ def run_precice_coupling(
         for k, v in extra_env.items():
             env[k] = v + ":" + env.get(k, "") if k.endswith("PATH") else v
 
-    procs: dict = {}
-    rcs: dict = {}
     logs: dict = {}
-    error = None
-
-    def _kill_all():
-        for pr, _lf in procs.values():
-            if pr.poll() is None:
-                try:
-                    os.killpg(pr.pid, signal.SIGKILL)
-                except (ProcessLookupError, PermissionError, OSError):
-                    pr.kill()
-
-    try:
-        for p in participants:
-            lf = open(work_dir / f"{p['name']}.out", "w")
-            # start_new_session so an MPI-launched participant's whole process
-            # group can be killed; pr.kill() alone orphans the ranks.
-            procs[p["name"]] = (subprocess.Popen(
-                p["command"], cwd=work_dir, env=env, stdout=lf,
-                stderr=subprocess.STDOUT, text=True, start_new_session=True, stdin=subprocess.DEVNULL), lf)
-        # ONE shared deadline, and stop the moment a participant dies badly.
-        # Waiting per participant with the FULL timeout meant a partner that
-        # crashed in milliseconds still cost the whole timeout (N x timeout in the
-        # worst case) while the survivor sat blocked on the m2n handshake — and
-        # the hung participant's log, the only one that could explain the hang,
-        # was never captured, because it was read only after a successful wait.
-        deadline = _time.monotonic() + timeout
-        while _time.monotonic() < deadline:
-            for name, (pr, _lf) in procs.items():
-                if name not in rcs and pr.poll() is not None:
-                    rcs[name] = pr.returncode
-            if len(rcs) == len(procs):
-                break
-            if any(rc != 0 for rc in rcs.values()):
-                dead = {n: rc for n, rc in rcs.items() if rc != 0}
-                error = (f"participant(s) {dead} exited non-zero; the rest were "
-                         "killed rather than left blocked on the coupling socket")
-                _kill_all()
-                break
-            _time.sleep(0.05)
-        else:
-            error = f"coupling timed out after {timeout}s"
-            _kill_all()
-    finally:
-        for name, (pr, lf) in procs.items():
-            if name not in rcs:
-                try:
-                    rcs[name] = pr.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    rcs[name] = None
-            try:
-                lf.close()
-            except OSError:
-                pass
-            f = work_dir / f"{name}.out"
-            logs[name] = f.read_text(errors="replace") if f.exists() else ""
+    # ONE shared deadline, and stop the moment a participant dies badly. Waiting per participant with the FULL
+    # timeout meant a partner that crashed in milliseconds still cost the whole timeout (N x timeout in the worst
+    # case) while the survivor sat blocked on the m2n handshake -- and the hung participant's log, the only one that
+    # could explain the hang, was never captured, because it was read only after a successful wait. Every participant
+    # runs in one sandbox (_launch_together), each in a process group of its own so an MPI-launched participant's
+    # ranks end with it; the deadline ends the whole sandbox.
+    rcs, error = _launch_together([[p["name"], [str(c) for c in p["command"]], f"{p['name']}.out"]
+                                   for p in participants], work_dir, env, timeout, "preCICE participants")
+    for name in rcs:
+        f = work_dir / f"{name}.out"
+        logs[name] = f.read_text(errors="replace") if f.exists() else ""
 
     ev = precice_run_evidence(work_dir, [p["name"] for p in participants], logs,
                               implicit="implicit" in scheme)
@@ -723,19 +754,16 @@ def verify_precice_coupling(work_dir: Path = None, timeout: int = 60) -> tuple[b
     env = os.environ.copy()
     env["LD_LIBRARY_PATH"] = PRECICE_LIB_DIR + ":" + env.get("LD_LIBRARY_PATH", "")
     py = sys.executable
-    try:
-        pa = subprocess.Popen([py, "participant.py", "A", "B"], cwd=wd, env=env,
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, stdin=subprocess.DEVNULL)
-        pb = subprocess.Popen([py, "participant.py", "B", "A"], cwd=wd, env=env,
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, stdin=subprocess.DEVNULL)
-        out_b, _ = pb.communicate(timeout=timeout)
-        pa.wait(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        pa.kill(); pb.kill()
-        return False, "preCICE coupling timed out (deadlock?)"
+    try:                                   # the two participants together, in one sandbox (_launch_together)
+        rcs, error = _launch_together([["A", [py, "participant.py", "A", "B"], "A.out"],
+                                       ["B", [py, "participant.py", "B", "A"], "B.out"]], wd, env, timeout,
+                                      "preCICE verification")
     except Exception as e:
         return False, f"preCICE coupling launch failed: {e}"
+    if error and "timed out" in error:
+        return False, "preCICE coupling timed out (deadlock?)"
+    out_b = (wd / "B.out").read_text(errors="replace") if (wd / "B.out").exists() else ""
     got = out_b.count("B received 42.0")
-    if pa.returncode == 0 and pb.returncode == 0 and got >= 1:
+    if rcs.get("A") == 0 and rcs.get("B") == 0 and got >= 1:
         return True, f"preCICE coupling verified: B received the coupled value over {got} window(s)"
-    return False, f"preCICE coupling failed (rc_A={pa.returncode}, rc_B={pb.returncode}); output:\n{out_b[-500:]}"
+    return False, f"preCICE coupling failed (rc_A={rcs.get('A')}, rc_B={rcs.get('B')}); output:\n{out_b[-500:]}"

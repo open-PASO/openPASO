@@ -2958,18 +2958,39 @@ def _interpreter_for(backend: str) -> str:
     return path
 
 
+def _known_interpreter(interpreter: str) -> bool:
+    """True for an interpreter openPASO itself would run: one a backend's finder discovered (core.sandbox) or the
+    python the server's own PATH finds. An interpreter a command activates from a folder the model wrote is neither,
+    and is never started outside the sandbox (security rule 1)."""
+    import os                                                    # noqa: PLC0415
+    import shutil                                                # noqa: PLC0415
+    try:
+        real = os.path.realpath(interpreter)
+        known = {os.path.realpath(p) for p in (shutil.which("python"), shutil.which("python3")) if p}
+        from core import sandbox                                 # noqa: PLC0415
+        for backend in ("openpaso", *sandbox.ALL_BACKENDS):
+            known |= {os.path.realpath(p) for kind, p, _w in sandbox._found(backend) if kind == "python"}
+        return real in known
+    except Exception:                                            # noqa: BLE001
+        return False
+
+
 def _can_import(interpreter: str, module: str) -> bool:
-    """Does THAT interpreter have that module? Asked once, then cached."""
+    """Does THAT interpreter have that module? Asked once, then cached. Only an interpreter openPASO knows is asked
+    (_known_interpreter), from the root folder, for a module name that is one; else the check cannot tell and says
+    nothing."""
     key = (interpreter, module)
     if key in _IMPORT_CACHE:
         return _IMPORT_CACHE[key]
+    if not all(p.isidentifier() for p in str(module).split(".")) or not _known_interpreter(interpreter):
+        return True                     # cannot tell -> say nothing
     ok = True
     try:
         import subprocess                                        # noqa: PLC0415
         # SETTING (a timeout; decides only that a slow probe says nothing): an import probe over 60 s reads as
         # importable (the except below)
         r = subprocess.run([interpreter, "-c", f"import {module}"],
-                           capture_output=True, timeout=60,
+                           capture_output=True, timeout=60, cwd="/",
                            stdin=subprocess.DEVNULL)
         ok = r.returncode == 0
     except Exception:                                            # noqa: BLE001

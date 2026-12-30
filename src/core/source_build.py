@@ -219,7 +219,7 @@ def build(backend: str, source_root: Path,
     script_lines = [
         "#!/bin/bash",
         "set -e",
-        f"cd {source_root}",
+        f"cd {_q(str(source_root))}",
         f"echo '=== build {backend} ({recipe.description}) ==='",
         "echo \"start: $(date -Iseconds)\"",
     ]
@@ -228,27 +228,39 @@ def build(backend: str, source_root: Path,
     for subdir, cmd in recipe.steps:
         if subdir:
             script_lines.append(f"echo '--- cd {subdir} ---'")
-            script_lines.append(f"cd {source_root / subdir if subdir != '..' else source_root.parent}")
+            script_lines.append(f"cd {_q(str(source_root / subdir if subdir != '..' else source_root.parent))}")
             script_lines.append(f"echo '--- step: {' '.join(cmd)} ---'")
             script_lines.append(" ".join(_q(p) for p in cmd))
-            script_lines.append(f"cd {source_root}")
+            script_lines.append(f"cd {_q(str(source_root))}")
         else:
             script_lines.append(f"echo '--- step: {' '.join(cmd)} ---'")
             script_lines.append(" ".join(_q(p) for p in cmd))
     script_lines.append("echo \"end: $(date -Iseconds)\"")
     script_path = _LOG_DIR / f"{backend}.sh"
-    script_path.write_text("\n".join(script_lines))
+    script_text = "\n".join(script_lines)
+    script_path.write_text(script_text)
     script_path.chmod(0o755)
 
+    # THE BUILD RUNS IN THE SANDBOX (core.sandbox): a source tree the model may have changed is the model's code, and
+    # its build scripts run with it. The tree is the writable folder (with its parent for a recipe that builds the
+    # siblings there); there is no network, so a build that downloads during the build fails, and fetching stays
+    # with core.source_fetch, from the fixed catalogue. The script is passed as text: its record in the state folder
+    # is hidden in the sandbox.
+    from core import sandbox as _sandbox
+    writable = (source_root.parent,) if any(sd == ".." for sd, _c in recipe.steps) else ()
     log_file = open(log_path, "w")
     if background:
-        proc = subprocess.Popen(["bash", str(script_path)],
-                                stdout=log_file, stderr=subprocess.STDOUT,
-                                start_new_session=True, stdin=subprocess.DEVNULL)
+        proc = _sandbox.popen(["bash", "-c", script_text],
+                              stdout=log_file, stderr=subprocess.STDOUT,
+                              start_new_session=True, stdin=subprocess.DEVNULL,
+                              work_dir=source_root, writable=writable, solvers=(backend,),
+                              purpose=f"{backend} source build")
         return log_path, proc
     else:
-        r = subprocess.run(["bash", str(script_path)],
-                           stdout=log_file, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
+        r = _sandbox.run(["bash", "-c", script_text],
+                         stdout=log_file, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                         work_dir=source_root, writable=writable, solvers=(backend,),
+                         purpose=f"{backend} source build")
         if r.returncode != 0:
             raise RuntimeError(f"Build failed for {backend} "
                                f"(rc={r.returncode}); see {log_path}")

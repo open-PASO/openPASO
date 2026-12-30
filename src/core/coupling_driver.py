@@ -99,6 +99,8 @@ import tempfile
 import shutil
 import subprocess
 import time
+
+from core import sandbox as _sandbox
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
@@ -1188,8 +1190,9 @@ def _invoke(p: Participant, imp: dict) -> tuple[Optional[InterfaceData], Optiona
     if ep.exists():
         ep.unlink()
     try:
-        r = subprocess.run(p.command, cwd=str(p.work_dir), env=_participant_env(p), capture_output=True,
-                           text=True, timeout=p.timeout, stdin=subprocess.DEVNULL)
+        r = _sandbox.run(p.command, cwd=str(p.work_dir), env=_participant_env(p), capture_output=True,
+                         text=True, timeout=p.timeout, stdin=subprocess.DEVNULL, work_dir=p.work_dir,
+                         solvers=_sandbox.ALL_BACKENDS, purpose=f"coupling participant {p.name}")
     except subprocess.TimeoutExpired:
         return None, f"participant {p.name} timed out"
     if not ep.exists():
@@ -1833,8 +1836,9 @@ def run_coupling(participants: list[Participant], max_iter: Optional[int] = None
             if ep.exists():
                 ep.unlink()
             try:
-                r = subprocess.run(p.command, cwd=str(p.work_dir), env=_participant_env(p), capture_output=True,
-                                   text=True, timeout=p.timeout, stdin=subprocess.DEVNULL)
+                r = _sandbox.run(p.command, cwd=str(p.work_dir), env=_participant_env(p), capture_output=True,
+                                 text=True, timeout=p.timeout, stdin=subprocess.DEVNULL, work_dir=p.work_dir,
+                                 solvers=_sandbox.ALL_BACKENDS, purpose=f"coupling participant {p.name}")
             except subprocess.TimeoutExpired:
                 return _finish(converged=False, iterations=it, residual=float("nan"),
                                exports={}, history=history,
@@ -2354,8 +2358,10 @@ def probe_interface_sensitivity(participants: list[Participant],
                 ip.write_text(text)
                 if ep.exists():
                     ep.unlink()
-                r = subprocess.run(p.command, cwd=str(p.work_dir), env=_participant_env(p),
-                                   capture_output=True, text=True, timeout=p.timeout, stdin=subprocess.DEVNULL)
+                r = _sandbox.run(p.command, cwd=str(p.work_dir), env=_participant_env(p),
+                                 capture_output=True, text=True, timeout=p.timeout, stdin=subprocess.DEVNULL,
+                                 work_dir=p.work_dir, solvers=_sandbox.ALL_BACKENDS,
+                                 purpose=f"coupling participant {p.name} (interface probe)")
                 if r.returncode != 0 or not ep.exists():
                     return None
                 return InterfaceData.from_json(ep)

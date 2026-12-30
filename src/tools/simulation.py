@@ -75,7 +75,12 @@ def register_simulation_tools(mcp: FastMCP):
         _OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
         ts = time.strftime("%Y%m%d_%H%M%S")
         name = job_name or f"{solver}_gen_{ts}"
-        work_dir = _OUTPUT_DIR / name
+        from core import sandbox as _sandbox
+        from core.path_rules import PathRefused, job_dir
+        try:                                       # the job's folder lies under the output root (core.path_rules)
+            work_dir = job_dir(job_name, f"{solver}_gen_{ts}")
+        except PathRefused as exc:
+            return json.dumps({"status": "refused", "phase": "input", "error": str(exc)}, indent=2)
         work_dir.mkdir(parents=True, exist_ok=True)
 
         # Step 1: Write and run generator script
@@ -83,12 +88,15 @@ def register_simulation_tools(mcp: FastMCP):
         gen_path.write_text(generator_script)
 
         python = sys.executable
-        gen_result = subprocess.run(
-            [python, str(gen_path)],
-            capture_output=True, text=True,
-            cwd=str(work_dir),
-            stdin=subprocess.DEVNULL,
-        )
+        try:                                       # the model's script runs in the sandbox (core.sandbox)
+            gen_result = _sandbox.run(
+                [python, str(gen_path)],
+                capture_output=True, text=True,
+                cwd=str(work_dir),
+                stdin=subprocess.DEVNULL, work_dir=work_dir, solvers=(solver,), purpose="generator script",
+            )
+        except _sandbox.SandboxRefused as exc:
+            return json.dumps({"status": "refused", "phase": "sandbox", "error": str(exc)}, indent=2)
 
         if gen_result.returncode != 0:
             return json.dumps({
@@ -174,7 +182,11 @@ def register_simulation_tools(mcp: FastMCP):
         _OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
         ts = time.strftime("%Y%m%d_%H%M%S")
         name = job_name or f"{solver}_{ts}"
-        work_dir = _OUTPUT_DIR / name
+        from core.path_rules import PathRefused, job_dir
+        try:                                       # the job's folder lies under the output root (core.path_rules)
+            work_dir = job_dir(job_name, f"{solver}_{ts}")
+        except PathRefused as exc:
+            return json.dumps({"status": "refused", "phase": "input", "error": str(exc)}, indent=2)
         work_dir.mkdir(parents=True, exist_ok=True)
 
         # Validate input before running

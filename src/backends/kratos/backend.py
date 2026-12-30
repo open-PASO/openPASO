@@ -22,6 +22,7 @@ import uuid
 from pathlib import Path
 from typing import Optional
 
+from core import sandbox as _sandbox
 from core.backend import (
     sorted_by_step,
     SolverBackend, BackendStatus, InputFormat,
@@ -619,7 +620,7 @@ class KratosBackend(SolverBackend):
 
         start = time.time()
         try:
-            proc = await asyncio.create_subprocess_exec(
+            proc = await _sandbox.create_subprocess_exec(
                 *cmd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
@@ -627,6 +628,7 @@ class KratosBackend(SolverBackend):
                 env=env,
                 start_new_session=True,
                 stdin=asyncio.subprocess.DEVNULL,
+                work_dir=work_dir, solvers=("kratos",), purpose="Kratos run",
             )
 
             # TIMEOUT MUST KILL THE SOLVER, AND THE WHOLE GROUP. Without this, a

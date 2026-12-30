@@ -18,6 +18,7 @@ import uuid
 from pathlib import Path
 from typing import Optional
 
+from core import sandbox as _sandbox
 from core.backend import (
     sorted_by_step,
     SolverBackend, BackendStatus, InputFormat,
@@ -241,6 +242,11 @@ def _dune_subprocess_env(python: str) -> dict:
     # (Python3_EXECUTABLE is only read as a -D cache argument, never from the
     # environment, so setting it here would be dead weight.)
     env["Python3_ROOT_DIR"] = prefix
+    # IN THE SANDBOX dune-py IS THE RUN'S OWN (core.sandbox). dune-fem compiles its modules into dune-py while the
+    # script runs, and dune-py's default place -- the user's ~/.cache or the interpreter's venv -- is read-only in
+    # there; the sandbox's private home is writable and ends with the run.
+    if not _sandbox.sandbox_off():
+        env["DUNE_PY_DIR"] = _sandbox.SANDBOX_HOME + "/.cache/dune-py"
     return env
 
 
@@ -458,7 +464,7 @@ class DuneBackend(SolverBackend):
         cmd = [python, str(script_path)]
         start = time.time()
         try:
-            proc = await asyncio.create_subprocess_exec(
+            proc = await _sandbox.create_subprocess_exec(
                 *cmd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
@@ -466,6 +472,7 @@ class DuneBackend(SolverBackend):
                 env=_dune_subprocess_env(python),
                 start_new_session=True,
                 stdin=asyncio.subprocess.DEVNULL,
+                work_dir=work_dir, solvers=("dune",), purpose="DUNE-fem run",
             )
             # DUNE JIT compiles on first run — can be slow
 

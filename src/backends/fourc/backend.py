@@ -16,6 +16,7 @@ import uuid
 from pathlib import Path
 from typing import Optional
 
+from core import sandbox as _sandbox
 from core.user_dirs import desktop_dirs as _desktop_dirs
 
 from core.backend import (
@@ -1649,7 +1650,7 @@ class FourcBackend(SolverBackend):
                 ld_path = f"{dep_lib}:{ld_path}" if ld_path else dep_lib
             env["LD_LIBRARY_PATH"] = ld_path
 
-            proc = await asyncio.create_subprocess_exec(
+            proc = await _sandbox.create_subprocess_exec(
                 *cmd,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
@@ -1657,6 +1658,7 @@ class FourcBackend(SolverBackend):
                 env=env,
                 start_new_session=True,
                 stdin=asyncio.subprocess.DEVNULL,
+                work_dir=work_dir, solvers=("fourc",), purpose="4C run",
             )
 
             # TIMEOUT MUST KILL THE SOLVER, AND THE WHOLE GROUP. Without this, a
@@ -1820,9 +1822,10 @@ class FourcBackend(SolverBackend):
                 # continue" (measured); an old compiled post_vtu does not know the flag
                 args += ["--postprocessor_deprecation_warning_off"]
             try:
-                proc = await asyncio.create_subprocess_exec(
+                proc = await _sandbox.create_subprocess_exec(
                     *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
-                    cwd=str(work_dir), env=env, stdin=asyncio.subprocess.DEVNULL)
+                    cwd=str(work_dir), env=env, stdin=asyncio.subprocess.DEVNULL,
+                    work_dir=work_dir, solvers=("fourc",), purpose="4C post_processor")
                 try:
                     out, _ = await asyncio.wait_for(proc.communicate(), timeout=300)
                 except asyncio.TimeoutError:
