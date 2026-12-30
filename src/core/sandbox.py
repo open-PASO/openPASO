@@ -230,10 +230,17 @@ def _interpreter_paths(python: str, stamp: float) -> tuple:
     return tuple(p for p in got if isinstance(p, str) and p)
 
 
-def _install_root(executable: str) -> str:
-    """The folder an executable belongs to: <prefix> for <prefix>/bin/<exe>, else the executable's own folder."""
-    d = os.path.dirname(os.path.realpath(executable))
-    return os.path.dirname(d) if os.path.basename(d) in ("bin", "sbin") else d
+def _install_roots(executable: str) -> list:
+    """The folders an executable belongs to: <prefix> for <prefix>/bin/<exe>, else the executable's own folder -- for
+    the path it was found by and for the file a symbolic link there points to (an install that links its binary from
+    a build tree needs both)."""
+    out = []
+    for p in (os.path.abspath(executable), os.path.realpath(executable)):
+        d = os.path.dirname(p)
+        root = os.path.dirname(d) if os.path.basename(d) in ("bin", "sbin") else d
+        if root not in out:
+            out.append(root)
+    return out
 
 
 # ELF dynamic section tags (System V ABI)
@@ -332,7 +339,8 @@ def _derived_binds(solvers) -> list:
     for solver in dict.fromkeys(["openpaso", *solvers]):
         for kind, path, why in _found(solver):
             if kind == "python":
-                add(_install_root(path), why)
+                for root in _install_roots(path):
+                    add(root, why)
                 try:
                     stamp = os.stat(path).st_mtime
                 except OSError:
@@ -340,7 +348,8 @@ def _derived_binds(solvers) -> list:
                 for p in _interpreter_paths(os.path.abspath(path), stamp):
                     add(p, f"{why}: its prefix or import path")
             elif kind == "binary":
-                add(_install_root(path), why)
+                for root in _install_roots(path):
+                    add(root, why)
                 for p in _library_dirs(os.path.realpath(path)):
                     add(p, f"{why}: library run path")
             else:
@@ -365,29 +374,38 @@ def _derived_binds(solvers) -> list:
 
 
 def _bind_plan(binds, hidden, writable) -> tuple:
-    """(read-only binds [(path, why)], skipped [(path, why)]): the binds that lie in a hidden folder, as real paths,
-    outermost first, none inside another bind or a writable folder. A bind that would show a whole hidden folder or
-    an ancestor of the home is skipped, whatever derived it."""
+    """(read-only binds [(path, why)], skipped [(path, why)], {path: the real path bound there}): the binds that lie
+    in a hidden folder, outermost first, none inside another bind or a writable folder; a path reached through a
+    symbolic link is bound both at its real place and at the name it was found by. A bind that would show a whole
+    hidden folder or an ancestor of the home is skipped, whatever derived it."""
     homes = [os.path.realpath(h) for h in _home_dirs()]
-    keep, skipped = {}, []
+    keep, skipped, links = {}, [], {}
     for p, why in binds:
         try:
             r = os.path.realpath(p)
-        except OSError:
+            a = os.path.abspath(p)
+        except (OSError, ValueError):
             continue
-        if not os.path.exists(r) or not any(_within(r, h) for h in hidden):
+        if not os.path.exists(r):
             continue
-        if r in hidden or any(_within(h, r) for h in homes):
-            skipped.append((r, why))
-            continue
-        keep.setdefault(r, why)
+        # the real place, and the name a path was found by when a symbolic link on the way leads elsewhere (that name
+        # lies in a hidden folder, which holds no link, so the target is bound there too)
+        for dest in dict.fromkeys([r, a]):
+            if not any(_within(dest, h) for h in hidden):
+                continue
+            if dest in hidden or any(_within(h, dest) for h in homes):
+                skipped.append((dest, why))
+                continue
+            keep.setdefault(dest, why)
+            if dest != r:
+                links[dest] = r
     order = sorted(keep, key=lambda p: (p.count(os.sep), p))
     plan = []
     for p in order:
         if any(_within(p, q) for q, _w in plan) or any(_within(p, w) for w in writable):
             continue
-        plan.append((p, keep[p]))
-    return plan, skipped
+        plan.append((p, keep[p] if p not in links else f"{keep[p]} (a link to {links[p]})"))
+    return plan, skipped, links
 
 
 # ── THE ENVIRONMENT ───────────────────────────────────────────────────────────────────────────────────────────────
@@ -576,7 +594,7 @@ def plan(cmd, *, work_dir, solvers=(), writable=(), env=None, purpose: str = "")
             raise SandboxRefused(f"openPASO does not make {w} writable for a process: a work folder is one job's own "
                                  f"folder under the output root")
     rw = list(dict.fromkeys(rw))
-    ro, _skipped = _bind_plan(_derived_binds(solvers), hidden, rw)
+    ro, _skipped, links = _bind_plan(_derived_binds(solvers), hidden, rw)
     run_env = sandbox_env(env)
     first = cmd[0]
     if os.sep not in first:                                    # resolved as the server resolves it
@@ -598,7 +616,7 @@ def plan(cmd, *, work_dir, solvers=(), writable=(), env=None, purpose: str = "")
         argv += ["--tmpfs", h]
     argv += ["--dir", SANDBOX_HOME]
     for p, _why in ro:
-        argv += ["--ro-bind", p, p]
+        argv += ["--ro-bind", links.get(p, p), p]
     for w in rw:
         argv += ["--bind", w, w]
     for h in tmpfs:
