@@ -55,12 +55,11 @@ def write_fourc_deck(path: str, sections, overwrite: bool = False) -> str:
         return json.dumps({"written": False, "path": str(path), "error": (
             "a relative path cannot be resolved: this server does not know your working "
             "directory. Pass the ABSOLUTE path of the deck inside your working directory.")})
-    root = Path(cell) if cell else Path.home()
-    try:
-        target.resolve().relative_to(root.resolve())
-    except ValueError:
-        return json.dumps({"written": False, "path": str(target), "error": (
-            f"{target} is outside your working directory; write the deck inside it.")})
+    from core.path_rules import PathRefused, confine
+    try:                              # WRITES ONLY UNDER THE OUTPUT ROOTS (core.path_rules, security rule 3)
+        target = confine(target, write=True, what="path")
+    except PathRefused as exc:
+        return json.dumps({"written": False, "path": str(target), "error": str(exc)})
     if target.suffix not in (".yaml", ".yml"):
         return json.dumps({"written": False, "path": str(target), "error": (
             "a 4C YAML deck is written to a .yaml or .yml file (for example <name>.4C.yaml)")})

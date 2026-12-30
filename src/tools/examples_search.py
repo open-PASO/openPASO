@@ -446,7 +446,11 @@ def register_example_tools(mcp: FastMCP):
         if test_dir is None or not test_dir.is_dir():
             return f"No test directory for '{solver}'"
 
-        full_path = test_dir / filepath
+        from core.path_rules import PathRefused, confine
+        try:                                   # a file IN the test tree, every link followed (core.path_rules)
+            full_path = confine(test_dir / filepath, what="filepath", roots=[test_dir])
+        except PathRefused as exc:
+            return str(exc)
         if not full_path.is_file():
             return f"File not found: {full_path}"
 

@@ -210,10 +210,11 @@ def _read_points(points, coords: list, base: Path, root: Path):
         path = resolve_under_cell(points)
         if not path.is_absolute():
             path = base / path
-        try:
-            path.resolve().relative_to(root.resolve())
-        except ValueError:
-            raise ProbeError([f"the points file {path} is outside your working directory"]) from None
+        from core.path_rules import PathRefused, confine
+        try:                                  # read only under the read roots (core.path_rules)
+            path = confine(path, what="points file")
+        except PathRefused as exc:
+            raise ProbeError([str(exc)]) from None
         if not path.is_file():
             raise ProbeError([f"no points file at {path}"])
         lines = [ln for ln in path.read_text(errors="replace").splitlines()
@@ -459,10 +460,11 @@ def probe_field(source: str, points, output: str, columns, coords, overwrite: bo
         if not p.is_absolute():
             return refuse([f"{label}: a relative path cannot be resolved: this server does not "
                            f"know your working directory. Pass the ABSOLUTE path inside it."])
-        try:
-            p.resolve().relative_to(root.resolve())
-        except ValueError:
-            return refuse([f"{label}: {p} is outside your working directory"])
+        from core.path_rules import PathRefused, confine
+        try:                                  # the source read under the read roots, the output written under the
+            p = confine(p, write=(label == "output"), what=label)        # output roots (core.path_rules)
+        except PathRefused as exc:
+            return refuse([str(exc)])
         paths[label] = p
     src, out = paths["source"], paths["output"]
     if not src.is_file():
